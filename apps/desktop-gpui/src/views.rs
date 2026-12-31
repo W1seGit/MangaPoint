@@ -395,7 +395,7 @@ impl Point {
                 }
                 if s.page == Export
                     && e.keystroke.key == "escape"
-                    && (s.close_preset_prompt() || s.close_overview())
+                    && (s.close_drive_menu() || s.close_preset_prompt() || s.close_overview())
                 {
                     cx.stop_propagation();
                     cx.notify();

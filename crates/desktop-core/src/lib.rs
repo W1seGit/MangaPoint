@@ -17,6 +17,7 @@ pub mod wording;
 pub mod drive_identity;
 pub mod export;
 mod logfile;
+pub mod reader_target;
 pub mod reading;
 use tracing_subscriber::fmt::time::SystemTime;
 use tracing_subscriber::EnvFilter;

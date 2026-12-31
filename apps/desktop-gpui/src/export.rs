@@ -180,6 +180,7 @@ impl Point {
             if self.plan.items.len() == 1 {
                 self.activate_series(0);
             }
+            self.ui.outputs_dirty = true;
         }
     }
     fn plan_item(&self, id: String) -> Option<Item> {
@@ -313,6 +314,7 @@ impl Point {
             self.warn("Something is already running. Wait for it to finish, or cancel it.");
             return None;
         }
+        self.fit_reader_output();
         self.park_export();
         let grouping = match self.plan.grouping {
             0 => Grouping::Single,

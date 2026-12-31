@@ -207,7 +207,7 @@ impl Point {
     }
     pub fn reader_changed(&mut self) {
         self.editor = None;
-        self.ui.destination = None;
+        self.fit_transfer_method();
         self.ui.wifi_for = None;
         self.fit_reader_output();
         self.save();

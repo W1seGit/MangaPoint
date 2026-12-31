@@ -220,7 +220,7 @@ impl Point {
             }
         })
         .detach();
-        let wifi = cx.new(|cx| InputState::new(window, cx).placeholder("Reader WebDAV URL"));
+        let wifi = cx.new(|cx| InputState::new(window, cx).placeholder("http://192.168.3.3"));
         Self::handle_window_close(window, cx);
         cx.on_app_quit(|s, _| {
             s.prepare_close();

@@ -326,7 +326,7 @@ def edit_import(name, profile, click, type_keys, capture):
     return art.read_bytes()
 
 
-def export_book(name, profile, click, capture, env):
+def export_book(name, profile, click, type_keys, capture, env):
     """Use displayed controls and the real writer on a disposable local folder."""
     click(790, 863)
     time.sleep(1.5)
@@ -360,6 +360,58 @@ def export_book(name, profile, click, capture, env):
     target = profile / "local-export" / "A Train in the Mountains - Ch 1-4.xtc"
     if Path(entry["path"]) != target or entry["bytes"] != target.stat().st_size:
         raise RuntimeError(f"{name} recorded a different file than the one written")
+    files = {target.name: xtc_contents(name, target)}
+    # Dismiss the completion toast, resize Presets, then reach the lower
+    # controls by scrolling the Send to panel. No profile values are edited.
+    click(1394, 774)
+    time.sleep(0.5)
+    click(230, 279, "drag", 230, 170)
+    time.sleep(0.6)
+    if pixels_in(env, 20, 180, 200, 18).count(bytes.fromhex("45362e")) < 2300:
+        capture("failed-resize")
+        raise RuntimeError(f"{name} did not move the Edit header")
+    click(1200, 477, "scroll", 21)
+    time.sleep(0.6)
+    capture("send-options")
+    click(1329, 460)
+    time.sleep(0.6)
+    click(1214, 606)
+    click(1175, 510, "scroll", 10)
+    time.sleep(0.5)
+    click(1180, 604)
+    type_keys("-M", "ctrl", "-k", "a", "-m", "ctrl", "2")
+    time.sleep(0.5)
+    capture("grouped")
+    click(1250, 782)
+    for _ in range(160):
+        records = json.loads(history.read_text())["records"]
+        if len(records) == 2:
+            break
+        time.sleep(0.1)
+    else:
+        capture("failed-group")
+        raise RuntimeError(f"{name} did not complete the grouped export")
+    second, = [r for r in records if r["format"] == "xtch"]
+    if (second["chapters"], second["pages"], len(second["files"])) != (4, 20, 2):
+        raise RuntimeError(f"{name} did not group 4 chapters into two XTCH files")
+    for entry in second["files"]:
+        path = Path(entry["path"])
+        if path.parent != target.parent or path.suffix != ".xtch" or path.stat().st_size != entry["bytes"]:
+            raise RuntimeError(f"{name} recorded a wrong XTCH path or size")
+        files[path.name] = xtc_contents(name, path)
+    if len(files) != 3:
+        raise RuntimeError(f"{name} overwrote an export")
+    time.sleep(0.8)
+    capture("group-exported")
+    click(1300, 863)
+    time.sleep(1.8)
+    capture("tasks")
+    if not selected(env, 1317):
+        raise RuntimeError(f"{name} could not reach Tasks after exporting")
+    return files
+
+
+def xtc_contents(name, target):
     data = target.read_bytes()
     # converter/src/xtc/writer.rs writes a 56-byte header followed by the
     # title, author, publisher, language, then a little-endian creation time.
@@ -367,12 +419,7 @@ def export_book(name, profile, click, capture, env):
     timestamp = int.from_bytes(data[created:created + 4], "little")
     if len(data) < 1024 or abs(timestamp - time.time()) > 90:
         raise RuntimeError(f"{name} wrote an incomplete XTC or an invalid creation date")
-    click(1300, 863)
-    time.sleep(1.8)
-    capture("tasks")
-    if not selected(env, 1317):
-        raise RuntimeError(f"{name} could not reach Tasks after exporting")
-    print(f"{name} wrote {len(data)} bytes", flush=True)
+    print(f"{name} wrote {target.name}, {len(data)} bytes", flush=True)
     return data[:created] + data[created + 4:]
 
 
@@ -414,10 +461,10 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
             fullscreen(runtime, isolated)
             time.sleep(1)
 
-            def click(x, y):
+            def click(x, y, *gesture):
                 with socket.socket(socket.AF_UNIX) as client:
                     client.connect(str(address))
-                    sp.run([tool, str(x), str(y)], stdin=client, env=isolated,
+                    sp.run([tool, str(x), str(y), *map(str, gesture)], stdin=client, env=isolated,
                            check=True, timeout=5)
 
             def type_keys(*args):
@@ -437,7 +484,7 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                 print(f"Captured {name} {page}", flush=True)
 
             if export:
-                result = export_book(name, profile, click, capture, isolated)
+                result = export_book(name, profile, click, type_keys, capture, isolated)
                 if reference_export is not None and reference_export != result:
                     raise RuntimeError("XTC bytes differ outside the creation timestamp")
                 reference_export = result

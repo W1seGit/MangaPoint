@@ -2564,6 +2564,8 @@ fn multi_series_selection_survives_panel_switches(cx: &mut TestAppContext) {
     cx.simulate_window_resize(window, gpui::size(px(1440.), px(900.)));
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
+            // No explicit format list permits every supported format.
+            s.settings.update_reader_setup(|r| r.formats.clear());
             for name in ["One", "Two"] {
                 s.db.series.push(library::DownloadedSeries {
                     id: name.into(),
@@ -2600,6 +2602,7 @@ fn multi_series_selection_survives_panel_switches(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click(cx, "panel-0");
     click(cx, "panel-0");
+    reveal(cx, "destination", "CBZ");
     click(cx, "CBZ");
     click(cx, "plan-item-0");
     cx.update(|_, cx| {
@@ -2637,7 +2640,9 @@ fn multi_series_selection_survives_panel_switches(cx: &mut TestAppContext) {
     cx.simulate_input("2-");
     cx.simulate_keystrokes("enter");
     cx.update(|_, cx| assert!(view.read(cx).export_keys.contains("c2")));
+    reveal(cx, "destination", "original-quality");
     click(cx, "original-quality");
+    reveal(cx, "destination", "original-pdf");
     click(cx, "original-pdf");
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
@@ -3717,4 +3722,151 @@ fn export_footer_matches_the_editor_and_validates_group_size_before_sending(
     );
     assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Export);
     assert!(cx.debug_bounds("export-disabled").is_some());
+}
+
+#[gpui::test]
+fn send_panel_uses_reader_formats_and_changes_method_when_needed(cx: &mut TestAppContext) {
+    use library::ExportMethod::{Usb, WiFi};
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(1050.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.settings.custom_devices = vec![device_profiles::x4_pro(), device_profiles::x4()];
+            s.settings.device = device_profiles::x4_pro().id;
+            s.settings.update_reader_setup(|r| r.wifi = true);
+            s.settings.reader_setups.insert(
+                device_profiles::x4().id,
+                library::ReaderSetup {
+                    usb: false,
+                    wifi: true,
+                    formats: vec!["epub".into()],
+                    ..Default::default()
+                },
+            );
+            s.export_only(s.book.clone());
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("XTCH").is_some());
+    assert!(cx.debug_bounds("CBZ").is_none());
+    click(cx, "On my reader");
+    assert_eq!(cx.update(|_, cx| view.read(cx).ui.destination), Some(Usb));
+    click(cx, "send-device-1");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.ui.destination, Some(WiFi));
+        assert_eq!(s.edits.conversion.output(), library::OutputFormat::Epub);
+    });
+    assert!(cx.debug_bounds("XTC").is_none());
+    assert!(cx.debug_bounds("EPUB").is_some());
+    click(cx, "Folder on this computer");
+    reveal(cx, "destination", "group-2");
+    click(cx, "group-2");
+    reveal(cx, "destination", "group-size");
+    click(cx, "group-size");
+    cx.simulate_keystrokes("ctrl-a 0");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("invalid-group").is_some());
+    assert!(cx.debug_bounds("export-disabled").is_some());
+    cx.simulate_keystrokes("ctrl-a 2");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("invalid-group").is_none());
+    assert!(cx.debug_bounds("export-start").is_some());
+}
+
+#[gpui::test]
+fn send_panel_has_a_usb_menu_and_tests_the_entered_wifi_address(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(1220.)));
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            s.settings.update_reader_setup(|r| r.wifi = true);
+            s.go(Page::Export);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "On my reader");
+    click(cx, "choose-reader-drive");
+    assert!(cx.debug_bounds("browse-reader-folder").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browse-reader-folder").is_none());
+    click(cx, "send-via-wifi");
+    assert!(cx.debug_bounds("wifi-test-disabled").is_some());
+    click(cx, "wifi-address");
+    cx.simulate_input(" http://127.0.0.1:43210 ");
+    cx.run_until_parked();
+    click(cx, "wifi-test");
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(
+        |(cmd, _)| matches!(cmd,super::Command::CheckWifi(url) if url=="http://127.0.0.1:43210")
+    ));
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).settings.reader_setup().wifi_url),
+        Some("http://127.0.0.1:43210".into())
+    );
+    click(cx, "send-via-usb");
+    assert!(cx.debug_bounds("wifi-address").is_none());
+}
+
+#[gpui::test]
+fn color_reader_choice_is_shared_by_all_books_and_survives_format_switches(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1450.), px(1300.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let reader = device_profiles::known("kobo-libra-colour").unwrap();
+            s.settings.device = reader.id.clone();
+            s.settings.custom_devices = vec![reader];
+            s.settings.update_reader_setup(|r| {
+                r.formats = vec!["epub".into(), "CBZ".into(), "XTC".into()]
+            });
+            for title in ["Sky Garden", "Night Train"] {
+                s.db.series.push(library::DownloadedSeries {
+                    id: title.into(),
+                    title: title.into(),
+                    chapters: vec![library::DownloadedChapter {
+                        key: "c".into(),
+                        pages: 2,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+            }
+            s.export_only("Sky Garden".into());
+            s.add_series("Night Train".into());
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("pages-color").is_none());
+    click(cx, "EPUB");
+    click(cx, "pages-gray");
+    click(cx, "XTC");
+    assert!(cx.debug_bounds("pages-gray").is_none());
+    click(cx, "CBZ");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(s.db.series.iter().all(|b| b.settings.black_and_white));
+    });
+    click(cx, "pages-color");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let plan = s.export_batch(cx).unwrap();
+            assert!(plan.device.color);
+            assert_eq!(plan.books.len(), 2);
+            assert!(
+                plan.books
+                    .iter()
+                    .all(|b| b.settings.keeps_color(&plan.device))
+            );
+        })
+    });
 }

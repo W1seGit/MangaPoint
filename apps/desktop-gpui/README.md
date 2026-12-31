@@ -78,7 +78,7 @@ Use `--workflow` to also select a chapter, download the five fixture pages, open
 
 Use `--imported` to edit chapter names and numbers, cancel a deletion, rename a local book and make the first page its cover. The runner compares the JPEGs written by both apps byte for byte, then reopens each profile and checks the displayed art. The native details form has the same fields in a wider column so the title and tags stay legible.
 
-Use `--export` to add a downloaded title from the sample preview and write a 20-page book to a temporary folder. The check verifies the history record, file name, page count and navigation. It compares every byte of the two XTC files apart from the creation time, which it checks separately.
+Use `--export` to add a downloaded title from the sample preview and write a 20-page book to a temporary folder. The check verifies the history record, file name, page count and navigation. The runner then drags the Presets divider, scrolls to the lower Send to controls, switches to XTCH and groups four chapters into two files. It compares the three output files from each app byte for byte apart from the creation time, which it checks separately.
 
 Use `--planner` to save a title, choose a chapter in the Library download planner, and request original-quality pages. It checks the resulting chapter, page count, and saved defaults in each temporary profile.
 

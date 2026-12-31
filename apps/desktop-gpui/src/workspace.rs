@@ -24,6 +24,7 @@ pub(super) struct Ui {
     preset_prompt: Option<presets::Prompt>,
     renaming: Option<String>,
     pub chapter: usize,
+    pub outputs_dirty: bool,
     range_error: Option<String>,
     chapters_scroll: UniformListScrollHandle,
     panel_scroll: [ScrollHandle; 5],
@@ -66,6 +67,8 @@ fn section(name: &'static str) -> Div {
 }
 #[path = "export_panels.rs"]
 mod panels;
+#[path = "send_panel.rs"]
+mod send_panel;
 use panels::bar;
 fn export_range(
     input: &str,
@@ -243,9 +246,7 @@ impl Point {
         OutputFormat::ALL
             .into_iter()
             .filter(|fmt| {
-                self.settings.custom_devices.is_empty()
-                    || formats.is_empty()
-                    || formats.iter().any(|f| f.eq_ignore_ascii_case(fmt.label()))
+                formats.is_empty() || formats.iter().any(|f| f.eq_ignore_ascii_case(fmt.label()))
             })
             .collect()
     }
@@ -289,6 +290,7 @@ impl Point {
         }
     }
     pub fn sync_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fit_transfer_method();
         self.sync_drives(cx);
         if self.ui.wifi_for.as_ref() != Some(&self.settings.device) {
             let setup = self.settings.reader_setup();
@@ -300,6 +302,8 @@ impl Point {
                             && s.page == Export
                         {
                             s.save_reader_target(cx);
+                            cx.notify();
+                        } else if matches!(e, InputEvent::Change) && s.page == Export {
                             cx.notify();
                         }
                     })
@@ -314,39 +318,11 @@ impl Point {
                 field.set_value(setup.wifi_url.unwrap_or_default(), window, cx)
             });
             self.ui.wifi_for = Some(self.settings.device.clone());
+            self.ui.outputs_dirty = true;
+        }
+        if std::mem::take(&mut self.ui.outputs_dirty) {
             self.fit_reader_output();
         }
-    }
-    fn output_format(&self, cx: &Context<Self>) -> Div {
-        let mut formats = wrap();
-        for fmt in self.reader_outputs() {
-            formats = formats.child(
-                button(
-                    cx,
-                    fmt.label(),
-                    self.edits.conversion.output() == fmt,
-                    move |s, _| s.edit_outputs(|conversion| conversion.set_output(fmt)),
-                )
-                .px_2()
-                .h(px(28.))
-                .debug_selector(move || fmt.label().into()),
-            );
-        }
-        let conversion = &self.edits.conversion;
-        col().gap_2().child(formats).when(
-            conversion.offers_color(&self.settings.device_profile()),
-            |el| {
-                el.child(button(
-                    cx,
-                    "Black and white",
-                    conversion.black_and_white,
-                    |s, _| {
-                        let gray = !s.edits.conversion.black_and_white;
-                        s.edit_outputs(|conversion| conversion.black_and_white = gray)
-                    },
-                ))
-            },
-        )
     }
     fn manual_crop(&self, cx: &Context<Self>) -> Div {
         let mut options = col().gap_2();
@@ -528,104 +504,7 @@ impl Point {
             );
         }
         if !narrow || self.ui.tab == 2 {
-            let mut readers = col().gap_1().child(
-                button_base(cx, "original-quality", original, |s, _| {
-                    s.settings.device = device_profiles::PHONE_ORIGINAL_ID.into();
-                    s.reader_changed();
-                })
-                .debug_selector(|| "original-quality".into())
-                .justify_start()
-                .px_3()
-                .rounded_lg()
-                .h(px(70.))
-                .bg(rgb(if original { SUB } else { DARK }))
-                .border_1()
-                .border_color(rgb(if original { INK } else { THIRD }))
-                .text_color(rgb(LIGHT))
-                .child(
-                    col()
-                        .gap_0()
-                        .flex_1()
-                        .min_w_0()
-                        .child("Phone or tablet · original quality")
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(INK))
-                                .child("Color pages exactly as downloaded, as a CBZ or PDF."),
-                        ),
-                ),
-            );
-            for device in self.settings.devices() {
-                let inches = device.inches_label();
-                let id = device.id.clone();
-                readers = readers.child(
-                    button_base(cx, id.clone(), self.settings.device == id, move |s, _| {
-                        s.settings.device = id.clone();
-                        s.reader_changed();
-                    })
-                    .rounded_lg()
-                    .px_3()
-                    .justify_between()
-                    .bg(rgb(if device.id == self.settings.device {
-                        SUB
-                    } else {
-                        DARK
-                    }))
-                    .border_1()
-                    .border_color(rgb(if device.id == self.settings.device {
-                        INK
-                    } else {
-                        THIRD
-                    }))
-                    .text_color(rgb(LIGHT))
-                    .child(div().min_w_0().truncate().child(device.name))
-                    .child(div().text_xs().child(inches)),
-                );
-            }
-            let destination = col()
-                .p_3()
-                .child(div().text_xs().child("Reader"))
-                .child(readers.child(button(cx, "+  New device", false, |s, _| {
-                    s.ui.section = 0;
-                    s.ui.add_device = true;
-                    s.go(Settings);
-                })))
-                .child(self.destination_picker(cx))
-                .when(original, |el| {
-                    el.child(section("File format")).child(
-                        wrap()
-                            .child(button(cx, "CBZ", !self.plan.as_pdf, |s, _| {
-                                s.plan.as_pdf = false
-                            }))
-                            .child(
-                                button(cx, "PDF", self.plan.as_pdf, |s, _| s.plan.as_pdf = true)
-                                    .debug_selector(|| "original-pdf".into()),
-                            ),
-                    )
-                })
-                .when(!original, |el| el.child(self.output_format(cx)))
-                .child(section("Files"))
-                .child(
-                    wrap().children(
-                        ["One per series", "One per chapter", "Every N chapters"]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, name)| {
-                                button(cx, name, self.plan.grouping == i, move |s, _| {
-                                    s.plan.grouping = i
-                                })
-                                .px_3()
-                            }),
-                    ),
-                )
-                .when(self.plan.grouping == 2, |el| {
-                    el.child(
-                        row()
-                            .child("Chapters per file")
-                            .child(div().w(px(84.)).child(Input::new(&self.every_n))),
-                    )
-                });
+            let destination = self.send_panel(right, original, cx);
             panes = panes.child(
                 col()
                     .bg(rgb(DARK))
