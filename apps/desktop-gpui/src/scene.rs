@@ -115,6 +115,56 @@ pub fn button_base(
         }))
 }
 impl Point {
+    /// Idle pixel art needs a single wakeup at the next discrete pose. Switching
+    /// screens drops the previous task, including a long wait for a cloud step.
+    pub fn schedule_sprite(&mut self, cx: &mut Context<Self>) {
+        let ms = self.started.elapsed().as_millis() as u64;
+        let delay = if self.settings.animations != library::Animations::Clean {
+            None
+        } else if self.setup.active() {
+            Some(self.setup.next_frame(ms))
+        } else if self.page == Library && self.db.series.is_empty() {
+            Some(3000 - ms % 3000)
+        } else if self.page == Search && self.hits.is_empty() {
+            Some(if ms < 3000 {
+                3000 - ms
+            } else {
+                let drift = ms - 3000;
+                (750 - drift % 750).min(1000 - drift % 1000)
+            })
+        } else {
+            None
+        };
+        let Some(delay) = delay else {
+            self.sprite_timer = None;
+            return;
+        };
+        let deadline = self.started + std::time::Duration::from_millis(ms + delay);
+        if self
+            .sprite_timer
+            .as_ref()
+            .is_some_and(|(at, _)| *at == deadline)
+        {
+            return;
+        }
+        self.sprite_timer = Some((
+            deadline,
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(Instant::now()))
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    if s.sprite_timer
+                        .as_ref()
+                        .is_some_and(|(at, _)| *at == deadline)
+                    {
+                        s.sprite_timer = None;
+                        cx.notify()
+                    }
+                });
+            }),
+        ));
+    }
     pub fn time(&self) -> f32 {
         if self.settings.animations == library::Animations::Snappy {
             10.

@@ -7,6 +7,7 @@ mod devices;
 mod dock;
 mod illustrations;
 mod preferences;
+mod preview;
 #[path = "../../../crates/ui/src/readers/profiles.rs"]
 mod profiles;
 mod reader;
@@ -67,6 +68,7 @@ struct Point {
     downloading: bool,
     range: Entity<InputState>,
     wifi: Entity<InputState>,
+    sprite_timer: Option<(Instant, Task<()>)>,
     frames: Option<Vec<Instant>>,
     page: Page,
     started: Instant,
@@ -85,6 +87,7 @@ struct Point {
     title: String,
     chapters: Vec<ChapterRequest>,
     picked: BTreeSet<usize>,
+    edits: service::Edits,
     book: String,
     chapter: String,
     pages: Vec<PathBuf>,
@@ -219,44 +222,6 @@ impl Point {
             })
             .detach();
         }
-        // The original pixel-art clouds change position only on 750 ms / 1 s boundaries.
-        cx.spawn(async move |this, cx| {
-            loop {
-                let Ok(delay) = this.update(cx, |s, cx| {
-                    if s.setup.active() && s.settings.animations == library::Animations::Clean {
-                        let ms = s.started.elapsed().as_millis() as u64;
-                        cx.notify();
-                        return s.setup.next_frame(ms);
-                    }
-                    if s.page == Library
-                        && s.db.series.is_empty()
-                        && s.settings.animations == library::Animations::Clean
-                    {
-                        cx.notify();
-                        return 3000 - s.started.elapsed().as_millis() as u64 % 3000;
-                    }
-                    if s.page != Search
-                        || !s.hits.is_empty()
-                        || s.settings.animations != library::Animations::Clean
-                    {
-                        return 1000;
-                    }
-                    let ms = s.started.elapsed().as_millis() as u64;
-                    if ms < 3000 {
-                        return 3000 - ms;
-                    }
-                    cx.notify();
-                    let drift = ms - 3000;
-                    (750 - drift % 750).min(1000 - drift % 1000)
-                }) else {
-                    break;
-                };
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(delay))
-                    .await;
-            }
-        })
-        .detach();
         Self {
             setup: setup::Setup::new(settings.setup_step),
             reader_focus: cx.focus_handle(),
@@ -279,6 +244,7 @@ impl Point {
             queue: vec![],
             downloading: false,
             wifi,
+            sprite_timer: None,
             frames: std::env::var_os("MANGAPOINT_FRAME_LOG").map(|_| Vec::new()),
             page: Search,
             started: Instant::now(),
@@ -297,6 +263,7 @@ impl Point {
             title: String::new(),
             chapters: vec![],
             picked: BTreeSet::new(),
+            edits: Default::default(),
             book: String::new(),
             chapter: String::new(),
             pages: vec![],
@@ -434,7 +401,7 @@ impl Point {
         }
         if self.page == Export && page != Export {
             self.drag = None;
-            self.reset_preview();
+            self.release_preview();
         }
         let same_settings =
             matches!(self.page, Settings | Sources) && matches!(page, Settings | Sources);
@@ -494,13 +461,12 @@ impl Point {
     }
     fn select(&mut self, id: String) {
         self.book = id;
-        self.ui.page = 0;
-        self.reset_preview();
+        self.first_preview();
         self.export_keys.clear();
         if let Some(b) = self.db.find(&self.book) {
             self.export_keys
                 .extend(b.chapters.iter().map(|c| c.key.clone()));
-            self.crop = b.crops.series.unwrap_or_default();
+            self.edits = service::Edits::from(b);
         }
         self.go(Book);
     }
@@ -555,8 +521,7 @@ impl Point {
             self.status = "Choose chapters to export".into();
             return;
         }
-        book.settings = self.settings.conversion.clone();
-        book.crops.series = Some(self.crop);
+        self.edits.apply(&mut book);
         let target = pipeline::ExportTarget::WebDav {
             base_url: url,
             folder: self.settings.reader_setup().folder,
@@ -580,8 +545,7 @@ impl Point {
                 self.status = "Choose chapters to export".into();
                 return;
             }
-            book.settings = self.settings.conversion.clone();
-            book.crops.series = Some(self.crop);
+            self.edits.apply(&mut book);
             Some((book, self.separate))
         } else {
             None

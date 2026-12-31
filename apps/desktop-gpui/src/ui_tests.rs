@@ -302,6 +302,41 @@ fn sample(s: &mut Point, dir: &std::path::Path) {
 }
 
 #[gpui::test]
+fn export_preview_navigation_and_comparison(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.go(Page::Export);
+            cx.notify();
+        })
+    });
+    let ready = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(160));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).preview.is_some()));
+    };
+    ready(cx);
+    click(cx, "preview-next");
+    ready(cx);
+    cx.update(|_, cx| assert_eq!(view.read(cx).ui.page, 1));
+    click(cx, "preview-compare");
+    ready(cx);
+    cx.update(|_, cx| assert!(view.read(cx).source.is_some()));
+    click(cx, "preview-previous");
+    ready(cx);
+    cx.update(|_, cx| assert_eq!(view.read(cx).ui.page, 0));
+    click(cx, "dock-Library");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(s.preview.is_none() && s.source.is_none());
+    });
+}
+
+#[gpui::test]
 fn reader_click_and_keyboard(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = app(cx);

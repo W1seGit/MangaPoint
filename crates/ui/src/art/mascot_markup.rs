@@ -284,6 +284,17 @@ fn waiting() -> String {
     posed(4, 8, Eyes::Smiling, Lift::Right, &[(RIGHT_SHOULDER, (49.0, 40.0))], &cup)
 }
 
+fn hills() -> String {
+    const W: i32 = 128;
+    let mut s = String::new();
+    for x in 0..W * 2 {
+        let a = std::f32::consts::TAU * x as f32 / W as f32;
+        let h = (7.0 + 3.0 * (2.0 * a).sin() + 2.0 * (3.0 * a + 1.0).sin()).round() as i32;
+        rect(&mut s, x, 29 - h, 1, h, WOOD);
+    }
+    s
+}
+
 /// The mascot going on its way, with the ground slipping by, for the first start.
 fn walking() -> String {
     const W: i32 = 128;
@@ -291,11 +302,7 @@ fn walking() -> String {
     // Hills far away, drifting by slowly. Their outline repeats every `W` pixels, so two copies side by side
     // slide along without a seam.
     s.push_str("<g class=\"m-hills\">");
-    for x in 0..W * 2 {
-        let a = std::f32::consts::TAU * x as f32 / W as f32;
-        let h = (7.0 + 3.0 * (2.0 * a).sin() + 2.0 * (3.0 * a + 1.0).sin()).round() as i32;
-        rect(&mut s, x, 29 - h, 1, h, WOOD);
-    }
+    s.push_str(&hills());
     s.push_str("</g>");
     // The road: its edge, its surface, and the dashes down the middle going by at walking pace.
     rect(&mut s, 0, 29, W, 1, LINE);

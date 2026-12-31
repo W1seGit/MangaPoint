@@ -6,6 +6,12 @@ use scene::*;
 #[derive(Default)]
 pub(super) struct Ui {
     pub page: usize,
+    chapter: usize,
+    cache: preview::Cache,
+    count: usize,
+    crop_key: Option<(String, String)>,
+    crop_scope: library::CropScope,
+    dimensions: Option<(u32, u32)>,
     pub section: usize,
     pub add_device: bool,
     pub reader_options: bool,
@@ -37,29 +43,79 @@ fn bar(name: &'static str) -> Div {
         .w_full()
         .flex_none()
 }
-fn page_in_selection<'a>(
+fn chapter_at<'a>(
     chapters: &'a [library::DownloadedChapter],
     selected: &BTreeSet<String>,
-    mut page: usize,
-) -> Option<(&'a str, usize)> {
-    for c in chapters.iter().filter(|c| selected.contains(&c.key)) {
-        if page < c.pages {
-            return Some((&c.key, page));
-        }
-        page -= c.pages;
-    }
-    None
+    index: usize,
+) -> Option<&'a library::DownloadedChapter> {
+    chapters
+        .iter()
+        .filter(|c| selected.contains(&c.key))
+        .nth(index)
+}
+fn image_from_preview(image: pipeline::PreviewImage) -> Arc<Image> {
+    let format = if image.mime == "image/jpeg" {
+        ImageFormat::Jpeg
+    } else {
+        ImageFormat::Png
+    };
+    Arc::new(Image::from_bytes(format, image.bytes))
 }
 impl Point {
+    pub fn first_preview(&mut self) {
+        self.ui.page = 0;
+        self.ui.chapter = 0;
+        self.ui.wifi_for = None;
+        self.reset_preview();
+    }
+    pub fn release_preview(&mut self) {
+        self.reset_preview();
+        self.ui.cache = Default::default();
+        self.ui.generation = 0;
+    }
     pub fn reset_preview(&mut self) {
         self.source = None;
+        self.ui.count = 0;
+        self.ui.crop_key = None;
+        self.ui.dimensions = None;
+        self.crop = Default::default();
         self.refresh_crop();
     }
     pub fn refresh_crop(&mut self) {
-        self.ui.generation = self.ui.generation.wrapping_add(1);
+        self.ui.generation = self.ui.cache.invalidate();
         self.ui.preview_job = None;
         self.ui.preview_error = None;
         self.preview = None;
+    }
+    fn move_preview(&mut self, forward: bool) {
+        if self.ui.count == 0 {
+            return;
+        }
+        if forward {
+            if self.ui.page + 1 < self.ui.count {
+                self.ui.page += 1
+            } else if self.ui.chapter + 1 < self.export_keys.len() {
+                self.ui.chapter += 1;
+                self.ui.page = 0
+            } else {
+                return;
+            }
+        } else if self.ui.page > 0 {
+            self.ui.page -= 1
+        } else if self.ui.chapter > 0 {
+            self.ui.chapter -= 1;
+            self.ui.page = usize::MAX
+        } else {
+            return;
+        }
+        self.reset_preview();
+    }
+    fn apply_crop(&mut self, crop: Option<library::CropRect>) {
+        let Some((chapter, key)) = &self.ui.crop_key else {
+            return;
+        };
+        self.edits.crops.set(self.ui.crop_scope, chapter, key, crop);
+        self.save_edits();
     }
     pub fn ensure_preview(&mut self, cx: &Context<Self>) {
         if self.ui.preview_job.is_some()
@@ -72,40 +128,62 @@ impl Point {
         let Some(book) = self.db.find(&self.book) else {
             return;
         };
-        let Some((chapter, page)) =
-            page_in_selection(&book.chapters, &self.export_keys, self.ui.page)
-        else {
+        let Some(chapter) = chapter_at(&book.chapters, &self.export_keys, self.ui.chapter) else {
             return;
         };
-        let (id, key) = (book.id.clone(), chapter.to_owned());
-        let settings = self.settings.clone();
-        let crop = self.crop;
+        let (id, key) = (book.id.clone(), chapter.key.clone());
+        let files = service::files(&service::paths(), &self.settings);
         let generation = self.ui.generation;
+        let request = preview::Request {
+            generation,
+            opts: pipeline::process_options_for(
+                &self.settings.device_profile(),
+                &self.edits.conversion,
+            ),
+            chapter: key.clone(),
+            page: self.ui.page,
+            crops: self.edits.crops.clone(),
+            draft: self.ui.crop_key.is_some().then_some(self.crop),
+            compare: self.ui.compare && self.source.is_none(),
+        };
+        let cache = self.ui.cache.clone();
+        let delay = if self.ui.crop_key.is_some() { 35 } else { 65 };
         self.ui.preview_job = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(85))
+                .timer(std::time::Duration::from_millis(delay))
                 .await;
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let path =
-                        service::files(&service::paths(), &settings).page_path(&id, &key, page);
-                    service::render_preview(&path, &settings, crop)
+                    let paths = files.page_files(&id, &request.chapter);
+                    cache.render(&paths, request)
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                if s.ui.generation != generation {
+                if s.ui.generation != generation || s.page != Export {
                     return;
                 }
                 match result {
-                    Ok((data, source)) => {
-                        s.source = Some((
-                            Arc::new(Image::from_bytes(ImageFormat::Png, source.bytes)),
-                            source.width as f32 / source.height as f32,
-                        ));
-                        s.preview = Some(Arc::new(Image::from_bytes(ImageFormat::Png, data)));
+                    Ok(frame) => {
+                        s.ui.count = frame.count;
+                        s.ui.page = frame.index;
+                        s.crop = frame.crop;
+                        if s.ui.crop_key.is_none() {
+                            s.ui.crop_scope = s
+                                .edits
+                                .crops
+                                .scope_for(&key, &frame.key)
+                                .unwrap_or_default();
+                            s.ui.crop_key = Some((key, frame.key));
+                        }
+                        if let Some(source) = frame.source {
+                            let ratio = source.width as f32 / source.height as f32;
+                            s.source = Some((image_from_preview(source), ratio));
+                        }
+                        s.ui.dimensions = Some((frame.output.width, frame.output.height));
+                        s.preview = Some(image_from_preview(frame.output));
                     }
-                    Err(e) => s.ui.preview_error = Some(e.to_string()),
+                    Err(error) => s.ui.preview_error = Some(error.to_string()),
                 }
                 cx.notify();
             });
@@ -122,12 +200,34 @@ impl Point {
             })
             .collect()
     }
+    fn save_edits(&mut self) {
+        let Some(book) = self.db.series.iter_mut().find(|b| b.id == self.book) else {
+            return;
+        };
+        self.edits.overridden = self
+            .edits
+            .preset
+            .as_ref()
+            .and_then(|id| self.presets.find(id))
+            .map(|entry| entry.preset.settings.differing(&self.edits.conversion))
+            .unwrap_or_default();
+        self.edits.apply(book);
+        let _ = self.tx.try_send((
+            Command::SaveSeries(self.book.clone(), Box::new(self.edits.clone())),
+            CancelFlag::new(),
+        ));
+        self.reset_preview();
+    }
     pub fn fit_reader_output(&mut self) {
+        if self.book.is_empty() {
+            return;
+        }
         let available = self.reader_outputs();
-        if !available.contains(&self.settings.conversion.output())
+        if !available.contains(&self.edits.conversion.output())
             && let Some(&first) = available.first()
         {
-            self.settings.conversion.set_output(first);
+            self.edits.conversion.set_output(first);
+            self.save_edits();
         }
     }
     pub fn sync_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -146,10 +246,10 @@ impl Point {
             formats = formats.child(button(
                 cx,
                 fmt.label(),
-                self.settings.conversion.output() == fmt,
+                self.edits.conversion.output() == fmt,
                 move |s, _| {
-                    s.settings.conversion.set_output(fmt);
-                    s.save()
+                    s.edits.conversion.set_output(fmt);
+                    s.save_edits()
                 },
             ));
         }
@@ -163,21 +263,28 @@ impl Point {
                     .child(button(
                         cx,
                         "Auto levels",
-                        self.settings.conversion.auto_levels,
+                        self.edits.conversion.auto_levels,
                         |s, _| {
-                            s.settings.conversion.auto_levels ^= true;
-                            s.save()
+                            s.edits.conversion.auto_levels ^= true;
+                            s.save_edits()
                         },
                     ))
-                    .child(button(
-                        cx,
-                        "Black and white",
-                        self.settings.conversion.black_and_white,
-                        |s, _| {
-                            s.settings.conversion.black_and_white ^= true;
-                            s.save()
+                    .when(
+                        self.edits
+                            .conversion
+                            .offers_color(&self.settings.device_profile()),
+                        |el| {
+                            el.child(button(
+                                cx,
+                                "Black and white",
+                                self.edits.conversion.black_and_white,
+                                |s, _| {
+                                    s.edits.conversion.black_and_white ^= true;
+                                    s.save_edits()
+                                },
+                            ))
                         },
-                    ))
+                    )
                     .child(button(cx, "One file per chapter", self.separate, |s, _| {
                         s.separate ^= true
                     })),
@@ -185,11 +292,13 @@ impl Point {
         let mut presets = wrap().id("presets");
         for entry in self.presets.all() {
             let p = entry.preset;
-            presets = presets.child(button(cx, p.name, false, move |s, _| {
-                let format = s.settings.conversion.output();
-                s.settings.conversion = p.settings.clone();
-                s.settings.conversion.set_output(format);
-                s.save()
+            let active = self.edits.preset.as_ref() == Some(&p.id);
+            presets = presets.child(button(cx, p.name, active, move |s, _| {
+                s.edits.preset = Some(p.id.clone());
+                let format = s.edits.conversion.output();
+                s.edits.conversion = p.settings.clone();
+                s.edits.conversion.set_output(format);
+                s.save_edits()
             }));
         }
         options = options.child(section("Presets")).child(presets).child(
@@ -197,7 +306,10 @@ impl Point {
                 .child(div().flex_1().child(Input::new(&self.preset_name)))
                 .child(button(cx, "Save preset", false, |s, cx| {
                     s.send(
-                        Command::SavePreset(s.preset_name.read(cx).value().to_string()),
+                        Command::SavePreset(
+                            s.preset_name.read(cx).value().to_string(),
+                            s.edits.conversion.clone(),
+                        ),
                         "Saving…",
                     )
                 })),
@@ -208,10 +320,10 @@ impl Point {
             spreads = spreads.child(button(
                 cx,
                 name,
-                self.settings.conversion.spread == mode,
+                self.edits.conversion.spread == mode,
                 move |s, _| {
-                    s.settings.conversion.spread = mode;
-                    s.save()
+                    s.edits.conversion.spread = mode;
+                    s.save_edits()
                 },
             ));
         }
@@ -223,27 +335,27 @@ impl Point {
                     .child(button(
                         cx,
                         "Trim margins",
-                        self.settings.conversion.crop == converter::CropMode::Margins,
+                        self.edits.conversion.crop == converter::CropMode::Margins,
                         |s, _| {
                             use converter::CropMode::*;
-                            let c = &mut s.settings.conversion;
+                            let c = &mut s.edits.conversion;
                             c.crop = if c.crop == Full { Margins } else { Full };
-                            s.save();
+                            s.save_edits();
                         },
                     ))
                     .child(button(
                         cx,
                         "Landscape",
-                        self.settings.conversion.orientation == library::Orientation::Landscape,
+                        self.edits.conversion.orientation == library::Orientation::Landscape,
                         |s, _| {
                             use library::Orientation::*;
-                            let c = &mut s.settings.conversion;
+                            let c = &mut s.edits.conversion;
                             c.orientation = if c.orientation == Portrait {
                                 Landscape
                             } else {
                                 Portrait
                             };
-                            s.save();
+                            s.save_edits();
                         },
                     )),
             );
@@ -258,10 +370,10 @@ impl Point {
             dither = dither.child(button(
                 cx,
                 name,
-                self.settings.conversion.dither == mode,
+                self.edits.conversion.dither == mode,
                 move |s, _| {
-                    s.settings.conversion.dither = mode;
-                    s.save()
+                    s.edits.conversion.dither = mode;
+                    s.save_edits()
                 },
             ));
         }
@@ -272,14 +384,28 @@ impl Point {
             layout = layout.child(button(
                 cx,
                 name,
-                self.settings.conversion.layout == mode,
+                self.edits.conversion.layout == mode,
                 move |s, _| {
-                    s.settings.conversion.layout = mode;
-                    s.save()
+                    s.edits.conversion.layout = mode;
+                    s.save_edits()
                 },
             ));
         }
         options = options.child(section("Page layout")).child(layout);
+        let Some((chapter, key)) = &self.ui.crop_key else {
+            return options;
+        };
+        let inherited = match self.edits.crops.scope_for(chapter, key) {
+            Some(library::CropScope::Page) => "Saved on this page",
+            Some(library::CropScope::Chapter) => "Inherited from this chapter",
+            Some(library::CropScope::Series) => "Inherited from this series",
+            None => "No manual crop saved",
+        };
+        let modified = self.edits.crops.effective(chapter, key).unwrap_or_default() != self.crop;
+        options = options.child(section("Manual crop")).child(format!(
+            "{inherited}{}",
+            if modified { " · unsaved changes" } else { "" }
+        ));
         for (i, name) in ["Left", "Top", "Right", "Bottom"].iter().enumerate() {
             let change = move |s: &mut Self, delta: f32| {
                 let mut edges = s.crop.as_array();
@@ -305,7 +431,30 @@ impl Point {
                     .child(button(cx, "+", false, move |s, _| change(s, 0.01))),
             );
         }
-        options
+        use library::CropScope::*;
+        let mut scopes = wrap();
+        for (name, scope) in [
+            ("This page", Page),
+            ("Chapter", Chapter),
+            ("Series", Series),
+        ] {
+            scopes = scopes.child(button(
+                cx,
+                name,
+                self.ui.crop_scope == scope,
+                move |s, _| s.ui.crop_scope = scope,
+            ));
+        }
+        options.child(section("Apply to")).child(scopes).child(
+            wrap()
+                .child(button(cx, "Apply crop", true, |s, _| {
+                    s.apply_crop(Some(s.crop))
+                }))
+                .child(button(cx, "Clear crop", false, |s, _| s.apply_crop(None)))
+                .when(modified, |el| {
+                    el.child(button(cx, "Discard", false, |s, _| s.reset_preview()))
+                }),
+        )
     }
     pub fn export_view(&self, w: f32, h: f32, cx: &Context<Self>) -> Div {
         let Some(book) = self.db.find(&self.book) else {
@@ -368,31 +517,46 @@ impl Point {
                             )
                             .child(button(cx, "Choose book", false, |s, _| {
                                 s.book.clear();
-                                s.reset_preview()
+                                s.release_preview()
                             })),
                     ),
             );
         }
         if !narrow || self.ui.tab == 0 {
-            let tools = wrap()
+            let title = chapter_at(&book.chapters, &self.export_keys, self.ui.chapter)
+                .map(|c| c.name.clone())
+                .unwrap_or_default();
+            let mut tools = wrap()
                 .p_3()
                 .justify_center()
-                .child(button(cx, "‹", false, |s, _| {
-                    if s.ui.page > 0 {
-                        s.ui.page -= 1;
-                        s.reset_preview()
-                    }
-                }))
-                .child(format!("Page {} / {total}", (self.ui.page + 1).min(total)))
-                .child(button(cx, "›", false, move |s, _| {
-                    if s.ui.page + 1 < total {
-                        s.ui.page += 1;
-                        s.reset_preview()
-                    }
-                }))
-                .child(button(cx, "Compare", self.ui.compare, |s, _| {
-                    s.ui.compare ^= true
+                .child(div().max_w(px(240.)).truncate().child(title))
+                .child(
+                    button(cx, "‹", false, |s, _| s.move_preview(false))
+                        .debug_selector(|| "preview-previous".into()),
+                )
+                .child(if self.ui.count == 0 {
+                    "…".into()
+                } else {
+                    format!("Page {} / {}", self.ui.page + 1, self.ui.count)
+                })
+                .child(
+                    button(cx, "›", false, |s, _| s.move_preview(true))
+                        .debug_selector(|| "preview-next".into()),
+                )
+                .child(
+                    button(cx, "Compare", self.ui.compare, |s, _| {
+                        s.ui.compare ^= true;
+                        if s.ui.compare && s.source.is_none() {
+                            s.refresh_crop()
+                        }
+                    })
+                    .debug_selector(|| "preview-compare".into()),
+                );
+            if self.ui.compare && narrow && self.ui.crop_key.is_some() {
+                tools = tools.child(button(cx, "Apply crop", true, |s, _| {
+                    s.apply_crop(Some(s.crop))
                 }));
+            }
             let mut images = div()
                 .flex()
                 .justify_center()
@@ -411,10 +575,11 @@ impl Point {
                         .child(self.crop_editor(image, ratio, available, cx)),
                 );
             }
-            let mut output = col().items_center().w(px(available)).child(format!(
-                "{} · {} × {}",
-                reader.name, reader.width, reader.height
-            ));
+            let (width, height) = self.ui.dimensions.unwrap_or((reader.width, reader.height));
+            let mut output = col()
+                .items_center()
+                .w(px(available))
+                .child(format!("{} · {} × {}", reader.name, width, height));
             if let Some(image) = self.preview.clone() {
                 output = output.child(
                     img(image)
@@ -475,8 +640,7 @@ impl Point {
                                         if !s.export_keys.remove(&key) {
                                             s.export_keys.insert(key.clone());
                                         }
-                                        s.ui.page = 0;
-                                        s.reset_preview();
+                                        s.first_preview();
                                         cx.notify()
                                     })),
                             )
@@ -547,7 +711,7 @@ impl Point {
                 ))
                 .child(button(
                     cx,
-                    format!("Export {}", self.settings.conversion.output().label()),
+                    format!("Export {}", self.edits.conversion.output().label()),
                     true,
                     |s, cx| {
                         if s.ui.destination == Some(WiFi) {
@@ -577,8 +741,7 @@ impl Point {
                                 s.export_keys
                                     .extend(b.chapters.iter().map(|c| c.key.clone()));
                             }
-                            s.ui.page = 0;
-                            s.reset_preview()
+                            s.first_preview()
                         },
                     )))
                     .child(chapters)
@@ -597,9 +760,9 @@ impl Point {
 }
 #[cfg(test)]
 mod tests {
-    use super::page_in_selection;
+    use super::chapter_at;
     #[test]
-    fn skips_unselected_chapters_and_resolves_page_boundaries() {
+    fn skips_unselected_chapters() {
         let chapters =
             [("one", 2), ("two", 9), ("three", 3)].map(|(key, pages)| library::DownloadedChapter {
                 key: key.into(),
@@ -607,8 +770,8 @@ mod tests {
                 ..Default::default()
             });
         let keys = ["one".into(), "three".into()].into_iter().collect();
-        assert_eq!(page_in_selection(&chapters, &keys, 1), Some(("one", 1)));
-        assert_eq!(page_in_selection(&chapters, &keys, 2), Some(("three", 0)));
-        assert_eq!(page_in_selection(&chapters, &keys, 5), None);
+        assert_eq!(chapter_at(&chapters, &keys, 0).unwrap().key, "one");
+        assert_eq!(chapter_at(&chapters, &keys, 1).unwrap().key, "three");
+        assert!(chapter_at(&chapters, &keys, 2).is_none());
     }
 }

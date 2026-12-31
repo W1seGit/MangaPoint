@@ -15,8 +15,36 @@ pub type Book = library::DownloadedSeries;
 pub type Hits = Vec<search::Cluster>;
 pub type Batch = (String, Vec<ChapterRequest>);
 pub type Queue = Vec<Batch>;
+/// Only update fields owned by the editor. The worker may have added chapters
+/// or changed a bookmark while a preview was open.
+#[derive(Default, Clone)]
+pub struct Edits {
+    pub conversion: library::ConversionSettings,
+    pub preset: Option<String>,
+    pub overridden: Vec<library::ConversionField>,
+    pub crops: library::CropOverrides,
+}
+impl From<&Book> for Edits {
+    fn from(b: &Book) -> Self {
+        Self {
+            conversion: b.settings.clone(),
+            preset: b.preset_id.clone(),
+            overridden: b.overridden.clone(),
+            crops: b.crops.clone(),
+        }
+    }
+}
+impl Edits {
+    pub fn apply(&self, b: &mut Book) {
+        b.settings.clone_from(&self.conversion);
+        b.preset_id.clone_from(&self.preset);
+        b.overridden.clone_from(&self.overridden);
+        b.crops.clone_from(&self.crops);
+    }
+}
 pub enum Command {
-    SavePreset(String),
+    SaveSeries(String, Box<Edits>),
+    SavePreset(String, library::ConversionSettings),
     SaveQueue(Queue),
     Cover(String),
     Import(Vec<PathBuf>),
@@ -125,6 +153,7 @@ pub fn run(rx: Receiver<Request>, events: Sender<Event>) -> Result<()> {
                 let quiet = matches!(
                     job,
                     Command::SaveQueue(..)
+                        | Command::SaveSeries(..)
                         | Command::Cover(..)
                         | Command::FinishSources
                         | Command::Bookmark(..)
@@ -254,10 +283,21 @@ impl Service {
     async fn execute(&mut self, job: Command, flag: &CancelFlag) -> Result<String> {
         let files = files(&self.paths, &self.settings);
         match job {
-            Command::SavePreset(name) => {
+            Command::SaveSeries(id, edits) => {
+                let book = self
+                    .db
+                    .series
+                    .iter_mut()
+                    .find(|b| b.id == id)
+                    .context("The book is no longer in the library.")?;
+                edits.apply(book);
+                JsonFile::new(self.paths.library_file()).save(&self.db)?;
+                Ok(String::new())
+            }
+            Command::SavePreset(name, conversion) => {
                 let file = JsonFile::<library::PresetsDb>::new(self.paths.presets_file());
                 let mut presets = file.load();
-                presets.save_new(&name, self.settings.conversion.clone())?;
+                presets.save_new(&name, conversion)?;
                 file.save(&presets)?;
                 self.emit(Event::Presets(presets));
                 Ok("Preset saved".into())
@@ -516,20 +556,6 @@ impl Service {
     }
 }
 
-pub fn render_preview(
-    path: &std::path::Path,
-    s: &Settings,
-    crop: library::CropRect,
-) -> Result<(Vec<u8>, pipeline::PreviewImage)> {
-    let opts = pipeline::process_options(s);
-    let page = pipeline::decode_page(&std::fs::read(path)?)?;
-    let preview = pipeline::prepare_chapter(&[page], &opts);
-    let first = preview.plan.pages.first().context("No preview available")?;
-    let image = pipeline::render_planned_with_crop(&preview.prepared, first, &opts, Some(crop));
-    let source = pipeline::render_source_preview(&preview.prepared, first, &opts);
-    Ok((image.bytes, source))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,8 +616,20 @@ mod tests {
             let persisted: LibraryDb = JsonFile::new(s.paths.library_file()).load();
             assert_eq!(persisted.reading_of(&id).unwrap().page, 1);
             assert_eq!(persisted.reading_of(&id).unwrap().prefs.zoom, Some(150));
-            let (data, source) = render_preview(&pages[0], &s.settings, Default::default())?;
-            assert!(data.starts_with(b"\x89PNG") && source.width > 0);
+            let mut edits = Edits::from(&book);
+            edits.conversion.contrast = 81;
+            edits.crops.series = Some(library::CropRect {
+                left: 0.05,
+                ..Default::default()
+            });
+            s.execute(Command::SaveSeries(id.clone(), Box::new(edits)), &flag)
+                .await?;
+            let persisted: LibraryDb = JsonFile::new(s.paths.library_file()).load();
+            let saved = persisted.find(&id).unwrap();
+            assert_eq!(saved.settings.contrast, 81);
+            assert_eq!(saved.crops.series.unwrap().left, 0.05);
+            assert_eq!(persisted.reading_of(&id).unwrap().page, 1);
+            assert_ne!(s.settings.conversion.contrast, 81);
             for output in library::OutputFormat::ALL {
                 book.settings.set_output(output);
                 let path = temp.path().join(output.extension());

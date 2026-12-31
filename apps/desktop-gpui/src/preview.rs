@@ -1,0 +1,202 @@
+//! A single prepared chapter per export workspace. All locking, file checks,
+//! decoding, planning and rasterization happen on background workers.
+use anyhow::{Context, Result, ensure};
+use converter::ProcessOptions;
+use library::{CropOverrides, CropRect};
+use pipeline::{
+    PreviewImage,
+    preview_cache::{fingerprint_of, shape_options, stamp_files},
+};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+struct PreparedChapter {
+    fingerprint: String,
+    shape: ProcessOptions,
+    pages: Arc<converter::Prepared>,
+}
+
+#[derive(Clone, Default)]
+pub struct Cache {
+    prepared: Arc<Mutex<Option<PreparedChapter>>>,
+    revision: Arc<AtomicU64>,
+}
+pub struct Frame {
+    pub index: usize,
+    pub count: usize,
+    pub key: String,
+    pub crop: CropRect,
+    pub source: Option<PreviewImage>,
+    pub output: PreviewImage,
+}
+pub struct Request {
+    pub generation: u64,
+    pub opts: ProcessOptions,
+    pub chapter: String,
+    pub page: usize,
+    pub crops: CropOverrides,
+    pub draft: Option<CropRect>,
+    pub compare: bool,
+}
+impl Cache {
+    pub fn invalidate(&self) -> u64 {
+        self.revision
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1)
+    }
+    pub fn render(&self, files: &[PathBuf], request: Request) -> Result<Frame> {
+        let Request {
+            generation,
+            opts,
+            chapter,
+            page,
+            crops,
+            draft,
+            compare,
+        } = request;
+        let cancelled = || generation != self.revision.load(Ordering::Relaxed);
+        ensure!(!files.is_empty(), "No saved pages in this chapter.");
+        let fingerprint = fingerprint_of(&stamp_files(files).map_err(anyhow::Error::msg)?);
+        let shape = shape_options(&opts);
+        // Serialize preparations, including those overtaken by a more recent edit.
+        let mut cache = self.prepared.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(!cancelled(), "Preview cancelled");
+        let prepared = if let Some(saved) = cache.as_ref()
+            && saved.fingerprint == fingerprint
+            && saved.shape == shape
+        {
+            saved.pages.clone()
+        } else {
+            *cache = None;
+            let pages = if opts.color {
+                pipeline::prepare_chapter_color(files, &opts, 2)?.prepared
+            } else {
+                let mut decoded = Vec::with_capacity(files.len());
+                for file in files {
+                    ensure!(!cancelled(), "Preview cancelled");
+                    decoded.push(pipeline::decode_page(&std::fs::read(file)?)?);
+                }
+                Arc::new(
+                    converter::plan::prepare_owned(decoded, &opts, &cancelled)
+                        .map_err(|_| anyhow::anyhow!("Preview cancelled"))?,
+                )
+            };
+            *cache = Some(PreparedChapter {
+                fingerprint,
+                shape,
+                pages: pages.clone(),
+            });
+            pages
+        };
+        ensure!(!cancelled(), "Preview cancelled");
+        let plan = converter::plan::plan(&prepared, &opts);
+        let count = plan.pages.len();
+        let index = page.min(count.saturating_sub(1));
+        let planned = plan.pages.get(index).context("No preview available")?;
+        let key = pipeline::crop_page_key(planned);
+        let crop = draft
+            .or_else(|| crops.effective(&chapter, &key))
+            .unwrap_or_default();
+        let (output, source) = if opts.color {
+            if compare {
+                let draw = pipeline::draw_color_page(
+                    &prepared,
+                    planned,
+                    &opts,
+                    crop.as_array(),
+                    true,
+                    false,
+                    true,
+                );
+                (draw.converted.context("Missing color preview")?, draw.piece)
+            } else {
+                let image =
+                    converter::plan::render_page_color(&prepared, planned, &opts, crop.as_array());
+                (pipeline::color_to_preview(&image), None)
+            }
+        } else {
+            (
+                pipeline::render_planned_with_crop(&prepared, planned, &opts, Some(crop)),
+                compare.then(|| pipeline::render_source_preview(&prepared, planned, &opts)),
+            )
+        };
+        Ok(Frame {
+            index,
+            count,
+            key,
+            crop,
+            source,
+            output,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn navigation_reuses_prepared_pages_and_detects_replacements() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("spread.jpg");
+        std::fs::write(
+            &path,
+            include_bytes!("../../../docs/screenshots/library.jpg"),
+        )?;
+        let files = [path.clone()];
+        let cache = Cache::default();
+        let mut opts = pipeline::process_options(&library::Settings::default());
+        opts.layout = converter::Layout::Manga;
+        opts.spread = converter::SpreadMode::Split;
+        let request = |index: usize, opts: ProcessOptions| Request {
+            generation: 0,
+            opts,
+            chapter: "c1".into(),
+            page: index,
+            crops: Default::default(),
+            draft: None,
+            compare: true,
+        };
+        let first = cache.render(&files, request(0, opts.clone()))?;
+        assert_eq!(first.count, 2);
+        assert!(first.output.bytes.starts_with(b"\x89PNG"));
+        let cached = || {
+            cache
+                .prepared
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .pages
+                .clone()
+        };
+        let pages = cached();
+        opts.contrast = 73;
+        let mut second = request(1, opts.clone());
+        let crop = CropRect {
+            left: 0.15,
+            ..Default::default()
+        };
+        second
+            .crops
+            .set(library::CropScope::Chapter, "c1", "", Some(crop));
+        let second = cache.render(&files, second)?;
+        assert_eq!(second.crop, crop);
+        assert!(Arc::ptr_eq(&pages, &cached()));
+        assert_ne!(first.key, second.key);
+        std::fs::write(path, include_bytes!("../../../docs/screenshots/series.jpg"))?;
+        cache.render(&files, request(0, opts.clone()))?;
+        assert!(!Arc::ptr_eq(&pages, &cached()));
+        opts.color = true;
+        let color = cache.render(&files, request(0, opts.clone()))?;
+        assert_eq!(color.output.mime, "image/jpeg");
+        assert_eq!(color.source.unwrap().mime, "image/jpeg");
+        cache.invalidate();
+        assert!(cache.render(&files, request(0, opts)).is_err());
+        Ok(())
+    }
+}

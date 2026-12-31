@@ -25,14 +25,8 @@ pub fn icon(name: &str, color: u32, side: f32) -> Svg {
 mod drawing {
     include!("../../../crates/ui/src/art/mascot_markup.rs");
 
-    pub fn hills() -> String {
-        let mut out = String::new();
-        for x in 0..256 {
-            let a = std::f32::consts::TAU * x as f32 / 128.;
-            let h = (7. + 3. * (2. * a).sin() + 2. * (3. * a + 1.).sin()).round() as i32;
-            rect(&mut out, x, 29 - h, 1, h, WOOD);
-        }
-        out
+    pub fn landscape() -> String {
+        hills()
     }
     pub fn step(i: usize) -> String {
         let rows = match i {
@@ -77,7 +71,7 @@ pub fn walker(ms: u64, width: f32) -> Div {
     static HILLS: OnceLock<Arc<Image>> = OnceLock::new();
     static STEPS: [OnceLock<Arc<Image>>; 3] = [const { OnceLock::new() }; 3];
     let index = [0, 1, 2, 1][(ms / 700 % 4) as usize];
-    let hill = HILLS.get_or_init(|| layer(256, 29, drawing::hills()));
+    let hill = HILLS.get_or_init(|| layer(256, 29, drawing::landscape()));
     let step = STEPS[index].get_or_init(|| layer(24, 31, drawing::step(index)));
     let scale = width / 128.;
     let unit = |x: f32| px((x * scale).round());

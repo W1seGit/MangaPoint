@@ -614,9 +614,11 @@ impl Render for Point {
         self.library_width = w - 72.;
         let h = f32::from(size.height);
         if self.setup.active() {
+            self.schedule_sprite(cx);
             return self.onboarding(w, h, window, cx);
         }
         self.tick(window);
+        self.schedule_sprite(cx);
         self.sync_editor(window, cx);
         let idle = self.page == Search && self.hits.is_empty();
         if idle && self.time() < 1.2 {

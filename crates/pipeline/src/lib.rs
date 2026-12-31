@@ -23,6 +23,7 @@ pub mod original;
 pub mod pdf;
 pub mod plan;
 pub mod preview;
+pub mod preview_cache;
 pub mod probe;
 pub mod types;
 
