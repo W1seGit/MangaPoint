@@ -579,7 +579,7 @@ impl Point {
                 body=body.child(label(heading)).child(format!("The downloaded chapters ({size}) will be deleted from this computer. {note} Files you already exported are kept."))
                     .child(row().justify_end().child(button(cx,"Keep",false,|s,_|s.shelf.dialog=None).debug_selector(||"keep-selection".into()))
                         .child(button(cx,if *downloads{"Delete downloads"}else{"Remove"},false,|s,_|{
-                            if !s.busy && let Some(Dialog::Delete(ids,downloads))=s.shelf.dialog.take(){
+                            if (!s.busy || s.downloading) && let Some(Dialog::Delete(ids,downloads))=s.shelf.dialog.take(){
                                 s.shelf.selected.clear();s.send(Command::Delete(ids,downloads),"Deleting…")
                             }
                         }).text_color(rgb(0xf08585))))

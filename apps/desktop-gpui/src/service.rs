@@ -12,6 +12,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "export_jobs.rs"]
+mod export_jobs;
+use mangapoint_desktop_core::drive_identity::DriveIdentity;
+
 pub type Book = library::DownloadedSeries;
 
 use super::queue::{DownloadQueue, SavedQueue};
@@ -67,6 +71,8 @@ pub enum Command {
     DownloadFinished(Result<String>),
     ReadDuringDownload(String, String),
     Export(super::export::Batch, pipeline::ExportTarget),
+    ResumeExport(Option<DriveIdentity>),
+    RemoveExport(String),
 
     Read(String, String),
     Bookmark(String, String, usize, f32, usize, library::ReaderPrefs),
@@ -88,6 +94,9 @@ pub enum Event {
     Speeds(library::SpeedDb),
     SavedChapter(String),
     DownloadProgress(pipeline::JobEvent),
+    ExportPlan(Box<mangapoint_desktop_core::export::SavedExport>),
+    DriveChanged(PathBuf, DriveIdentity, DriveIdentity),
+    ExportFinished(Result<String>),
     ExportStarted(String, String, usize),
     ExportProgress(pipeline::JobEvent),
     Warning(String),
@@ -197,6 +206,7 @@ struct Service {
     db: LibraryDb,
     settings: Settings,
     engine: Option<Engine>,
+    export: Option<export_jobs::Running>,
     events: Sender<Event>,
 }
 pub fn run(
@@ -216,6 +226,7 @@ pub fn run(
         settings,
         paths,
         engine: None,
+        export: None,
         events,
     };
     // Finish recovering interrupted import replacements before processing a
@@ -229,6 +240,9 @@ pub fn run(
     service.emit(Event::Exports(
         JsonFile::new(service.paths.exports_file()).load(),
     ));
+    if let Err(error) = service.restore_export() {
+        service.emit(Event::Warning(error.to_string()));
+    }
     service.emit(Event::Presets(
         JsonFile::new(service.paths.presets_file()).load(),
     ));
@@ -259,8 +273,11 @@ pub fn run(
             let mut active: Option<CancelFlag> = None;
             let mut closing = false;
             let mut write_error = None;
-            while let Ok((job, cancel)) = rx.recv().await {
+            while let Ok((job, cancel)) = service.next_command(&rx).await {
                 if matches!(job, Command::Quit) {
+                    if let Some(export) = &service.export {
+                        export.stop();
+                    }
                     if let Some(flag) = &active {
                         closing = true;
                         flag.cancel();
@@ -281,9 +298,11 @@ pub fn run(
                 }
                 let start = matches!(job, Command::Download(..));
                 let chapter = matches!(job, Command::StoreChapter(..));
+                let deleting = matches!(job, Command::Delete(..) | Command::DeleteChapters(..));
                 let quiet = matches!(
                     job,
                     Command::ReadDuringDownload(..)
+                        | Command::RemoveExport(..)
                         | Command::SaveQueue(..)
                         | Command::SaveLayout(..)
                         | Command::SaveSeries(..)
@@ -301,12 +320,18 @@ pub fn run(
                         | Command::Bookmark(..)
                         | Command::Settings(..)
                 );
-                let export = matches!(job, Command::Export(..));
+                let export = matches!(job, Command::Export(..) | Command::ResumeExport(..));
                 let result = service.execute(job, &cancel).await;
                 if export {
-                    service.notify_completion("Export", &result, &cancel)
-                }
-                if start && result.is_ok() {
+                    if result.is_err() {
+                        service.emit(Event::ExportFinished(result));
+                    }
+                } else if deleting {
+                    match result {
+                        Ok(message) => service.status(message),
+                        Err(e) => service.emit(Event::Warning(format!("{e:#}"))),
+                    }
+                } else if start && result.is_ok() {
                     active = Some(cancel);
                 } else if chapter {
                     if let Err(error) = result {
@@ -318,6 +343,10 @@ pub fn run(
                 } else if let Err(error) = result {
                     service.emit(Event::Warning(error.to_string()))
                 }
+            }
+            if let Some(export) = service.export.take() {
+                export.stop();
+                let _ = export.join().await;
             }
             if let Some(engine) = service.engine.take() {
                 engine.stop().await;
@@ -480,6 +509,16 @@ impl Service {
             title,
             new_series,
         } = import_rules::resolve_series(&self.db, target, &wanted).map_err(anyhow::Error::msg)?;
+        if self.export.is_some() {
+            let plan = JsonFile::<mangapoint_desktop_core::export::SavedExport>::new(
+                self.paths.export_job_file(),
+            )
+            .load();
+            ensure!(
+                !plan.items.iter().any(|item| item.series_id == id),
+                "Finish or stop the export before replacing its chapters."
+            );
+        }
         let saved = self.db.find(&id);
         let has_cover = saved
             .and_then(|b| b.info.as_ref())
@@ -737,11 +776,13 @@ impl Service {
                 Ok(String::new())
             }
             Command::DeleteChapters(id, keys) => {
+                self.stop_exports_for(std::slice::from_ref(&id)).await?;
                 self.delete_downloads(&files, &id, &keys)?;
                 self.save()?;
                 Ok(format!("Deleted {}.", quantity(keys.len(), "download")))
             }
             Command::Delete(ids, downloads_only) => {
+                self.stop_exports_for(&ids).await?;
                 for id in ids {
                     let book = self.db.find(&id).context("Book no longer exists")?;
                     if downloads_only {
@@ -1011,106 +1052,9 @@ impl Service {
                 Ok(String::new())
             }
             Command::DownloadFinished(_) => unreachable!(),
-            Command::Export(batch, target) => {
-                ensure!(!batch.books.is_empty(), "No series selected");
-                let mut pages = 0;
-                let mut written = 0;
-                let history = JsonFile::<library::ExportsDb>::new(self.paths.exports_file());
-                let mut records = history.load();
-                let destination = match &target {
-                    pipeline::ExportTarget::Folder { path } => format!("Folder {}", path.display()),
-                    pipeline::ExportTarget::Device { mount, .. } => {
-                        format!("Reader {}", mount.display())
-                    }
-                    pipeline::ExportTarget::WebDav { .. } => "Reader over Wi-Fi".into(),
-                };
-                for book in batch.books {
-                    ensure!(!flag.is_cancelled(), "Export cancelled");
-                    let keys = book.chapters.iter().map(|c| c.key.clone()).collect();
-                    let mut job = pipeline::ExportJob::new(
-                        book,
-                        keys,
-                        batch.device.clone(),
-                        target.clone(),
-                        self.paths.spool_dir(),
-                    );
-                    job.grouping = batch.grouping;
-                    job.language = self.settings.language.clone();
-                    job.original = batch.original.map(|format| pipeline::OriginalExport {
-                        format,
-                        rtl: library::reading::export_rtl(
-                            self.db.reading_of(&job.series.id).map(|r| &r.prefs),
-                            job.series.info.as_ref(),
-                        ),
-                    });
-                    self.emit(Event::ExportStarted(
-                        job.series.id.clone(),
-                        job.series.title.clone(),
-                        job.series.chapters.len(),
-                    ));
-                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                    let events = self.events.clone();
-                    let monitor = tokio::spawn(async move {
-                        let mut limit = super::transfers::PageThrottle::default();
-                        let mut sent = None;
-                        while let Some(event) = rx.recv().await {
-                            if !limit.show(&event) {
-                                continue;
-                            }
-                            if let pipeline::JobEvent::Sent { done, total } = &event {
-                                let percent = done.saturating_mul(100) / (*total).max(1);
-                                if sent == Some(percent) {
-                                    continue;
-                                }
-                                sent = Some(percent);
-                            }
-                            let _ = events.try_send(Event::ExportProgress(event));
-                        }
-                    });
-                    let outcome = pipeline::export_series(&files, &job, Some(tx), flag).await;
-                    monitor.await?;
-                    let out = outcome?;
-                    pages += out.pages;
-                    written += out.files.len();
-                    let series = job.series;
-                    let at = now();
-                    records.add(library::ExportRecord {
-                        id: format!(
-                            "{}-{}",
-                            series.id,
-                            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-                        ),
-                        series_id: series.id,
-                        title: series.title,
-                        chapters: out.chapters,
-                        pages: out.pages,
-                        format: batch
-                            .original
-                            .map_or_else(|| series.settings.output().extension(), |o| o.extension())
-                            .into(),
-                        files: out
-                            .files
-                            .into_iter()
-                            .map(|f| library::ExportedFileRecord {
-                                path: f.location,
-                                bytes: f.bytes,
-                            })
-                            .collect(),
-                        target: destination.clone(),
-                        preset_id: series.preset_id,
-                        settings: Some(series.settings),
-                        chapter_keys: job.chapter_keys,
-                        at,
-                    });
-                    history.save(&records)?;
-                    self.emit(Event::Exports(records.clone()));
-                }
-                Ok(format!(
-                    "Exported {} to {}",
-                    super::quantity(pages, "page"),
-                    super::quantity(written, "file")
-                ))
-            }
+            Command::Export(batch, target) => self.begin_export(batch, target, flag).await,
+            Command::ResumeExport(drive) => self.resume_export(drive, flag).await,
+            Command::RemoveExport(id) => self.remove_export(&id),
             Command::Quit => unreachable!(),
         }
     }
@@ -1129,6 +1073,7 @@ mod tests {
             settings: Default::default(),
             events: async_channel::unbounded().0,
             engine: None,
+            export: None,
         };
         let files = files(&s.paths, &s.settings);
         let id = library::series_id("Book");
@@ -1218,6 +1163,7 @@ mod tests {
             settings: Default::default(),
             events: async_channel::unbounded().0,
             engine: None,
+            export: None,
         };
         let rt = tokio::runtime::Builder::new_current_thread().build()?;
         let flag = CancelFlag::new();
@@ -1278,6 +1224,7 @@ mod tests {
             settings: Default::default(),
             events,
             engine: None,
+            export: None,
         };
         let flag = CancelFlag::new();
         let mut scan = s.scan(std::slice::from_ref(&folder), None, &flag);
@@ -1319,7 +1266,7 @@ mod tests {
             assert_eq!(saved.chapters[0].key, key);
         }
         let rt = tokio::runtime::Runtime::new()?;
-        rt.block_on(async {
+        rt.block_on(tokio::task::LocalSet::new().run_until(async {
             let saved_id = library::series_id("Saved book");
             let source = library::SavedSource {
                 source_id: "test".into(),
@@ -1405,6 +1352,7 @@ mod tests {
                     &flag,
                 )
                 .await?;
+                s.export.take().unwrap().join().await?;
                 let exported = std::fs::read_dir(path)?.next().unwrap()?.path();
                 assert!(exported.metadata()?.len() > 0);
                 assert_eq!(
@@ -1428,6 +1376,7 @@ mod tests {
                     &flag,
                 )
                 .await?;
+                s.export.take().unwrap().join().await?;
                 let exported = std::fs::read_dir(path)?.next().unwrap()?.path();
                 assert_eq!(exported.extension().unwrap(), format.extension());
                 assert!(exported.metadata()?.len() > 0);
@@ -1476,6 +1425,10 @@ mod tests {
                     .all(|r| r.pages > 0 && r.chapter_keys.len() == 1)
             );
             Ok(())
-        })
+        }))
     }
 }
+
+#[cfg(test)]
+#[path = "recovery_tests.rs"]
+mod recovery_tests;

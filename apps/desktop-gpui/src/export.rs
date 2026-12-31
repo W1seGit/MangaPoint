@@ -218,7 +218,9 @@ impl Point {
         }
     }
     pub fn export_batch(&mut self, cx: &App) -> Option<Batch> {
-        if self.busy {
+        if self.delivery.active() {
+            self.status =
+                "Something is already running. Wait for it to finish, or cancel it.".into();
             return None;
         }
         self.park_export();
@@ -423,7 +425,7 @@ impl Point {
                     .child(div().text_color(rgb(LIGHT)).child(value)),
             )
         }
-        let disabled = chapters == 0 || self.busy;
+        let disabled = chapters == 0;
         summary.child(
             button(
                 cx,

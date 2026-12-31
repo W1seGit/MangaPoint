@@ -8,6 +8,8 @@ On Linux the build enables both Wayland and X11. This build was tested on Waylan
 
 The native build has its own profile next to the original app's profile. On Linux it defaults to `~/.local/share/mangapoint-gpui` or the equivalent under XDG_DATA_HOME. MANGAPOINT_HOME overrides this directory. Use a fresh directory for experiments. Do not point both apps at one live profile. The native app uses the original desktop queue format in `queue.json`. If this file is absent, the app reads `native-queue.json` from earlier GPUI builds and migrates it on the next queue save. It skips chapters already saved before an interruption, except for explicit replacement downloads.
 
+Before exporting, the worker writes the selected chapters, grouping, destination and removable-drive identity to `export_job.json`. An interrupted export returns paused in Tasks. Resume checks a known drive again before writing. Removing one item preserves the other series. The conversion and download queues have independent pause controls.
+
 ## Using this build
 
 On a fresh profile, setup walks through engine installation, optional sources and reader selection. Installation starts only when you click Install the engine. Expect a download of about 340 MB. Completed profiles automatically repair a missing engine on startup. Once installed, the engine starts in the background and local books stay available. If it exits, the supervisor allows three automatic restarts in ten minutes before offering a manual retry. Reopen setup with `cargo run --locked -p mangapoint-gpui -- --onboarding`.
@@ -74,4 +76,4 @@ The default comparison exercises Search while the catalog is unavailable. Use `-
 
 The original desktop remains the reference. See [the migration plan](../../docs/plans/gpui-desktop.md) for the cutover criteria. The native app is a development build. The automated checks cover local fixtures, a simulated catalog and Linux rendering. They do not establish pixel parity, physical frame delivery or compatibility with a particular live extension or reader.
 
-Open work includes the remaining differences in motion and layout, recovery across interrupted exports, native updates and release packaging. Check delivery to actual USB and Wi-Fi readers, upgrades from a copy of an existing profile and rendering on other platforms before cutover.
+Open work includes the remaining differences in motion and layout, native updates and release packaging. Check delivery to actual USB and Wi-Fi readers, upgrades from a copy of an existing profile and rendering on other platforms before cutover.

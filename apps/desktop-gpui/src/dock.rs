@@ -200,18 +200,23 @@ impl Point {
         } else {
             m.badge.get_or_insert_with(Instant::now);
         }
-        let active = (self.progress.export.is_some() || self.downloading)
+        let progress = if self.delivery.progress.export.is_some() {
+            &self.delivery.progress
+        } else {
+            &self.progress
+        };
+        let active = (progress.export.is_some() || self.downloading)
             && self.page != Tasks
             && self.library_width >= 762.;
         let filling = if active {
             if m.chip.is_none() {
                 m.chip = Some(Instant::now());
                 m.fill = Fill {
-                    target: self.progress.fraction(),
+                    target: progress.fraction(),
                     ..Default::default()
                 };
             }
-            m.fill.update(self.progress.fraction())
+            m.fill.update(progress.fraction())
         } else {
             m.chip = None;
             false
@@ -361,7 +366,11 @@ impl Point {
         if self.page == Tasks || width < 80. {
             return None;
         }
-        let progress = &self.progress;
+        let progress = if self.delivery.progress.export.is_some() {
+            &self.delivery.progress
+        } else {
+            &self.progress
+        };
         let (id, title, verb) = if let Some((id, title)) = &progress.export {
             (
                 id.clone(),
@@ -378,7 +387,11 @@ impl Point {
         } else {
             return None;
         };
-        let paused = self.flag.is_paused();
+        let paused = if progress.export.is_some() {
+            !self.delivery.running()
+        } else {
+            self.flag.is_paused()
+        };
         let verb = if paused { "Paused" } else { verb };
         let caption = if progress.total == 0 || width < 145. {
             verb.to_owned()

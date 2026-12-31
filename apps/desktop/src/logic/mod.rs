@@ -6,7 +6,6 @@
 mod backoff;
 mod busy;
 mod chapters;
-mod drive_identity;
 mod export;
 mod generation;
 mod import_run;
@@ -19,7 +18,7 @@ mod series_info;
 pub use backoff::*;
 pub use busy::*;
 pub use chapters::*;
-pub use drive_identity::*;
+pub use mangapoint_desktop_core::drive_identity::*;
 pub use export::*;
 pub use mangapoint_ui::logic::format::*;
 pub use generation::*;

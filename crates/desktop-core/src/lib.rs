@@ -10,6 +10,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tracing::{info, warn};
+// Plain formatting functions also used by the Dioxus frontend.
+#[rustfmt::skip]
+#[path = "../../ui/src/logic/format.rs"]
+pub mod wording;
+pub mod drive_identity;
+pub mod export;
 mod logfile;
 use tracing_subscriber::fmt::time::SystemTime;
 use tracing_subscriber::EnvFilter;

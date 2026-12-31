@@ -20,7 +20,7 @@ impl DriveIdentity {
         } else {
             self.name.trim()
         };
-        format!("\"{name}\", {}", super::human_bytes(self.total_bytes))
+        format!("\"{name}\", {}", crate::wording::human_bytes(self.total_bytes))
     }
 }
 

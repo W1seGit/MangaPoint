@@ -149,7 +149,7 @@ impl Point {
             return;
         };
         self.go(Tasks);
-        self.send(Command::Export(batch, target), "Exporting…");
+        self.dispatch_export(Command::Export(batch, target));
     }
     pub(super) fn destination_picker(&self, cx: &Context<Self>) -> Div {
         let setup = self.settings.reader_setup();

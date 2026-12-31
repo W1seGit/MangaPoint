@@ -210,7 +210,10 @@ impl Point {
 impl Render for Point {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.render_page(window, cx);
-        if let Some(dialog) = self.close_dialog(window, cx) {
+        if let Some(dialog) = self
+            .close_dialog(window, cx)
+            .or_else(|| self.drive_confirmation(cx))
+        {
             return div().relative().size_full().child(content).child(dialog);
         }
         content
@@ -284,6 +287,12 @@ impl Point {
             .text_color(rgb(INK))
             .text_size(px(14.5))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                if s.delivery.changed.is_some() && e.keystroke.key == "escape" {
+                    s.delivery.changed = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if s.page == Export
                     && e.keystroke.key == "escape"
                     && (s.close_preset_prompt() || s.close_overview())
@@ -371,7 +380,7 @@ impl Point {
             && !self.manager.showing()
             && !self.status.is_empty()
             && !(self.page == Tasks && self.busy && self.cancellable)
-            && !(w >= 834. && (self.downloading || self.progress.export.is_some())))
+            && !(w >= 834. && (self.downloading || self.delivery.active())))
         .then(|| {
             row()
                 .absolute()

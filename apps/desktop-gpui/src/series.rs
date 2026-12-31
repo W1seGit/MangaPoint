@@ -369,8 +369,9 @@ impl Point {
         if selection.queued > 0 {
             info.push(format!("{} in the queue", selection.queued))
         }
-        let can_delete =
-            have > 0 && self.db.find(&self.book).is_some_and(|b| !b.is_imported()) && !self.busy;
+        let can_delete = have > 0
+            && self.db.find(&self.book).is_some_and(|b| !b.is_imported())
+            && (!self.busy || self.downloading);
         let mut actions = row()
             .gap_2()
             .flex_wrap()

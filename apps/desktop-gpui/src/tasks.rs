@@ -43,28 +43,13 @@ fn cover(path: PathBuf, w: f32) -> impl IntoElement {
         .flex_none()
 }
 impl Point {
-    fn pause_download(&mut self) {
-        if self.flag.is_paused() {
-            self.flag.resume()
-        } else {
-            self.flag.pause()
-        }
-    }
-    fn pause_button(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
-        let paused = self.flag.is_paused();
-        button_base(cx, id, false, |s, _| s.pause_download())
-            .gap_2()
-            .debug_selector(move || id.into())
-            .child(icon(if paused { "play" } else { "pause" }, INK, 15.))
-            .child(if paused { "Resume" } else { "Pause" })
-    }
     pub fn tasks_empty(&self) -> bool {
         self.queue.batches.is_empty()
             && self.history.is_empty()
             && self.exports.records.is_empty()
             && !self.downloading
             && !self.cancellable
-            && self.progress.export.is_none()
+            && !self.delivery.active()
     }
     fn empty_tasks(&self, cx: &Context<Self>) -> Div {
         let words=col().gap_0().max_w(px(380.)).min_w_0()
@@ -253,38 +238,15 @@ impl Point {
                     ),
             );
         }
-        if self.busy && self.cancellable && !self.downloading {
-            body = body
-                .when_some(self.progress.export.as_ref(), |v, (_, title)| {
-                    v.child(
-                        col()
-                            .gap_2()
-                            .child(heading("Exporting"))
-                            .child(div().truncate().child(title.clone()))
-                            .child(meter(self.progress.fraction())),
-                    )
-                })
-                .child(
-                    row()
-                        .child(div().flex_1().truncate().child(self.status.clone()))
-                        .when(self.progress.export.is_some(), |r| {
-                            r.child(
-                                self.pause_button("pause-export", cx)
-                                    .debug_selector(|| "pause-export".into()),
-                            )
-                        })
-                        .child(button(cx, "Cancel", false, |s, _| {
-                            s.flag.cancel();
-                            s.flag.resume();
-                            s.status = "Cancelling…".into()
-                        })),
-                );
-        } else if pending == 0 {
+        if pending == 0 && !self.downloading {
             body = body.child(
                 div()
                     .text_color(rgb(0x817f7f))
                     .child("No downloads in progress."),
-            )
+            );
+        }
+        if self.delivery.active() {
+            body = body.child(self.delivery_queue(cx));
         }
         if !self.exports.records.is_empty() {
             body = body.child(heading("Exports").mt_8())

@@ -18,11 +18,9 @@ mod search_rules;
 #[allow(dead_code)]
 #[path="../../desktop/src/logic/series_info.rs"]
 mod series_info;
-#[rustfmt::skip]
-#[allow(dead_code)]
-#[path="../../../crates/ui/src/logic/format.rs"]
-mod wording;
+use mangapoint_desktop_core::wording;
 mod crop;
+mod delivery;
 mod devices;
 mod dock;
 mod engine;
@@ -107,10 +105,12 @@ struct Point {
     queue: queue::DownloadQueue,
     speeds: library::SpeedDb,
     progress: transfers::Progress,
+    delivery: delivery::Delivery,
     tasks_view: tasks::TasksView,
     limits: [Entity<InputState>; 2],
     ask_folder: bool,
     downloading: bool,
+    pending_deletions: Vec<Command>,
     range: Entity<InputState>,
     wifi: Entity<InputState>,
     sprite_timer: Option<(Instant, Task<()>)>,
@@ -366,6 +366,8 @@ impl Point {
             limits: preferences::limit_inputs(&settings, window, cx),
             ask_folder: false,
             downloading: false,
+            pending_deletions: Vec::new(),
+            delivery: Default::default(),
             wifi,
             sprite_timer: None,
             frames: std::env::var_os("MANGAPOINT_FRAME_LOG").map(|_| Vec::new()),
@@ -472,12 +474,21 @@ impl Point {
                 }
                 self.progress.note(event);
             }
+            Event::ExportPlan(plan) => self.delivery.plan = *plan,
             Event::ExportStarted(id, title, total) => {
-                self.status = format!("Exporting {title}");
-                self.progress.begin(total);
-                self.progress.export = Some((id, title));
+                self.delivery.message = format!("Exporting {title}");
+                self.delivery.progress.begin(total);
+                self.delivery.progress.export = Some((id, title));
             }
-            Event::ExportProgress(event) => self.progress.note_export(event, &mut self.status),
+            Event::ExportProgress(event) => self
+                .delivery
+                .progress
+                .note_export(event, &mut self.delivery.message),
+            Event::DriveChanged(mount, was, now) => {
+                self.delivery.flag = None;
+                self.delivery.changed = Some((mount, was, now));
+            }
+            Event::ExportFinished(result) => self.finish_export(result),
             Event::SavedChapter(key) => {
                 if self.progress.saved.insert(key) {
                     self.progress.done += 1;
@@ -584,13 +595,15 @@ impl Point {
             Event::Pages(id, key, pages, edges) => self.open_strip(id, key, pages, edges),
             Event::Status(msg) => self.status = msg,
             Event::Finished(result) => {
-                self.progress.export = None;
                 self.busy = false;
                 self.cancellable = false;
                 self.review.finish(&result);
                 if self.downloading {
                     self.downloading = false;
                     self.finish_download(result);
+                    for removal in std::mem::take(&mut self.pending_deletions) {
+                        self.send(removal, "Deleting…");
+                    }
                     self.start_next();
                     return;
                 }
@@ -683,6 +696,34 @@ impl Point {
         }
     }
     fn send(&mut self, job: Command, msg: &str) {
+        let removing = match &job {
+            Command::Delete(ids, _) => Some(ids.as_slice()),
+            Command::DeleteChapters(id, _) => Some(std::slice::from_ref(id)),
+            _ => None,
+        };
+        if let Some(ids) = removing {
+            let writing = self
+                .queue
+                .running()
+                .is_some_and(|b| ids.contains(&b.series_id));
+            if ids.iter().any(|id| self.queue.series_has_work(id)) {
+                for id in ids {
+                    self.queue.cancel_series(id);
+                }
+                self.save_queue();
+            }
+            if writing {
+                self.status = "Stopping the download…".into();
+                self.pending_deletions.push(job);
+            } else {
+                self.status = if self.tx.try_send((job, CancelFlag::new())).is_ok() {
+                    msg.into()
+                } else {
+                    "Service unavailable".into()
+                };
+            }
+            return;
+        }
         if self.downloading
             && let Command::Read(id, key) = job
         {
@@ -694,10 +735,7 @@ impl Point {
         if self.busy {
             return;
         }
-        self.cancellable = matches!(
-            job,
-            Command::Export(..) | Command::Scan(..) | Command::Import(..)
-        );
+        self.cancellable = matches!(job, Command::Scan(..) | Command::Import(..));
         self.flag = CancelFlag::new();
         self.busy = self.tx.try_send((job, self.flag.clone())).is_ok();
         self.status = if self.busy {

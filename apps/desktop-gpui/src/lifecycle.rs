@@ -16,7 +16,7 @@ impl Point {
         window.on_window_should_close(cx, move |window, cx| {
             view.update(cx, |s, cx| {
                 let download = s.queue.running().is_some() || s.downloading;
-                let export = s.progress.export.is_some() && !s.flag.is_paused();
+                let export = s.delivery.running();
                 let importing = s.review.writing();
                 if let Some(warning) = busy_rules::quit_warning(download, export, importing) {
                     let dialog = s.close_prompt.get_or_insert_with(|| ClosePrompt {
@@ -39,6 +39,10 @@ impl Point {
 
     pub fn prepare_close(&mut self) {
         self.flush_reader();
+        if let Some(flag) = &self.delivery.flag {
+            flag.cancel();
+            flag.resume();
+        }
         self.flag.cancel();
         self.flag.resume();
     }

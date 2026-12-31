@@ -607,11 +607,49 @@ fn dock_restores_the_open_series_until_its_origin_is_clicked_again(cx: &mut Test
     assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Library);
 }
 
+#[gpui::test]
+fn deleting_a_downloading_series_waits_for_its_final_chapter_write(cx: &mut TestAppContext) {
+    use super::{Command, Event};
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            s.busy = true;
+            s.downloading = true;
+            let id = library::series_id("Live");
+            s.queue.add(super::transfers::batch(
+                "Live".into(),
+                vec![pipeline::ChapterRequest {
+                    name: "First".into(),
+                    key: Some("c1".into()),
+                    number: Some(1.),
+                    options: vec![],
+                }],
+                Default::default(),
+            ));
+            s.queue.start(1);
+            s.queue.batches[0].cancel = s.flag.clone();
+            s.send(Command::Delete(vec![id.clone()], false), "Deleting…");
+            assert!(s.flag.is_cancelled());
+            assert!(
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .all(|(cmd, _)| !matches!(cmd, Command::Delete(..)))
+            );
+            s.handle(Event::Finished(Err(anyhow::anyhow!("Cancelled"))), cx);
+            assert!(
+                std::iter::from_fn(|| rx.try_recv().ok()).any(
+                    |(cmd, _)| matches!(cmd, Command::Delete(ids, false) if ids == [id.clone()])
+                )
+            );
+        });
+    })
+}
+
 fn export_in_progress(s: &mut Point, cx: &mut gpui::Context<Point>) {
     use super::Event;
     use pipeline::JobEvent;
-    s.busy = true;
-    s.cancellable = true;
+    s.delivery.flag = Some(pipeline::CancelFlag::new());
     s.handle(Event::ExportStarted("north".into(), "North".into(), 2), cx);
     s.handle(
         Event::ExportProgress(JobEvent::ChapterStarted {
@@ -629,7 +667,7 @@ fn export_in_progress(s: &mut Point, cx: &mut gpui::Context<Point>) {
         }),
         cx,
     );
-    assert_eq!(s.progress.fraction(), 0.375);
+    assert_eq!(s.delivery.progress.fraction(), 0.375);
     cx.notify();
 }
 
@@ -638,7 +676,7 @@ fn close_active_export_requires_confirmation_and_preserves_work_on_escape(cx: &m
     let (view, cx) = app(cx);
     cx.update(|_, cx| view.update(cx, export_in_progress));
     cx.run_until_parked();
-    let flag = cx.update(|_, cx| view.read(cx).flag.clone());
+    let flag = cx.update(|_, cx| view.read(cx).delivery.flag.as_ref().unwrap().clone());
     assert!(!cx.simulate_close());
     cx.run_until_parked();
     assert!(cx.debug_bounds("quit-anyway").is_some());
@@ -668,6 +706,75 @@ fn idle_or_paused_window_can_close_without_prompt(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn restored_exports_stay_paused_and_recheck_usb_before_resuming(cx: &mut TestAppContext) {
+    use super::{Command, Event};
+    use mangapoint_desktop_core::{
+        drive_identity::DriveIdentity,
+        export::{SavedExport, SavedExportItem},
+    };
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    let ids = ["first", "second"];
+    let drive = |name: &str| DriveIdentity {
+        name: name.into(),
+        total_bytes: 1024,
+    };
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            s.handle(
+                Event::ExportPlan(Box::new(SavedExport {
+                    items: ids
+                        .map(|id| SavedExportItem {
+                            series_id: id.into(),
+                            keys: vec!["ch".into()],
+                        })
+                        .to_vec(),
+                    ..Default::default()
+                })),
+                cx,
+            );
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    click(cx, "dock-Tasks");
+    assert!(rx.is_empty());
+    click(cx, "drop-waiting-1");
+    assert!(matches!(rx.try_recv().unwrap().0, Command::RemoveExport(id) if id == "second"));
+    click(cx, "pause-export");
+    assert!(matches!(
+        rx.try_recv().unwrap().0,
+        Command::ResumeExport(None)
+    ));
+    let changed = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                s.handle(
+                    Event::DriveChanged("/media/reader".into(), drive("Reader"), drive("Disk")),
+                    cx,
+                );
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    changed(cx);
+    click(cx, "cancel-drive");
+    assert!(rx.is_empty());
+    click(cx, "pause-export");
+    assert!(matches!(
+        rx.try_recv().unwrap().0,
+        Command::ResumeExport(None)
+    ));
+    changed(cx);
+    click(cx, "confirm-drive");
+    assert!(
+        matches!(rx.try_recv().unwrap().0, Command::ResumeExport(Some(d)) if d == drive("Disk"))
+    );
+}
+
+#[gpui::test]
 fn running_export_chip_opens_tasks_and_tracks_pauses(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     cx.update(|_, cx| view.update(cx, export_in_progress));
@@ -679,13 +786,13 @@ fn running_export_chip_opens_tasks_and_tracks_pauses(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Tasks);
     assert!(cx.debug_bounds("task-chip").is_none());
     click(cx, "pause-export");
-    assert!(cx.update(|_, cx| view.read(cx).flag.is_paused()));
+    assert!(cx.update(|_, cx| view.read(cx).delivery.flag.as_ref().unwrap().is_paused()));
     click(cx, "pause-export");
-    assert!(!cx.update(|_, cx| view.read(cx).flag.is_paused()));
+    assert!(!cx.update(|_, cx| view.read(cx).delivery.flag.as_ref().unwrap().is_paused()));
     click(cx, "dock-Library");
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
-            s.handle(super::Event::Finished(Ok("Done".into())), cx);
+            s.handle(super::Event::ExportFinished(Ok("Done".into())), cx);
             cx.notify();
         })
     });
@@ -736,6 +843,16 @@ fn selected_download_deletion_needs_confirmation(cx: &mut TestAppContext) {
     assert!(rx.is_empty());
     click(cx, "delete-picked");
     click(cx, "confirm-delete-picked");
+    // A queued batch for North would download back into the same series.
+    assert!(matches!(
+        rx.try_recv().unwrap().0,
+        super::Command::SaveQueue(_)
+    ));
+    assert!(!cx.update(|_, cx| {
+        view.read(cx)
+            .queue
+            .series_has_work(&library::series_id("North"))
+    }));
     let (super::Command::DeleteChapters(id, keys), _) = rx.try_recv().unwrap() else {
         panic!("expected deletion")
     };
