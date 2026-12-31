@@ -411,6 +411,27 @@ fn library_views_menus_and_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn late_chapter_responses_cannot_overwrite_a_reopened_series(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.open_chapters("Book".into(), vec![], false);
+            let before = s.series.generation;
+            s.open_chapters("Book".into(), vec![], false);
+            s.handle(
+                super::Event::Chapters(s.series.generation, Err(anyhow::anyhow!("latest"))),
+                cx,
+            );
+            s.handle(
+                super::Event::Chapters(before, Err(anyhow::anyhow!("old"))),
+                cx,
+            );
+            assert_eq!(s.series.warning, "latest");
+        })
+    });
+}
+
+#[gpui::test]
 fn series_sort_range_filter_and_export(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (view, cx) = app(cx);

@@ -59,7 +59,8 @@ pub enum Command {
     Search(u64, String),
     SaveResult(String, Vec<library::SavedSource>, Option<usize>),
     Details(String, Box<library::SeriesInfo>, Option<Vec<u8>>),
-    Chapters(String, Vec<library::SavedSource>),
+    Chapters(catalog_search::Lookup),
+    ChapterTotal(String, usize, Vec<library::SavedSource>),
     Download(String, Vec<ChapterRequest>),
     StoreChapter(String, library::DownloadedChapter),
     DownloadFinished(Result<String>),
@@ -98,8 +99,8 @@ pub enum Event {
     Offers(Vec<sources::Offer>),
     Search(u64, catalog_search::Update),
     InstalledSources(Vec<catalog::Source>, library::HealthDb),
-    Chapters(String, Vec<ChapterRequest>, Vec<search::MergedChapter>),
-    TitleInfo(String, Box<library::SeriesInfo>, Option<Vec<u8>>),
+    Chapters(u64, Result<catalog_search::Listing>),
+    TitleInfo(u64, Box<library::SeriesInfo>, Option<Vec<u8>>),
     Pages(String, String, Vec<PathBuf>, Vec<f32>),
 
     Status(String),
@@ -230,6 +231,8 @@ pub fn run(
                         | Command::Discover
                         | Command::Search(..)
                         | Command::Details(..)
+                        | Command::Chapters(..)
+                        | Command::ChapterTotal(..)
                         | Command::SaveResult(..)
                         | Command::Cover(..)
                         | Command::FinishSources
@@ -883,36 +886,38 @@ impl Service {
                 }
                 Ok(String::new())
             }
-            Command::Chapters(title, sources) => {
-                let client = self.client().await?;
-                let metadata = client.clone();
-                let for_info = sources.clone();
-                let name = title.clone();
-                let events = self.events.clone();
-                tokio::spawn(async move {
-                    if let Some((info, cover)) = catalog_search::details(&metadata, &for_info).await
-                    {
-                        let _ = events.try_send(Event::TitleInfo(name, Box::new(info), cover));
+            Command::Chapters(lookup) => {
+                match self.client().await {
+                    Ok(client) => {
+                        let chapters = self
+                            .db
+                            .find(&library::series_id(&lookup.title))
+                            .into_iter()
+                            .filter(|b| !b.is_imported())
+                            .flat_map(|b| &b.chapters)
+                            .map(|c| (c.source_id.clone(), c.chapter_id))
+                            .collect();
+                        tokio::task::spawn_local(lookup.load(
+                            client,
+                            chapters,
+                            self.events.clone(),
+                            self.worker.clone(),
+                        ));
                     }
-                });
-                let ids: Vec<_> = sources.iter().take(4).map(|m| m.manga_id).collect();
-                let lists =
-                    search::fanout::fetch_chapter_lists(&client, &ids, Duration::from_secs(25), 5)
-                        .await;
-                let members: Vec<_> = lists.into_iter().map(Option::unwrap_or_default).collect();
-                let source_ids: Vec<_> = sources
-                    .iter()
-                    .take(4)
-                    .map(|m| m.source_id.clone())
-                    .collect();
-                let merged = search::merge_chapters(&members);
-                let requests = pipeline::requests_from_merged(&merged, &source_ids);
-                ensure!(!requests.is_empty(), "No chapters available");
-                let id = library::series_id(&title);
-                if self.db.set_chapter_total(&id, requests.len()) {
-                    self.save()?;
+                    Err(error) => self.emit(Event::Chapters(lookup.generation, Err(error))),
                 }
-                self.emit(Event::Chapters(title, requests, merged));
+                Ok(String::new())
+            }
+            Command::ChapterTotal(id, total, recovered) => {
+                if self.db.find(&id).is_some_and(|b| !b.is_imported()) {
+                    let changed = self.db.set_chapter_total(&id, total);
+                    if !recovered.is_empty() {
+                        self.db.add_sources(&id, recovered);
+                        self.save()?;
+                    } else if changed {
+                        self.save()?;
+                    }
+                }
                 Ok(String::new())
             }
             Command::Download(title, requests) => {

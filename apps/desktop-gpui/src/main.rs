@@ -465,8 +465,29 @@ impl Point {
                 }
             }
             Event::Search(generation, update) => self.update_search(generation, update, cx),
-            Event::Chapters(title, chapters, merged) => {
-                if self.title == title && self.page == Chapters {
+            Event::Chapters(generation, result) => {
+                if self.series.generation == generation {
+                    self.series.loading = false;
+                    let listing = match result {
+                        Ok(loaded) => loaded,
+                        Err(e) => {
+                            self.series.warning = format!("{e:#}");
+                            return;
+                        }
+                    };
+                    self.series.warning = if listing.unreachable > 0 {
+                        format!(
+                            "{} did not answer.",
+                            quantity(listing.unreachable, "source")
+                        )
+                    } else {
+                        String::new()
+                    };
+                    if self.chapter_sources.is_empty() {
+                        self.chapter_sources = listing.sources;
+                    }
+                    let chapters = listing.requests;
+                    let merged = listing.merged;
                     let selected = self
                         .picked
                         .iter()
@@ -483,8 +504,8 @@ impl Point {
                     self.sort_chapters(cx);
                 }
             }
-            Event::TitleInfo(title, info, cover) => {
-                if self.title == title && self.page == Chapters {
+            Event::TitleInfo(generation, info, cover) => {
+                if self.series.generation == generation {
                     self.series.info = Some(*info);
                     self.series.cover =
                         cover.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes)));
@@ -589,9 +610,6 @@ impl Point {
         if self.busy {
             return;
         }
-        if let Command::Chapters(title, sources) = &job {
-            self.start_series(title.clone(), sources.clone(), Chapters);
-        }
         self.cancellable = matches!(
             job,
             Command::Export(..) | Command::Scan(..) | Command::Import(..)
@@ -614,7 +632,7 @@ impl Point {
     fn select(&mut self, id: String) {
         self.book = id;
         if let Some(book) = self.db.find(&self.book) {
-            if !book.is_imported() && !book.sources.is_empty() && !self.busy && self.installed {
+            if !book.is_imported() && self.installed {
                 self.library_chapters(&self.book.clone());
             } else {
                 self.start_series(book.title.clone(), book.sources.clone(), Book)

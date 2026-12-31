@@ -312,15 +312,10 @@ impl Point {
     }
 
     pub fn library_chapters(&mut self, id: &str) {
-        if let Some(book) = self.db.find(id) {
-            if book.sources.is_empty() {
-                self.status = "Search for this series to link a source.".into();
-            } else {
-                self.send(
-                    Command::Chapters(book.title.clone(), book.sources.clone()),
-                    "Loading chapters…",
-                )
-            }
+        if let Some(book) = self.db.find(id)
+            && !book.is_imported()
+        {
+            self.open_chapters(book.title.clone(), book.sources.clone(), false)
         }
     }
     fn card_menu(&self, book: &service::Book, cx: &Context<Self>) -> Div {

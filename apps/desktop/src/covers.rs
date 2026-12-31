@@ -9,7 +9,6 @@
 use catalog::SuwayomiClient;
 use dioxus::desktop::wry::http::{Request, Response};
 use dioxus::desktop::RequestAsyncResponder;
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -25,10 +24,6 @@ static CLIENT: RwLock<Option<Arc<SuwayomiClient>>> = RwLock::new(None);
 
 /// How many covers are fetched from the sources at once.
 static FETCHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
-
-/// A source that has not answered after this long is joined by the next one,
-/// so the first picture to arrive wins without asking everyone at once.
-const HEDGE_AFTER: Duration = Duration::from_millis(1200);
 
 /// How big the cache of fetched covers may get, and how long a cover stays in it.
 const CACHE_LIMIT: u64 = 300 * 1024 * 1024;
@@ -257,7 +252,7 @@ async fn cover_bytes(identity: Option<String>, paths: Vec<String>) -> Option<Vec
     let waited = started.elapsed();
     let client = CLIENT.read().ok()?.clone()?;
     let how_many = paths.len();
-    let winner = first_picture(&client, paths).await;
+    let winner = sources::details::first_picture(&*client, paths).await;
     tracing::debug!(
         "cover {}: waited {} ms for a turn, {} ms from {how_many} source(s): {}",
         identity.as_deref().unwrap_or("?"),
@@ -280,55 +275,6 @@ async fn cover_bytes(identity: Option<String>, paths: Vec<String>) -> Option<Vec
     }
     let _ = tokio::fs::write(&file, &bytes).await;
     Some(bytes)
-}
-
-/// Ask for these pictures, best first, and take the first that arrives: the
-/// next source is added whenever the ones asked have been quiet for a moment,
-/// so a slow one does not hold things up and a quick one is not joined by the
-/// rest for nothing.
-pub async fn first_picture(client: &Arc<SuwayomiClient>, paths: Vec<String>) -> Option<Vec<u8>> {
-    let ask = |path: String| {
-        let client = client.clone();
-        async move {
-            tokio::time::timeout(Duration::from_secs(15), client.get_bytes(&path))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .filter(|b| sources::check::image_kind(b).is_some())
-        }
-    };
-    let mut waiting = paths.into_iter();
-    let mut asking = FuturesUnordered::new();
-    if let Some(first) = waiting.next() {
-        asking.push(ask(first));
-    }
-    let overall = tokio::time::sleep(Duration::from_secs(30));
-    tokio::pin!(overall);
-    loop {
-        if asking.is_empty() {
-            match waiting.next() {
-                Some(next) => asking.push(ask(next)),
-                None => return None,
-            }
-        }
-        tokio::select! {
-            found = asking.next() => {
-                if let Some(Some(bytes)) = found {
-                    return Some(bytes);
-                }
-                // That one failed: the next is tried straight away.
-                if let Some(next) = waiting.next() {
-                    asking.push(ask(next));
-                }
-            }
-            _ = tokio::time::sleep(HEDGE_AFTER), if waiting.len() > 0 => {
-                if let Some(next) = waiting.next() {
-                    asking.push(ask(next));
-                }
-            }
-            _ = &mut overall => return None,
-        }
-    }
 }
 
 /// Tidy the cache of fetched covers: old ones go, and the oldest of the rest

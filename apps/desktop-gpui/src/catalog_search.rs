@@ -173,40 +173,233 @@ impl<C: Catalog + 'static> Query<C> {
     }
 }
 
+pub struct Listing {
+    pub sources: Vec<SavedSource>,
+    pub requests: Vec<pipeline::ChapterRequest>,
+    pub merged: Vec<search::MergedChapter>,
+    pub unreachable: usize,
+}
+
+async fn chapter_lists(client: &impl Catalog, sources: Vec<SavedSource>) -> Result<Listing> {
+    let ids = sources.iter().map(|s| s.manga_id).collect::<Vec<_>>();
+    let lists = search::fanout::fetch_chapter_lists(client, &ids, Duration::from_secs(60), 6).await;
+    let unreachable = lists.iter().filter(|v| v.is_none()).count();
+    ensure!(unreachable < ids.len(), "No source answered. Try again.");
+    // A merged option references its source by position, including gaps.
+    let members = lists
+        .into_iter()
+        .map(Option::unwrap_or_default)
+        .collect::<Vec<_>>();
+    let merged = search::merge_chapters(&members);
+    let source_ids = sources
+        .iter()
+        .map(|s| s.source_id.clone())
+        .collect::<Vec<_>>();
+    let requests = pipeline::requests_from_merged(&merged, &source_ids);
+    ensure!(!requests.is_empty(), "No chapters available.");
+    Ok(Listing {
+        sources,
+        requests,
+        merged,
+        unreachable,
+    })
+}
+
+/// Older profiles may only have chapter IDs. Try up to three per source.
+async fn recover(client: &impl Catalog, chapters: &[(String, i64)]) -> Vec<SavedSource> {
+    let mut names: HashMap<_, _> = client
+        .list_sources()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| (s.id, (s.name, s.lang)))
+        .collect();
+    let mut attempts = HashMap::new();
+    let mut sources = vec![];
+    for (id, chapter) in chapters {
+        let count = attempts.entry(id).or_insert(0);
+        if *count >= 3 {
+            continue;
+        }
+        *count += 1;
+        if let Ok(details) = client.manga_of_chapter(*chapter).await {
+            *count = 3;
+            let (source_name, lang) = names.remove(id).unwrap_or_default();
+            sources.push(SavedSource {
+                source_id: id.clone(),
+                source_name,
+                lang,
+                manga_id: details.id,
+                thumbnail: details.thumbnail_url,
+            });
+        }
+    }
+    sources
+}
+
+pub struct Lookup {
+    pub generation: u64,
+    pub title: String,
+    pub sources: Vec<SavedSource>,
+    pub search_result: bool,
+}
+
+impl Lookup {
+    pub async fn load(
+        mut self,
+        client: catalog::SuwayomiClient,
+        chapters: Vec<(String, i64)>,
+        events: Sender<Event>,
+        worker: async_channel::WeakSender<super::service::Request>,
+    ) {
+        let generation = self.generation;
+        let backfill = self.sources.is_empty();
+        if backfill {
+            self.sources = recover(&client, &chapters).await;
+        }
+        let metadata = client.clone();
+        let for_info = self.sources.clone();
+        let tx = events.clone();
+        tokio::spawn(async move {
+            if let Some((mut info, thumbnails)) =
+                fetch_details(&metadata, &for_info, chapters).await
+            {
+                let _ = tx.try_send(Event::TitleInfo(generation, Box::new(info.clone()), None));
+                if let Some(cover) = load_cover(&metadata, thumbnails).await {
+                    info.has_cover = true;
+                    let _ = tx.try_send(Event::TitleInfo(generation, Box::new(info), Some(cover)));
+                }
+            }
+        });
+        // Search opens the best four. The Library asks all saved sources.
+        if self.search_result {
+            self.sources.truncate(4)
+        }
+        let listing = if self.sources.is_empty() {
+            Err(anyhow::anyhow!("Search for this series to link a source."))
+        } else {
+            chapter_lists(&client, self.sources).await
+        };
+        if let Ok(v) = &listing
+            && let Some(worker) = worker.upgrade()
+        {
+            let recovered = if backfill { v.sources.clone() } else { vec![] };
+            let _ = worker.try_send((
+                super::service::Command::ChapterTotal(
+                    library::series_id(&self.title),
+                    v.requests.len(),
+                    recovered,
+                ),
+                CancelFlag::new(),
+            ));
+        }
+        let _ = events.try_send(Event::Chapters(generation, listing));
+    }
+}
+
 pub async fn details(
-    client: &impl catalog::Catalog,
+    client: &impl Catalog,
     sources: &[SavedSource],
 ) -> Option<(library::SeriesInfo, Option<Vec<u8>>)> {
-    let names: Vec<_> = sources
+    let (mut info, thumbnails) = fetch_details(client, sources, vec![]).await?;
+    let cover = load_cover(client, thumbnails).await;
+    info.has_cover = cover.is_some();
+    Some((info, cover))
+}
+
+async fn fetch_details(
+    client: &impl Catalog,
+    sources: &[SavedSource],
+    chapters: Vec<(String, i64)>,
+) -> Option<(library::SeriesInfo, Vec<String>)> {
+    let names = sources
         .iter()
         .map(|s| (s.source_id.clone(), s.source_name.clone()))
         .collect();
-    for source in sources.iter().take(4) {
-        let Ok(Ok(details)) = tokio::time::timeout(
-            Duration::from_secs(15),
-            client.manga_details(source.manga_id),
-        )
+    let addresses = sources
+        .iter()
+        .map(|s| (s.manga_id, s.thumbnail.clone()))
+        .collect();
+    let (details, thumbnails) = sources::details::details_race(client, chapters, addresses).await;
+    let details = details?;
+    let info = super::series_info::series_info_from(&details, names, false, now());
+    Some((info, thumbnails))
+}
+
+async fn load_cover(client: &impl Catalog, thumbnails: Vec<String>) -> Option<Vec<u8>> {
+    let bytes = sources::details::first_picture(client, thumbnails).await?;
+    tokio::task::spawn_blocking(move || super::series_info::small_cover(&bytes))
         .await
-        else {
-            continue;
-        };
-        let mut cover = None;
-        if let Some(path) = details.thumbnail_url.as_ref().or(source.thumbnail.as_ref())
-            && let Ok(Ok(bytes)) =
-                tokio::time::timeout(Duration::from_secs(12), client.get_bytes(path)).await
-        {
-            cover = super::series_info::small_cover(&bytes);
-        }
-        let info = super::series_info::series_info_from(&details, names, cover.is_some(), now());
-        return Some((info, cover));
-    }
-    None
+        .ok()
+        .flatten()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use catalog::{MangaDetails, fake::FakeCatalog};
+
+    #[test]
+    fn saved_series_checks_all_sources_and_keeps_member_numbers_after_failures() {
+        let client = FakeCatalog::new();
+        let sources = (1..=8)
+            .map(|i| {
+                let id = format!("s{i}");
+                client.add_manga(&id, i, "Book");
+                client.set_chapters(i, vec![catalog::fake::chapter(i, i as f64, 100)]);
+                SavedSource {
+                    source_id: id,
+                    manga_id: i,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        client.fail_source("s2", catalog::fake::Fault::Other);
+        client.set_call_latency_ms(3);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listing = rt.block_on(chapter_lists(&client, sources)).unwrap();
+        assert_eq!(listing.unreachable, 1);
+        assert_eq!(listing.requests.len(), 7);
+        assert!((2..=6).contains(&client.max_calls_in_flight()));
+        for request in listing.requests {
+            assert_eq!(request.options.len(), 1);
+            let option = &request.options[0];
+            assert_eq!(option.source_id, format!("s{}", option.chapter_id));
+            assert_ne!(option.chapter_id, 2);
+        }
+    }
+
+    #[test]
+    fn legacy_source_recovery_uses_a_second_chapter_when_the_first_is_gone() {
+        let client = FakeCatalog::new();
+        client.set_details(
+            17,
+            MangaDetails {
+                id: 7,
+                title: "Book".into(),
+                description: None,
+                author: None,
+                artist: None,
+                genre: vec![],
+                status: None,
+                thumbnail_url: Some("thumb".into()),
+            },
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let recovered = rt.block_on(recover(
+            &client,
+            &[("a".into(), 12), ("a".into(), 17), ("a".into(), 18)],
+        ));
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].manga_id, 7);
+        assert_eq!(recovered[0].thumbnail.as_deref(), Some("thumb"));
+    }
 
     #[test]
     fn language_exclusions_and_metadata_reach_the_native_grid() -> Result<()> {

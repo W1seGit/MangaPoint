@@ -6,6 +6,7 @@
 
 pub mod check;
 pub mod defaults;
+pub mod details;
 pub mod manager;
 
 pub use check::{check_source, test_many, CheckOptions};

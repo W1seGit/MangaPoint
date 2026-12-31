@@ -7,7 +7,7 @@ edition.workspace = true
 thiserror.workspace = true
 catalog = { path = "../catalog" }
 library = { path = "../library" }
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "macros"] }
 futures-util = "0.3"
 
 [dev-dependencies]

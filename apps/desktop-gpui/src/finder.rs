@@ -740,10 +740,7 @@ impl Point {
             .child(div().px(px(13.)).pb(px(13.)).child(save))
             .on_click(cx.listener(move |s, _, _, cx| {
                 if let Some(hit) = s.finder.results.get(i) {
-                    s.send(
-                        Command::Chapters(hit.title.clone(), saved_sources(hit, 8)),
-                        "Loading chapters…",
-                    );
+                    s.open_chapters(hit.title.clone(), saved_sources(hit, 8), true);
                     cx.notify()
                 }
             }));

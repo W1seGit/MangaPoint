@@ -12,6 +12,10 @@ mod order;
 use order::{latest_upload, visible_chapters};
 
 pub struct Table {
+    pub generation: u64,
+    pub loading: bool,
+    pub warning: String,
+    search_result: bool,
     pub merged: Vec<search::MergedChapter>,
     pub info: Option<library::SeriesInfo>,
     pub cover: Option<Arc<Image>>,
@@ -36,6 +40,10 @@ impl Table {
         })
         .detach();
         Self {
+            generation: 0,
+            loading: false,
+            warning: String::new(),
+            search_result: false,
             merged: vec![],
             info: None,
             cover: None,
@@ -52,7 +60,34 @@ impl Table {
     }
 }
 impl Point {
+    pub fn open_chapters(
+        &mut self,
+        title: String,
+        sources: Vec<library::SavedSource>,
+        search_result: bool,
+    ) {
+        self.start_series(title.clone(), sources.clone(), Chapters);
+        self.series.search_result = search_result;
+        self.series.loading = self
+            .tx
+            .try_send((
+                Command::Chapters(catalog_search::Lookup {
+                    generation: self.series.generation,
+                    title,
+                    sources,
+                    search_result,
+                }),
+                CancelFlag::new(),
+            ))
+            .is_ok();
+        if !self.series.loading {
+            self.series.warning = "Service unavailable".into()
+        }
+    }
     pub fn start_series(&mut self, title: String, sources: Vec<library::SavedSource>, page: Page) {
+        self.series.generation += 1;
+        self.series.loading = false;
+        self.series.warning.clear();
         self.series.origin = match self.page {
             Search => Search,
             Book | Chapters => self.series.origin,
@@ -656,22 +691,38 @@ impl Point {
             .min_h_0()
             .gap_3()
             .child(self.series_header(h, cx))
-            .child(self.table_tools(cx));
+            .child(self.table_tools(cx))
+            .when(
+                !self.series.warning.is_empty()
+                    || (self.series.loading && !self.chapters.is_empty()),
+                |v| {
+                    v.child(
+                        row()
+                            .child(if self.series.loading {
+                                "Loading chapters…".to_owned()
+                            } else {
+                                self.series.warning.clone()
+                            })
+                            .when(!self.series.loading, |r| {
+                                r.child(button(cx, "Try again", false, |s, _| {
+                                    s.open_chapters(
+                                        s.title.clone(),
+                                        s.chapter_sources.clone(),
+                                        s.series.search_result,
+                                    )
+                                }))
+                            }),
+                    )
+                },
+            );
         if self.chapters.is_empty() {
-            return view
-                .child(if self.busy {
+            return view.when(self.series.warning.is_empty(), |v| {
+                v.child(if self.series.loading {
                     "Loading chapters…"
                 } else {
                     "No chapters available."
                 })
-                .when(!self.busy && !self.chapter_sources.is_empty(), |v| {
-                    v.child(row().child(button(cx, "Try again", false, |s, _| {
-                        s.send(
-                            Command::Chapters(s.title.clone(), s.chapter_sources.clone()),
-                            "Loading chapters…",
-                        )
-                    })))
-                });
+            });
         }
         let list = uniform_list(
             "chapter-list",

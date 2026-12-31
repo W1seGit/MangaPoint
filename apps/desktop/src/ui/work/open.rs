@@ -66,7 +66,7 @@ pub fn open_series_from_search(state: AppState, ranked: RankedSeries) {
         spawn_forever(async move {
             wait_for_engine(state).await;
             let Some(client) = state.client() else { return };
-            let (details, thumbnails) = details_race(&client, Vec::new(), sources).await;
+            let (details, thumbnails) = sources::details::details_race(&*client, Vec::new(), sources).await;
             let still_here = state
                 .workspace
                 .peek()
@@ -453,8 +453,8 @@ pub fn ensure_series_info(state: AppState, series_id: &str) {
         // Every source of the series is asked at once; the details come from
         // whichever answers first with a description, and what it leaves out
         // is filled in from the others.
-        let (details, thumbnails) = details_race(
-            &client,
+        let (details, thumbnails) = sources::details::details_race(
+            &*client,
             series.chapters.iter().map(|c| (c.source_id.clone(), c.chapter_id)).collect(),
             series.sources.iter().map(|s| (s.manga_id, s.thumbnail.clone())).collect(),
         )
@@ -488,7 +488,7 @@ pub fn ensure_series_info(state: AppState, series_id: &str) {
             }
             let mut has_cover = false;
             // The cover is the first picture to arrive from any of the sources.
-            if let Some(bytes) = crate::covers::first_picture(&client, thumbnails).await {
+            if let Some(bytes) = sources::details::first_picture(&*client, thumbnails).await {
                 let small = tokio::task::spawn_blocking(move || logic::small_cover(&bytes))
                     .await
                     .ok()
@@ -519,81 +519,6 @@ pub fn ensure_series_info(state: AppState, series_id: &str) {
         let mut busy = state.info_busy;
         busy.write().remove(&id);
     });
-}
-
-/// What the sources say about a series, from all of them at once: the first
-/// answer that has a description is the one used, and anything it lacks (an
-/// author, the genres) is taken from the others that came in by then. Also the
-/// cover addresses to try, the best first. Nothing when no source answers.
-pub(super) async fn details_race(
-    client: &Arc<catalog::SuwayomiClient>,
-    chapters: Vec<(String, i64)>,
-    sources: Vec<(i64, Option<String>)>,
-) -> (Option<catalog::MangaDetails>, Vec<String>) {
-    use futures_util::stream::FuturesUnordered;
-    use futures_util::FutureExt;
-    type Asked = futures_util::future::BoxFuture<'static, Option<catalog::MangaDetails>>;
-    let mut asking: FuturesUnordered<Asked> = FuturesUnordered::new();
-    // A chapter downloaded from each source (series downloaded before their
-    // sources were kept can only be found this way).
-    let mut seen = HashSet::new();
-    for (source_id, chapter_id) in chapters {
-        if !seen.insert(source_id) || seen.len() > 3 {
-            continue;
-        }
-        let client = client.clone();
-        asking.push(async move { client.manga_of_chapter(chapter_id).await.ok() }.boxed());
-    }
-    // Where it was found on each source.
-    for (manga_id, _) in sources.iter().take(6) {
-        let (client, id) = (client.clone(), *manga_id);
-        asking.push(async move { client.manga_details(id).await.ok() }.boxed());
-    }
-    let blank = |s: &Option<String>| s.as_deref().is_none_or(|s| s.trim().is_empty());
-    let mut merged: Option<catalog::MangaDetails> = None;
-    let mut thumbnails: Vec<String> = Vec::new();
-    let gather = async {
-        while let Some(found) = asking.next().await {
-            let Some(d) = found else { continue };
-            if let Some(path) = &d.thumbnail_url {
-                if !thumbnails.contains(path) {
-                    thumbnails.push(path.clone());
-                }
-            }
-            match merged.as_mut() {
-                None => merged = Some(d),
-                Some(m) => {
-                    if blank(&m.description) {
-                        m.description = d.description;
-                    }
-                    if blank(&m.author) {
-                        m.author = d.author;
-                    }
-                    if blank(&m.artist) {
-                        m.artist = d.artist;
-                    }
-                    if m.genre.is_empty() {
-                        m.genre = d.genre;
-                    }
-                    if blank(&m.status) {
-                        m.status = d.status;
-                    }
-                }
-            }
-            if merged.as_ref().is_some_and(|m| !blank(&m.description)) {
-                break;
-            }
-        }
-    };
-    let _ = tokio::time::timeout(Duration::from_secs(20), gather).await;
-    for (_, thumbnail) in &sources {
-        if let Some(path) = thumbnail {
-            if !thumbnails.contains(path) {
-                thumbnails.push(path.clone());
-            }
-        }
-    }
-    (merged, thumbnails)
 }
 
 pub(super) async fn load_chapters(
