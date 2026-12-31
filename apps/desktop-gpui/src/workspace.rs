@@ -8,11 +8,15 @@ mod conversion;
 mod editor;
 #[path = "presets.rs"]
 mod presets;
+#[path = "split.rs"]
+mod split;
+pub use split::Layout;
 
 #[derive(Default)]
 pub(super) struct Ui {
     pub page: usize,
     editor: editor::Editor,
+    split: split::Split,
     controls: conversion::Controls,
     preset_prompt: Option<presets::Prompt>,
     renaming: Option<String>,
@@ -42,16 +46,6 @@ impl Ui {
             compare: true,
             ..Default::default()
         }
-    }
-}
-// Keep the editor's page geometry and the panel layout in agreement.
-fn panels(w: f32) -> (f32, f32, f32) {
-    if w < 1080. {
-        (w, w, w)
-    } else if w <= 1500. {
-        (290., w - 640., 350.)
-    } else {
-        (340., w - 740., 400.)
     }
 }
 fn wrap() -> Div {
@@ -107,7 +101,7 @@ fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
                         .child(title.to_uppercase()),
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    s.plan.folded[i] ^= true;
+                    s.toggle_panel(i);
                     cx.notify()
                 })),
         )
@@ -467,11 +461,12 @@ impl Point {
             .map(|c| c.pages)
             .sum();
         let narrow = w < 1080.;
-        let (left, middle, right) = panels(w);
+        let (left, middle, right) = self.ui.split.layout.widths(w);
+        let heights = self.ui.split.heights;
         let original = device_profiles::is_original(&self.settings.device);
         let available = middle - 48.;
         let reader = self.settings.device_profile();
-        let mut frame = col().gap_0().size_full().text_size(px(14.));
+        let mut frame = col().relative().gap_0().size_full().text_size(px(14.));
         if narrow {
             frame = frame.child(
                 row().p_2().justify_center().children(
@@ -492,38 +487,38 @@ impl Point {
                     .gap_0()
                     .bg(rgb(DARK))
                     .w(px(left))
-                    .when(original, |el|{
-                        el.child(col().p_4().flex_1().child(section("Original quality"))
-                        .child("Pages are kept as downloaded, in color, without resizing or e-ink conversion."))
-                    })
-                    .when(!original, |el|{el.child(bar(self, 0, cx))
-                    .when(!self.plan.folded[0], |el| {
-                        el.child(
-                            div()
-                                .id("presets")
-                                .max_h(px(h * 0.25))
-                                .overflow_y_scroll()
-                                .child(self.preset_panel(cx)),
-                        )
-                    })
-                    .child(bar(self, 1, cx))
-                    .when(!self.plan.folded[1], |el| {
-                        el.child(
-                            div()
-                                .id("edit-panel")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .child(self.options(cx)),
-                        )
-                    })
+                    .when(!original, |el| {
+                        el.child(bar(self, 0, cx))
+                            .when(heights[0] > 0., |el| {
+                                el.child(
+                                    div()
+                                        .id("presets")
+                                        .h(px(heights[0]))
+                                        .flex_none()
+                                        .overflow_y_scroll()
+                                        .child(self.preset_panel(cx)),
+                                )
+                            })
+                            .child(bar(self, 1, cx))
+                            .when(heights[1] > 0., |el| {
+                                el.child(
+                                    div()
+                                        .id("edit-panel")
+                                        .h(px(heights[1]))
+                                        .flex_none()
+                                        .min_h_0()
+                                        .overflow_y_scroll()
+                                        .child(self.options(cx)),
+                                )
+                            })
                     })
                     .child(bar(self, 2, cx))
-                    .when(!self.plan.folded[2], |el| {
+                    .when(heights[2] > 0., |el| {
                         el.child(
                             div()
                                 .id("series-list")
-                                .h(px((h*0.16).clamp(84.,140.)))
+                                .h(px(heights[2]))
+                                .flex_none()
                                 .overflow_y_scroll()
                                 .child(self.series_panel(cx)),
                         )
@@ -818,73 +813,92 @@ impl Point {
                     .gap_0()
                     .w(px(right))
                     .child(bar(self, 3, cx))
-                    .when(!self.plan.folded[3], |el| {
+                    .when(heights[3] > 0., |el| {
                         el.child(
-                            row()
-                                .p_2()
-                                .gap_1()
+                            col()
+                                .h(px(heights[3]))
+                                .gap_0()
+                                .overflow_hidden()
+                                .flex_none()
                                 .child(
-                                    button_base(cx, "every-chapter", false, move |s, _| {
-                                        s.export_keys = if all {
-                                            BTreeSet::new()
-                                        } else {
-                                            s.export_book()
-                                                .into_iter()
-                                                .flat_map(|b| {
-                                                    b.chapters.iter().map(|c| c.key.clone())
-                                                })
-                                                .collect()
-                                        };
-                                        s.status.clear();
-                                    })
-                                    .debug_selector(|| "select-all-chapters".into())
-                                    .bg(rgb(DARK))
-                                    .gap_1()
-                                    .px_1()
-                                    .text_size(px(13.))
-                                    .child(
-                                        div()
-                                            .size(px(16.))
-                                            .border_1()
-                                            .border_color(rgb(INK))
-                                            .rounded_sm()
-                                            .when(all, |el| {
-                                                el.bg(rgb(INK))
-                                                    .child(illustrations::icon("check", DARK, 13.))
-                                            }),
-                                    )
-                                    .child("Every chapter"),
+                                    row()
+                                        .p_2()
+                                        .gap_1()
+                                        .child(
+                                            button_base(cx, "every-chapter", false, move |s, _| {
+                                                s.export_keys = if all {
+                                                    BTreeSet::new()
+                                                } else {
+                                                    s.export_book()
+                                                        .into_iter()
+                                                        .flat_map(|b| {
+                                                            b.chapters.iter().map(|c| c.key.clone())
+                                                        })
+                                                        .collect()
+                                                };
+                                                s.status.clear();
+                                            })
+                                            .debug_selector(|| "select-all-chapters".into())
+                                            .bg(rgb(DARK))
+                                            .gap_1()
+                                            .px_1()
+                                            .text_size(px(13.))
+                                            .child(
+                                                div()
+                                                    .size(px(16.))
+                                                    .border_1()
+                                                    .border_color(rgb(INK))
+                                                    .rounded_sm()
+                                                    .when(all, |el| {
+                                                        el.bg(rgb(INK)).child(illustrations::icon(
+                                                            "check", DARK, 13.,
+                                                        ))
+                                                    }),
+                                            )
+                                            .child("Every chapter"),
+                                        )
+                                        .child(
+                                            div()
+                                                .debug_selector(|| "export-range".into())
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(Input::new(&self.export_range)),
+                                        )
+                                        .child(
+                                            button(cx, "Select", false, |s, cx| {
+                                                s.apply_export_range(cx)
+                                            })
+                                            .text_size(px(12.))
+                                            .px_2(),
+                                        ),
                                 )
-                                .child(
-                                    div()
-                                        .debug_selector(|| "export-range".into())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(Input::new(&self.export_range)),
-                                )
-                                .child(
-                                    button(cx, "Select", false, |s, cx| s.apply_export_range(cx))
-                                        .text_size(px(12.))
-                                        .px_2(),
-                                ),
+                                .child(chapters),
                         )
-                        .child(chapters)
                     })
                     .child(bar(self, 4, cx))
-                    .when(!self.plan.folded[4], |el| {
+                    .when(heights[4] > 0., |el| {
                         el.child(
                             div()
                                 .id("destination")
                                 .min_h_0()
-                                .when(!self.plan.folded[3], |v| v.max_h(px((h * 0.425).max(155.))))
+                                .h(px(heights[4]))
+                                .flex_none()
                                 .overflow_y_scroll()
                                 .child(destination),
                         )
                     })
-                    .child(self.export_footer(cx)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(split::FOOTER))
+                            .flex()
+                            .flex_col()
+                            .justify_end()
+                            .child(self.export_footer(cx)),
+                    ),
             );
         }
-        frame.child(panes)
+        frame.child(panes).children(self.dividers(w, h, cx))
     }
 }
 #[cfg(test)]

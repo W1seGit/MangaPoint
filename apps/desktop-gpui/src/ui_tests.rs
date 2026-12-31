@@ -973,6 +973,51 @@ fn empty_export_uses_sample_without_writing_to_library(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn resize_export_columns_and_panels(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let (view, cx) = app(cx);
+    let window = cx.windows()[0];
+    cx.simulate_window_resize(window, gpui::size(px(1440.), px(900.)));
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| view.update(cx, |s, _| s.tx = tx));
+    click(cx, "dock-Export");
+    for (selector, dx, dy) in [
+        ("split-left", 48., 0.),
+        ("split-right", -22., 0.),
+        ("split-presets", 0., -60.),
+        ("split-series", 0., -16.),
+        ("split-send", 0., 60.),
+    ] {
+        let start = cx.debug_bounds(selector).unwrap().center();
+        let end = start + gpui::point(px(dx), px(dy));
+        cx.simulate_mouse_down(start, Left, Default::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(end, Left, Default::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_up(end, Left, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds(selector).unwrap().center(),
+            end,
+            "{selector}"
+        );
+    }
+    assert_eq!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|(job, _)| matches!(job, super::Command::SaveLayout(_)))
+            .count(),
+        5
+    );
+    let left = cx.debug_bounds("split-left").unwrap();
+    click(cx, "panel-0");
+    assert!(cx.debug_bounds("split-presets").is_none());
+    click(cx, "panel-0");
+    click(cx, "dock-Library");
+    click(cx, "dock-Export");
+    assert_eq!(cx.debug_bounds("split-left").unwrap(), left);
+}
+
+#[gpui::test]
 fn preset_management_and_confirmation(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     let window = cx.windows()[0];

@@ -45,6 +45,7 @@ pub enum Command {
     SaveSeries(Vec<(String, Edits)>),
     SavePresets(library::PresetsDb),
     SaveQueue(SavedQueue),
+    SaveLayout(super::workspace::Layout),
     Cover(String),
     Scan(Vec<PathBuf>, Option<String>),
     Import(Vec<Reviewed>, Option<String>, bool),
@@ -82,6 +83,7 @@ pub enum Event {
     Installed(bool),
     EngineProgress(Option<u8>),
     Queue(DownloadQueue),
+    Layout(super::workspace::Layout),
     Speeds(library::SpeedDb),
     SavedChapter(String),
     DownloadProgress(pipeline::JobEvent),
@@ -231,6 +233,9 @@ pub fn run(
         JsonFile::new(service.paths.presets_file()).load(),
     ));
     service.emit(Event::Queue(load_queue(&service.paths, &service.db)));
+    service.emit(Event::Layout(
+        JsonFile::new(service.paths.root.join("export-layout.json")).load(),
+    ));
     service.emit(Event::Speeds(
         JsonFile::new(service.paths.speeds_file()).load(),
     ));
@@ -268,6 +273,7 @@ pub fn run(
                     job,
                     Command::ReadDuringDownload(..)
                         | Command::SaveQueue(..)
+                        | Command::SaveLayout(..)
                         | Command::SaveSeries(..)
                         | Command::SavePresets(..)
                         | Command::Retest(_)
@@ -631,6 +637,10 @@ impl Service {
                 if self.db.follow_presets(&presets) {
                     JsonFile::new(self.paths.library_file()).save(&self.db)?;
                 }
+                Ok(String::new())
+            }
+            Command::SaveLayout(layout) => {
+                JsonFile::new(self.paths.root.join("export-layout.json")).save(&layout)?;
                 Ok(String::new())
             }
             Command::SaveQueue(queue) => {

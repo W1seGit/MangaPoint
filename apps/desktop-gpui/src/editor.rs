@@ -278,7 +278,7 @@ impl Point {
             return;
         }
         let narrow = w < 1080.;
-        let (_, canvas, _) = super::panels(w);
+        let (_, canvas, _) = self.ui.split.layout.widths(w);
         let pane = (canvas - 84. - 44. - if self.ui.compare { 22. } else { 0. })
             / if self.ui.compare { 2. } else { 1. };
         let area = (h - 83. - 56. - 42. - if narrow { 50. } else { 0. }).max(120.);
@@ -610,9 +610,9 @@ impl Point {
                     .text_center()
                     .truncate()
                     .when(current, |el| el.text_color(rgb(LIGHT)))
-                    .child(format!("Page {}", i + 1))
-                    .when_some(layout.and_then(|row| row.note.as_ref()), |el, note| {
-                        el.child(format!(" · {note}"))
+                    .child(match layout.and_then(|row| row.note.as_ref()) {
+                        Some(note) => format!("Page {} · {note}", i + 1),
+                        None => format!("Page {}", i + 1),
                     }),
             )
             .child(output.flex_none());

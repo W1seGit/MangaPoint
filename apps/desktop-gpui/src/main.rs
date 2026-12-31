@@ -428,6 +428,7 @@ impl Point {
                 self.shelf.invalidate()
             }
             Event::Queue(q) => self.queue = q,
+            Event::Layout(layout) => self.restore_layout(layout),
             Event::Speeds(speeds) => self.speeds = speeds,
             Event::Warning(msg) => {
                 self.starting_catalog = false;
@@ -592,6 +593,7 @@ impl Point {
             self.open_plan();
         }
         if self.page == Export && page != Export {
+            self.end_resize();
             self.close_preset_prompt();
             self.park_export();
             self.drag = None;
@@ -813,6 +815,11 @@ fn main() {
         .detach();
         let opening = cx.open_window(
             WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1480.), px(940.)),
+                    cx,
+                ))),
                 low_power_frame_interval: None,
                 titlebar: Some(TitlebarOptions {
                     title: Some("MangaPoint".into()),
