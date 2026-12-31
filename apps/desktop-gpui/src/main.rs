@@ -368,7 +368,10 @@ impl Point {
                     .map(|r| r.prefs)
                     .unwrap_or_default();
                 self.zoom = (prefs.zoom.unwrap_or(100) as f32 / 100.).clamp(0.5, 4.);
-                self.rtl = prefs.direction == Some(library::PageDirection::RightToLeft);
+                self.rtl = library::reading::export_rtl(
+                    Some(&prefs),
+                    self.db.find(&self.book).and_then(|b| b.info.as_ref()),
+                );
                 self.go(Reader);
                 self.remember();
             }

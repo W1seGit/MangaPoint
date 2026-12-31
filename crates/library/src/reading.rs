@@ -7,6 +7,33 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use crate::SeriesInfo;
+
+fn has_genre(info: Option<&SeriesInfo>, words: &[&str]) -> bool {
+    info.is_some_and(|i| {
+        i.genres.iter().any(|g| {
+            let g = g.to_lowercase();
+            words.iter().any(|w| g == *w || g.contains(w))
+        })
+    })
+}
+
+/// Which way a series is read when the user has not said: right to left for
+/// manga, left to right for everything else.
+pub fn default_direction(info: Option<&SeriesInfo>) -> PageDirection {
+    if has_genre(info, &["manga"]) && !has_genre(info, &["manhwa", "manhua", "webtoon"]) {
+        PageDirection::RightToLeft
+    } else {
+        PageDirection::LeftToRight
+    }
+}
+
+/// Do the files made of a series for a phone or tablet say it is read right to
+/// left? As the user reads it, or by the series' genres if they never said.
+pub fn export_rtl(prefs: Option<&ReaderPrefs>, info: Option<&SeriesInfo>) -> bool {
+    prefs.and_then(|p| p.direction).unwrap_or_else(|| default_direction(info)) == PageDirection::RightToLeft
+}
+
 /// One page at a time, or one long strip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadMode {

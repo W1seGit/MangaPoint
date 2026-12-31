@@ -43,6 +43,7 @@ pub struct Request {
     pub draft: Option<CropRect>,
     pub compare: bool,
     pub sample: bool,
+    pub original: bool,
 }
 impl Cache {
     pub fn invalidate(&self) -> u64 {
@@ -60,8 +61,29 @@ impl Cache {
             draft,
             compare,
             sample,
+            original,
         } = request;
         let cancelled = || generation != self.revision.load(Ordering::Relaxed);
+        if original {
+            ensure!(!cancelled(), "Preview cancelled");
+            let count = if sample { 4 } else { files.len() };
+            ensure!(count > 0, "No saved pages in this chapter.");
+            let index = page.min(count - 1);
+            let bytes = if sample {
+                static PAGES: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+                PAGES.get_or_init(pipeline::sample::sample_pages)[index].clone()
+            } else {
+                std::fs::read(&files[index])?
+            };
+            return Ok(Frame {
+                index,
+                count,
+                key: String::new(),
+                crop: Default::default(),
+                source: None,
+                output: pipeline::preview::saved_image(bytes)?,
+            });
+        }
         let fingerprint = if sample {
             "sample".into()
         } else {
@@ -175,7 +197,14 @@ mod tests {
             draft: None,
             compare: true,
             sample: false,
+            original: false,
         };
+        let mut original = request(0, opts.clone());
+        original.original = true;
+        let unchanged = cache.render(&files, original)?;
+        assert_eq!(unchanged.count, 1);
+        assert_eq!(unchanged.output.bytes, std::fs::read(&files[0])?);
+        assert!(cache.prepared.lock().unwrap().is_none());
         let first = cache.render(&files, request(0, opts.clone()))?;
         assert_eq!(first.count, 2);
         assert!(first.output.bytes.starts_with(b"\x89PNG"));

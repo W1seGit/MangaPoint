@@ -18,6 +18,7 @@ pub struct Plan {
     pub adding: bool,
     pub folded: [bool; 5],
     pub grouping: usize,
+    pub as_pdf: bool,
     sample: Book,
 }
 struct Item {
@@ -31,6 +32,7 @@ pub struct Batch {
     pub books: Vec<Book>,
     pub device: device_profiles::DeviceProfile,
     pub grouping: Grouping,
+    pub original: Option<pipeline::OriginalFormat>,
 }
 impl Point {
     pub fn export_book(&self) -> Option<&Book> {
@@ -242,6 +244,13 @@ impl Point {
         Some(Batch {
             books,
             grouping,
+            original: device_profiles::is_original(&self.settings.device).then_some(
+                if self.plan.as_pdf {
+                    pipeline::OriginalFormat::Pdf
+                } else {
+                    pipeline::OriginalFormat::Cbz
+                },
+            ),
             device: self.settings.device_profile(),
         })
     }
@@ -349,7 +358,15 @@ impl Point {
                 .map(|c| c.pages)
                 .sum::<usize>();
             pages += n;
-            bytes += logic::estimate_series_bytes(n, &b.settings, &device);
+            bytes += if device_profiles::is_original(&device.id) {
+                b.chapters
+                    .iter()
+                    .filter(|c| keys.contains(&c.key))
+                    .map(|c| c.bytes)
+                    .sum()
+            } else {
+                logic::estimate_series_bytes(n, &b.settings, &device)
+            };
         }
         let mut summary = col().gap_1().p_3().border_t_1().border_color(rgb(SUB));
         for (label, value) in [

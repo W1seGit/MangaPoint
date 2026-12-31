@@ -541,6 +541,14 @@ impl Service {
                         self.paths.root.join("spool"),
                     );
                     job.grouping = batch.grouping;
+                    job.language = self.settings.language.clone();
+                    job.original = batch.original.map(|format| pipeline::OriginalExport {
+                        format,
+                        rtl: library::reading::export_rtl(
+                            self.db.reading_of(&job.series.id).map(|r| &r.prefs),
+                            job.series.info.as_ref(),
+                        ),
+                    });
                     self.status(format!("Exporting {}", job.series.title));
                     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
                     let events = self.events.clone();
@@ -578,7 +586,10 @@ impl Service {
                         title: series.title,
                         chapters: out.chapters,
                         pages: out.pages,
-                        format: series.settings.output().extension().into(),
+                        format: batch
+                            .original
+                            .map_or_else(|| series.settings.output().extension(), |o| o.extension())
+                            .into(),
                         files: out
                             .files
                             .into_iter()
@@ -691,6 +702,7 @@ mod tests {
                             books: vec![book.clone()],
                             device: s.settings.device_profile(),
                             grouping: pipeline::Grouping::Single,
+                            original: None,
                         },
                         pipeline::ExportTarget::Folder { path: path.clone() },
                     ),
@@ -704,10 +716,30 @@ mod tests {
                     output.extension().trim_start_matches('.')
                 );
             }
+            for format in pipeline::OriginalFormat::ALL {
+                let path = temp.path().join(format!("original-{}", format.extension()));
+                std::fs::create_dir_all(&path)?;
+                s.execute(
+                    Command::Export(
+                        crate::export::Batch {
+                            books: vec![book.clone()],
+                            device: device_profiles::phone_original(),
+                            grouping: pipeline::Grouping::Single,
+                            original: Some(format),
+                        },
+                        pipeline::ExportTarget::Folder { path: path.clone() },
+                    ),
+                    &flag,
+                )
+                .await?;
+                let exported = std::fs::read_dir(path)?.next().unwrap()?.path();
+                assert_eq!(exported.extension().unwrap(), format.extension());
+                assert!(exported.metadata()?.len() > 0);
+            }
             s.execute(Command::Delete(id), &flag).await?;
             assert!(s.db.series.is_empty());
             let records: library::ExportsDb = JsonFile::new(s.paths.exports_file()).load();
-            assert_eq!(records.records.len(), 4);
+            assert_eq!(records.records.len(), 6);
             assert!(
                 records
                     .records

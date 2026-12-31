@@ -380,6 +380,21 @@ fn multi_series_selection_survives_panel_switches(cx: &mut TestAppContext) {
             assert_ne!(s.settings.conversion.output(), library::OutputFormat::Cbz);
         })
     });
+    click(cx, "original-quality");
+    click(cx, "original-pdf");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let batch = s.export_batch(cx).unwrap();
+            assert!(device_profiles::is_original(&batch.device.id));
+            assert_eq!(batch.original, Some(pipeline::OriginalFormat::Pdf));
+            assert!(
+                batch
+                    .books
+                    .iter()
+                    .all(|book| book.settings.output() == library::OutputFormat::Cbz)
+            );
+        })
+    });
     click(cx, "include-series-1");
     click(cx, "dock-Library");
     click(cx, "dock-Export");
@@ -540,6 +555,17 @@ fn offscreen_screenshots() -> anyhow::Result<()> {
                 "blank {page:?} frame"
             );
             image.save(output.path().join(format!("{width}-{page:?}.png")))?;
+            if page == Page::Search {
+                cx.simulate_window_scale_factor_change(window.into(), 1.5);
+                for _ in 0..2 {
+                    cx.run_until_parked();
+                    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+                }
+                let scaled = cx.capture_screenshot(window.into())?;
+                assert_eq!(scaled.dimensions(), (width * 3 / 2, 1350));
+                scaled.save(output.path().join(format!("{width}-Search-150.png")))?;
+                cx.simulate_window_scale_factor_change(window.into(), 1.);
+            }
         }
     }
     println!("Captures in {}", output.keep().display());

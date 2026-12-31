@@ -28,6 +28,17 @@ pub struct PreviewImage {
     pub height: u32,
 }
 
+/// Show the saved file unchanged for a phone or tablet. Read only the image
+/// header here. The renderer handles the pixel decode once, when visible.
+pub fn saved_image(bytes: Vec<u8>) -> Result<PreviewImage> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|e| PipelineError::Decode(e.to_string()))?;
+    let mime = reader.format().ok_or_else(|| PipelineError::Decode("Unknown picture format".into()))?.to_mime_type();
+    let (width, height) = reader.into_dimensions().map_err(|e| PipelineError::Decode(e.to_string()))?;
+    Ok(PreviewImage { bytes, mime, width, height })
+}
+
 /// Decode a saved page for repeated previewing. Decode once, then call
 /// [`render_levels`] each time a setting changes.
 pub fn decode_page(bytes: &[u8]) -> Result<GrayImage> {

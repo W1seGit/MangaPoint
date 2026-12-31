@@ -105,11 +105,7 @@ fn chapter_at<'a>(
         .nth(index)
 }
 fn image_from_preview(image: pipeline::PreviewImage) -> Arc<Image> {
-    let format = if image.mime == "image/jpeg" {
-        ImageFormat::Jpeg
-    } else {
-        ImageFormat::Png
-    };
+    let format = ImageFormat::from_mime_type(image.mime).unwrap_or(ImageFormat::Png);
     Arc::new(Image::from_bytes(format, image.bytes))
 }
 impl Point {
@@ -188,6 +184,7 @@ impl Point {
         let request = preview::Request {
             generation,
             sample: self.book.is_empty(),
+            original: device_profiles::is_original(&self.settings.device),
             opts: pipeline::process_options_for(
                 &self.settings.device_profile(),
                 &self.edits.conversion,
@@ -224,7 +221,7 @@ impl Point {
                         s.ui.count = frame.count;
                         s.ui.page = frame.index;
                         s.crop = frame.crop;
-                        if s.ui.crop_key.is_none() {
+                        if !frame.key.is_empty() && s.ui.crop_key.is_none() {
                             s.ui.crop_scope = s
                                 .edits
                                 .crops
@@ -280,7 +277,10 @@ impl Point {
         self.reset_preview();
     }
     pub fn fit_reader_output(&mut self) {
-        if self.page != Export || self.book.is_empty() {
+        if self.page != Export
+            || self.book.is_empty()
+            || device_profiles::is_original(&self.settings.device)
+        {
             return;
         }
         let available = self.reader_outputs();
@@ -573,7 +573,8 @@ impl Point {
         let narrow = w < 1080.;
         let side = (w * 0.215).clamp(280., 360.);
         let middle = if narrow { w } else { w - side * 2. };
-        let pair = self.ui.compare && middle >= 520.;
+        let original = device_profiles::is_original(&self.settings.device);
+        let pair = !original && self.ui.compare && middle >= 520.;
         let available = if pair {
             middle / 2. - 32.
         } else {
@@ -601,7 +602,11 @@ impl Point {
                     .gap_0()
                     .bg(rgb(DARK))
                     .w(px(if narrow { w } else { side }))
-                    .child(bar(self, 0, cx))
+                    .when(original, |el|{
+                        el.child(col().p_4().flex_1().child(section("Original quality"))
+                        .child("Pages are kept as downloaded, in color, without resizing or e-ink conversion."))
+                    })
+                    .when(!original, |el|{el.child(bar(self, 0, cx))
                     .when(!self.plan.folded[0], |el| {
                         el.child(
                             div()
@@ -621,6 +626,7 @@ impl Point {
                                 .overflow_y_scroll()
                                 .child(self.options(cx)),
                         )
+                    })
                     })
                     .child(bar(self, 2, cx))
                     .when(!self.plan.folded[2], |el| {
@@ -655,15 +661,17 @@ impl Point {
                     button(cx, "›", false, |s, _| s.move_preview(true))
                         .debug_selector(|| "preview-next".into()),
                 )
-                .child(
-                    button(cx, "Compare", self.ui.compare, |s, _| {
-                        s.ui.compare ^= true;
-                        if s.ui.compare && s.source.is_none() {
-                            s.refresh_crop()
-                        }
-                    })
-                    .debug_selector(|| "preview-compare".into()),
-                );
+                .when(!original, |el| {
+                    el.child(
+                        button(cx, "Compare", self.ui.compare, |s, _| {
+                            s.ui.compare ^= true;
+                            if s.ui.compare && s.source.is_none() {
+                                s.refresh_crop()
+                            }
+                        })
+                        .debug_selector(|| "preview-compare".into()),
+                    )
+                });
             if self.ui.compare && narrow && self.ui.crop_key.is_some() {
                 tools = tools.child(button(cx, "Apply crop", true, |s, _| {
                     s.apply_crop(Some(s.crop))
@@ -763,18 +771,31 @@ impl Point {
             .flex_1();
             use library::ExportMethod::{Usb, WiFi};
             let setup = self.settings.reader_setup();
-            let mut readers = wrap();
+            let mut readers = col().gap_1().child(
+                button_base(cx, "original-quality", original, |s, _| {
+                    s.settings.device = device_profiles::PHONE_ORIGINAL_ID.into();
+                    s.reader_changed();
+                })
+                .debug_selector(|| "original-quality".into())
+                .justify_start()
+                .px_3()
+                .rounded_lg()
+                .child("Phone or tablet · original quality"),
+            );
             for device in self.settings.devices() {
+                let inches = device.inches_label();
                 let id = device.id;
-                readers = readers.child(button(
-                    cx,
-                    device.name,
-                    self.settings.device == id,
-                    move |s, _| {
+                readers = readers.child(
+                    button_base(cx, id.clone(), self.settings.device == id, move |s, _| {
                         s.settings.device = id.clone();
                         s.reader_changed();
-                    },
-                ));
+                    })
+                    .rounded_lg()
+                    .px_3()
+                    .justify_between()
+                    .child(div().truncate().child(device.name))
+                    .child(div().text_xs().child(inches)),
+                );
             }
             let destination = col()
                 .p_3()
@@ -784,7 +805,19 @@ impl Point {
                     s.ui.add_device = false;
                     s.go(Settings);
                 })))
-                .child(section("Send to"))
+                .when(original, |el| {
+                    el.child(section("File format")).child(
+                        wrap()
+                            .child(button(cx, "CBZ", !self.plan.as_pdf, |s, _| {
+                                s.plan.as_pdf = false
+                            }))
+                            .child(
+                                button(cx, "PDF", self.plan.as_pdf, |s, _| s.plan.as_pdf = true)
+                                    .debug_selector(|| "original-pdf".into()),
+                            ),
+                    )
+                })
+                .child(section("Destination"))
                 .child(
                     wrap()
                         .child(button(

@@ -14,8 +14,10 @@ On a fresh profile, setup walks through engine installation, optional sources an
 
 - Open Library to import files or a directory. Click a card for its chapters. The reader remembers zoom and reading direction per book. Click either edge or use the arrow keys to turn pages. Home and End jump to the first and last page of a chapter. Use + and − to zoom, 0 to reset, H to toggle controls when allowed, F for fullscreen and Escape to close a panel or return to the book.
 - Sources offers the Suwayomi installation and built-in source extensions. Search queries installed English-language sources. Select individual chapters or enter a range such as `1-12, 15, 20-`.
-- In Settings → Your reader, add a known reader or type a custom name. Edit the dimensions in inches and the screen density, supported formats, firmware and transfer methods. Save commits those changes to the selected reader. Export opens sample pages if you have no series selected. From Series, click Add to assemble a batch. Select chapters for each series, choose a preset and an output format, and group files by series, chapter or every N chapters. Completed exports appear in Tasks. At widths below 1080 logical pixels, switch between Preview, Edit and Send to using the tabs at the top.
+- In Settings → Your reader, add a known reader or type a custom name. Edit the dimensions in inches and the screen density, supported formats, firmware and transfer methods. Save commits those changes to the selected reader.
+- Export opens sample pages if you have no series selected. From Series, click Add to assemble a batch. Select chapters for each series, choose a preset and an output format, and group files by series, chapter or every N chapters. Completed exports appear in Tasks. At widths below 1080 logical pixels, switch between Preview, Edit and Send to using the tabs at the top.
 - Preview follows the converter’s chapter plan, including split pages, webtoon strips and color output. Use the arrows to move between output pages. Compare lets you drag crop edges. In Edit, choose This page, Chapter or Series, then Apply crop. A page crop overrides a chapter or series crop. Conversion settings and applied crops are saved per series. Export can target a folder, a mounted drive or a reader WebDAV address.
+- Choose Phone or tablet in Send to for a CBZ or PDF of the saved pages. This bypasses e-ink conversion. The preview shows the source images, and your conversion settings stay available when you switch back to an e-reader.
 - The fonts are decompressed versions of the Inter and Pixelify Sans subsets under [crates/ui/assets/fonts](../../crates/ui/assets/fonts). Retain both OFL licenses when packaging.
 
 ## Verification
@@ -34,7 +36,7 @@ The debug suite includes GPUI interaction tests for setup, reader selection, edi
 cargo test --locked -p mangapoint-gpui offscreen_screenshots -- --ignored --nocapture
 ```
 
-This uses GPUI's headless wgpu renderer and the app's fonts. It needs a compatible graphics adapter and drivers. It saves thirteen screens at 840 × 900 and 1440 × 900 in a printed temporary directory. The test checks dimensions, nonblank output and preview readiness. Review the PNGs to assess appearance. These tests use a sample library and reduced motion.
+This uses GPUI's headless wgpu renderer and the app's fonts. It needs a compatible graphics adapter and drivers. It saves thirteen screens at 840 × 900 and 1440 × 900 and an additional Search frame at 150% scaling for each size in a printed temporary directory. The test checks dimensions, nonblank output and preview readiness. Review the PNGs to assess appearance. These tests use a sample library and reduced motion.
 
 ### Optional Linux integration walkthrough
 
