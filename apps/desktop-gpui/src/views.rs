@@ -325,6 +325,16 @@ impl Point {
                         )
                     }))
                 })
+                .when(!book.sources.is_empty(), |r| {
+                    r.child(button(cx, "Get chapters", false, |s, _| {
+                        if let Some(b) = s.db.find(&s.book) {
+                            s.send(
+                                Command::Chapters(b.title.clone(), b.sources.clone()),
+                                "Loading chapters…",
+                            )
+                        }
+                    }))
+                })
                 .child(button(cx, "Export book", false, |s, _| {
                     s.export_only(s.book.clone());
                 }))
@@ -589,6 +599,19 @@ impl Point {
             .child(
                 wrap()
                     .child(button(cx, "Back", false, |s, _| s.go(Search)))
+                    .when(
+                        !self.chapter_sources.is_empty()
+                            && self.db.find(&library::series_id(&self.title)).is_none(),
+                        |r| {
+                            r.child(button(cx, "Add to library", false, |s, _| {
+                                s.keep_result(
+                                    s.title.clone(),
+                                    s.chapter_sources.clone(),
+                                    Some(s.chapters.len()),
+                                )
+                            }))
+                        },
+                    )
                     .child(button(cx, "Select all", false, |s, _| {
                         s.picked = (0..s.chapters.len()).collect()
                     }))
@@ -603,6 +626,13 @@ impl Point {
                             }
                             let requests =
                                 s.picked.iter().map(|&i| s.chapters[i].clone()).collect();
+                            if !s.chapter_sources.is_empty() {
+                                s.keep_result(
+                                    s.title.clone(),
+                                    s.chapter_sources.clone(),
+                                    Some(s.chapters.len()),
+                                )
+                            }
                             s.go(Tasks);
                             s.queue.push((s.title.clone(), requests));
                             s.picked.clear();
@@ -656,7 +686,10 @@ impl Render for Point {
         self.tick(window);
         self.schedule_sprite(cx);
         self.sync_editor(window, cx);
-        let idle = self.page == Search && self.hits.is_empty();
+        let idle = self.page == Search && self.finder.submitted.is_empty();
+        if self.page == Search {
+            self.search_motion(window)
+        }
         if idle && self.time() < 1.2 {
             window.request_animation_frame();
             if let Some(times) = &mut self.frames {
@@ -687,6 +720,9 @@ impl Render for Point {
             .text_color(rgb(INK))
             .text_size(px(14.5))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                if s.page == Search && e.keystroke.key == "escape" && s.escape_search(cx) {
+                    cx.stop_propagation();
+                }
                 if s.page != Reader {
                     return;
                 }
@@ -764,99 +800,7 @@ impl Render for Point {
         } else if self.page == Search {
             body = body.child(self.search_bar(idle, w, h, cx));
             if !idle {
-                let columns = (((w - 72.) / 212.) as usize).max(1);
-                let width = (w - 72.) / columns as f32 - 12.;
-                body = body.child(
-                    uniform_list(
-                        "results",
-                        self.hits.len().div_ceil(columns),
-                        cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                            range
-                                .map(|line| {
-                                    let mut cards = row().gap(px(12.)).pb_4();
-                                    for i in
-                                        line * columns..((line + 1) * columns).min(s.hits.len())
-                                    {
-                                        let hit = &s.hits[i];
-                                        let mut picture = div()
-                                            .bg(rgb(THIRD))
-                                            .w_full()
-                                            .h(px(width * 1.28))
-                                            .overflow_hidden();
-                                        if let Some(url) =
-                                            hit.members.iter().find_map(|m| m.thumbnail.as_ref())
-                                        {
-                                            if !s.covers.contains_key(url) {
-                                                if s.covers.len() >= 96
-                                                    && let Some(old) =
-                                                        s.covers.keys().next().cloned()
-                                                    && let Some(Some(data)) = s.covers.remove(&old)
-                                                {
-                                                    ImageSource::from(data).remove_asset(cx);
-                                                }
-                                                s.covers.insert(url.clone(), None);
-                                                let _ = s.tx.try_send((
-                                                    Command::Cover(url.clone()),
-                                                    CancelFlag::new(),
-                                                ));
-                                            }
-                                            if let Some(Some(image)) = s.covers.get(url) {
-                                                picture = picture.child(
-                                                    img(image.clone())
-                                                        .size_full()
-                                                        .object_fit(ObjectFit::Cover),
-                                                );
-                                            }
-                                        }
-                                        cards = cards.child(
-                                            s.card_motion(
-                                                i,
-                                                i,
-                                                col()
-                                                    .id(("result", i))
-                                                    .gap_0()
-                                                    .w(px(width))
-                                                    .cursor_pointer()
-                                                    .rounded(px(25.))
-                                                    .overflow_hidden()
-                                                    .bg(rgb(SUB))
-                                                    .hover(|el| el.bg(rgb(THIRD)))
-                                                    .child(picture)
-                                                    .child(
-                                                        col()
-                                                            .p_3()
-                                                            .gap_1()
-                                                            .child(
-                                                                div()
-                                                                    .truncate()
-                                                                    .text_color(rgb(LIGHT))
-                                                                    .child(hit.title.clone()),
-                                                            )
-                                                            .child(quantity(
-                                                                hit.members.len(),
-                                                                "source",
-                                                            )),
-                                                    )
-                                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                                        if let Some(hit) = s.hits.get(i) {
-                                                            s.send(
-                                                                Command::Chapters(hit.clone()),
-                                                                "Loading chapters…",
-                                                            );
-                                                            cx.notify()
-                                                        }
-                                                    })),
-                                                cx,
-                                            ),
-                                        );
-                                    }
-                                    cards
-                                })
-                                .collect()
-                        }),
-                    )
-                    .flex_1(),
-                );
+                body = body.child(self.results_grid(w, cx));
             }
         } else {
             let content = match self.page {

@@ -5543,6 +5543,7 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "gpui_renderer_wgpu",
+ "image",
  "library",
  "pipeline",
  "rfd",

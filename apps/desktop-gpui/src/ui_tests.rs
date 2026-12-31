@@ -74,6 +74,99 @@ fn search_keeps_typed_query_during_source_setup(cx: &mut TestAppContext) {
     });
 }
 
+fn search_fixture(s: &mut Point, cx: &mut gpui::Context<Point>) {
+    use super::catalog_search::Update;
+    let source = |name: &str, adult| catalog::Source {
+        id: name.to_owned(),
+        name: name.to_owned(),
+        lang: "en".into(),
+        is_nsfw: adult,
+    };
+    let sources = vec![source("First", false), source("Second", true)];
+    let results = [
+        "Zebra",
+        "A long title that should wrap onto a second line",
+        "Test book",
+        "Another series",
+        "Six",
+        "Seven",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, title)| {
+        let candidate = search::Candidate::new(
+            &sources[i % 2],
+            &catalog::MangaSummary {
+                id: i as i64,
+                title: title.into(),
+                thumbnail_url: None,
+            },
+        );
+        search::RankedSeries {
+            title: title.into(),
+            members: vec![search::ScoredMember {
+                candidate,
+                score: 0.9,
+                enrichment: Some(search::Enrichment {
+                    chapter_count: Some(i as u32 + 1),
+                    latest_upload_ms: Some((super::service::now() as i64 - 86400) * 1000),
+                }),
+            }],
+            relevance: 1.,
+        }
+    })
+    .collect();
+    s.installed = true;
+    s.finder.submitted = "Test".into();
+    s.finder.sources = sources;
+    s.update_search(0, Update::Results(results, 2, 2, vec![]), cx);
+    s.update_search(
+        0,
+        Update::Tags(vec![(
+            ("First".into(), 0),
+            vec!["Action".into(), "Manga".into()],
+        )]),
+        cx,
+    );
+}
+
+#[gpui::test]
+fn search_popovers_and_filtered_grid(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| view.update(cx, search_fixture));
+    cx.run_until_parked();
+    click(cx, "search-sort");
+    click(cx, "search-sort-az");
+    assert_eq!(cx.update(|_, cx| view.read(cx).finder.order[0]), 1);
+    click(cx, "query");
+    click(cx, "search-filters");
+    click(cx, "filter-Action");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).finder.order.clone()),
+        vec![0]
+    );
+    click(cx, "filters-done");
+    click(cx, "query");
+    click(cx, "search-sources");
+    click(cx, "source-1");
+    click(cx, "source-row-0");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).settings.search_excluded_sources.clone()),
+        vec!["Second"]
+    );
+    click(cx, "sources-done");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.update_search(
+                0,
+                super::catalog_search::Update::Results(vec![], 0, 0, vec![]),
+                cx,
+            );
+            assert!(s.finder.results.is_empty());
+        })
+    });
+}
+
 fn setup_fixture(s: &mut Point, step: SetupStep) {
     s.settings.setup_step = step;
     s.setup = super::setup::Setup::new(step);
@@ -608,6 +701,13 @@ fn offscreen_screenshots() -> anyhow::Result<()> {
                 assert_eq!(scaled.dimensions(), (width * 3 / 2, 1350));
                 scaled.save(output.path().join(format!("{width}-Search-150.png")))?;
                 cx.simulate_window_scale_factor_change(window.into(), 1.);
+                cx.update(|cx| view.update(cx, search_fixture));
+                for _ in 0..2 {
+                    cx.run_until_parked();
+                    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+                }
+                cx.capture_screenshot(window.into())?
+                    .save(output.path().join(format!("{width}-Results.png")))?;
             }
         }
     }

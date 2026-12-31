@@ -2,6 +2,19 @@
 #[allow(dead_code)]
 #[path = "../../../crates/ui/src/logic/chapters.rs"]
 mod chapter_rules;
+mod catalog_search;
+mod finder;
+#[rustfmt::skip]
+#[path="../../desktop/src/logic/search_results.rs"]
+mod search_rules;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path="../../desktop/src/logic/series_info.rs"]
+mod series_info;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path="../../../crates/ui/src/logic/format.rs"]
+mod wording;
 mod crop;
 mod devices;
 mod dock;
@@ -89,7 +102,8 @@ struct Point {
     db: LibraryDb,
     settings: library::Settings,
     covers: std::collections::HashMap<String, Option<Arc<Image>>>,
-    hits: service::Hits,
+    finder: finder::Finder,
+    chapter_sources: Vec<library::SavedSource>,
     offers: Vec<sources::Offer>,
     title: String,
     chapters: Vec<ChapterRequest>,
@@ -106,7 +120,7 @@ struct Point {
     every_n: Entity<InputState>,
     preview: Option<Arc<Image>>,
     crop: library::CropRect,
-    sort: bool,
+
     export_keys: BTreeSet<String>,
 }
 impl Point {
@@ -148,7 +162,15 @@ impl Point {
             InputState::new(window, cx).placeholder("Type a Manga, Manhua, or Manwha here...")
         });
         cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
+            if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                this.finder.focus(matches!(event, InputEvent::Focus));
+                cx.notify();
+            }
+            if matches!(event, InputEvent::PressEnter { .. })
+                || (matches!(event, InputEvent::Change)
+                    && this.query.read(cx).value().is_empty()
+                    && !this.finder.submitted.is_empty())
+            {
                 this.search(cx);
                 cx.notify();
             }
@@ -158,7 +180,7 @@ impl Point {
             while let Ok(e) = rx.recv().await {
                 if this
                     .update(cx, |s, cx| {
-                        s.handle(e);
+                        s.handle(e, cx);
                         cx.notify()
                     })
                     .is_err()
@@ -265,7 +287,8 @@ impl Point {
             db: Default::default(),
             settings,
             covers: Default::default(),
-            hits: vec![],
+            finder: finder::Finder::new(window, cx),
+            chapter_sources: vec![],
             offers: vec![],
             title: String::new(),
             chapters: vec![],
@@ -282,11 +305,11 @@ impl Point {
             every_n: cx.new(|cx| InputState::new(window, cx).default_value("10")),
             preview: None,
             crop: Default::default(),
-            sort: false,
+
             export_keys: BTreeSet::new(),
         }
     }
-    fn handle(&mut self, e: Event) {
+    fn handle(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
             Event::Cover(url, bytes) => {
                 if let Some(slot) = self.covers.get_mut(&url) {
@@ -324,6 +347,9 @@ impl Point {
             }
             Event::Installed(ready) => {
                 self.installed = ready;
+                if ready && !self.setup.active() {
+                    self.refresh_search_sources();
+                }
                 if ready && !self.busy && self.setup.step == library::SetupStep::Engine {
                     self.installed = false;
                     self.send(Command::StartEngine, "Starting Suwayomi…");
@@ -339,20 +365,20 @@ impl Point {
             Event::Presets(presets) => self.presets = presets,
             Event::Offers(items) => {
                 self.installed = true;
-                self.offers = items
+                self.offers = items;
+                self.refresh_search_sources();
             }
-            Event::Results(mut hits) => {
-                if self.sort {
-                    hits.sort_by_cached_key(|h| h.title.to_lowercase())
-                } else {
-                    hits.sort_by_key(|h| std::cmp::Reverse(h.members.len()))
+            Event::InstalledSources(sources, health) => {
+                self.finder.sources = sources;
+                self.finder.health = health;
+                self.finder.reorder();
+                if self.status == "Starting Suwayomi…" && !self.busy {
+                    self.status.clear();
                 }
-                if self.page == Search && self.hits.is_empty() && !hits.is_empty() {
-                    self.motion.results = Some(Instant::now());
-                }
-                self.hits = hits;
             }
-            Event::Chapters(title, chapters) => {
+            Event::Search(generation, update) => self.update_search(generation, update, cx),
+            Event::Chapters(title, sources, chapters) => {
+                self.chapter_sources = sources;
                 self.title = title;
                 self.chapters = chapters;
                 self.picked.clear();
@@ -407,6 +433,9 @@ impl Point {
         }
         let same_settings =
             matches!(self.page, Settings | Sources) && matches!(page, Settings | Sources);
+        if page != Search {
+            self.finder.dismiss();
+        }
         self.motion.change(self.page, page);
         self.focus_reader_on_entry = page == Reader && self.page != Reader;
         if self.focus_reader_on_entry {
@@ -432,10 +461,7 @@ impl Point {
         if self.busy {
             return;
         }
-        self.cancellable = matches!(
-            job,
-            Command::Export(..) | Command::Import(..) | Command::Search(..)
-        );
+        self.cancellable = matches!(job, Command::Export(..) | Command::Import(..));
         self.flag = CancelFlag::new();
         self.busy = self.tx.try_send((job, self.flag.clone())).is_ok();
         self.status = if self.busy {
@@ -450,23 +476,6 @@ impl Point {
             Command::Settings(Box::new(self.settings.clone())),
             CancelFlag::new(),
         ));
-    }
-    fn search(&mut self, cx: &App) {
-        if self.busy {
-            return;
-        }
-        let text = self.query.read(cx).value().trim().to_owned();
-        self.hits.clear();
-        self.covers.clear();
-        self.go(Search);
-        if !text.is_empty() {
-            if !self.installed {
-                self.go(Sources);
-                self.status = "Set up a source before searching. Your query will be kept.".into();
-                return;
-            }
-            self.send(Command::Search(text), "Searching…");
-        }
     }
     fn select(&mut self, id: String) {
         self.book = id;
@@ -580,8 +589,9 @@ fn init_ui(cx: &mut App) {
 fn main() {
     let (tx, rx) = async_channel::unbounded();
     let (events, updates) = async_channel::unbounded();
+    let worker_tx = tx.downgrade();
     let worker = std::thread::spawn(move || {
-        if let Err(e) = service::run(rx, events.clone()) {
+        if let Err(e) = service::run(rx, events.clone(), worker_tx) {
             let _ = events.try_send(Event::Finished(Err(e)));
         }
     });

@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 gpui-component = "=1.2.0"
@@ -22,6 +23,7 @@ device-profiles = { path = "../../crates/device-profiles" }
 converter = { path = "../../crates/converter" }
 
 [dev-dependencies]
+catalog = { path = "../../crates/catalog", features = ["fake"] }
 tempfile = "3"
 gpui = { version = "=0.3.0", features = ["test-support"] }
 

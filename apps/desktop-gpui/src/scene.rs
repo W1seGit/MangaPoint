@@ -125,7 +125,7 @@ impl Point {
             Some(self.setup.next_frame(ms))
         } else if self.page == Library && self.db.series.is_empty() {
             Some(3000 - ms % 3000)
-        } else if self.page == Search && self.hits.is_empty() {
+        } else if self.page == Search && self.finder.submitted.is_empty() {
             Some(if ms < 3000 {
                 3000 - ms
             } else {
@@ -310,90 +310,41 @@ impl Point {
                     .left(px((31. - size) / 2.))
                     .top(px((31. - size) / 2.)),
             );
-        form.child(
-            col()
-                .w_full()
-                .relative()
-                .top(px(18. * (1. - arrived)))
-                .opacity(arrived)
-                .max_w(px((1560. - 653. * hero) * (0.97 + 0.03 * arrived)))
-                .gap(px(28.))
-                .bg(rgb(SUB))
-                .rounded(px(25.))
-                .p(px(14.))
-                .pt(px(20.))
-                .shadow_lg()
-                .child(
-                    div()
-                        .debug_selector(|| "query".into())
-                        .h(px(24.))
-                        .px_2()
-                        .text_size(px(20.))
-                        .child(
-                            Input::new(&self.query)
-                                .text_size(px(20.))
-                                .line_height(px(24.))
-                                .h(px(24.))
-                                .p_0()
-                                .appearance(false)
-                                .cleanable(true),
-                        ),
-                )
-                .child(
-                    row()
-                        .child(
-                            button(
-                                cx,
-                                if self.sort {
-                                    "Sort: A–Z"
-                                } else {
-                                    "Sort: Most sources"
-                                },
-                                false,
-                                |s, _| {
-                                    s.sort = !s.sort;
-                                    if s.sort {
-                                        s.hits.sort_by_key(|h| h.title.to_lowercase())
-                                    } else {
-                                        s.hits.sort_by_key(|h| std::cmp::Reverse(h.members.len()))
-                                    }
-                                },
-                            )
-                            .h(px(29.))
-                            .px_3()
-                            .text_color(rgb(0x817f7f)),
-                        )
-                        .child(
-                            button(cx, "Sources", false, |s, _| s.go(Sources))
-                                .h(px(29.))
-                                .px_3()
-                                .bg(rgb(0x2a211d)),
-                        )
-                        .when(!idle, |r| {
-                            r.child(
-                                div()
-                                    .id("clear-search")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_full()
-                                    .bg(rgb(THIRD))
-                                    .hover(|e| e.text_color(rgb(LIGHT)))
-                                    .child("Clear")
-                                    .on_click(cx.listener(|s, _, window, cx| {
-                                        s.query.update(cx, |input, cx| {
-                                            input.set_value("", window, cx)
-                                        });
-                                        s.hits.clear();
-                                        s.covers.clear();
-                                        s.go(Search);
-                                        cx.notify()
-                                    })),
-                            )
-                        })
-                        .child(div().flex_1())
-                        .child(submit),
-                ),
+        form.flex_none().child(
+            self.search_container(
+                col()
+                    .w_full()
+                    .relative()
+                    .top(px(18. * (1. - arrived)))
+                    .opacity(arrived)
+                    .max_w(px((1560. - 653. * hero) * (0.97 + 0.03 * arrived)))
+                    .gap(px(28.))
+                    .bg(rgb(SUB))
+                    .rounded(px(25.))
+                    .p(px(14.))
+                    .pt(px(20.))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .debug_selector(|| "query".into())
+                            .h(px(24.))
+                            .px_2()
+                            .text_size(px(20.))
+                            .child(
+                                Input::new(&self.query)
+                                    .text_size(px(20.))
+                                    .line_height(px(24.))
+                                    .h(px(24.))
+                                    .p_0()
+                                    .appearance(false)
+                                    .cleanable(true),
+                            ),
+                    )
+                    .child(row().items_end().child(self.search_pills(cx)).child(submit)),
+                w,
+                h,
+                cx,
+            ),
         )
     }
 }

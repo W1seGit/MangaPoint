@@ -160,7 +160,7 @@ pub fn run_search(state: AppState, query: String) {
             started.elapsed().as_secs_f32()
         );
         let Some(found) =
-            logic::unless_stale(enrich_remembered(&client, &top), stale, STALE_POLL).await
+            logic::unless_stale(enrich_remembered(client.as_ref(), &top), stale, STALE_POLL).await
         else {
             return;
         };

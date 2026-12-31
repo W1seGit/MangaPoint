@@ -15,7 +15,7 @@ const ENRICHED_FOR: Duration = Duration::from_secs(20 * 60);
 /// The chapter lists of `candidates`, from what is remembered where it is fresh
 /// and from the sources for the rest.
 pub(super) async fn enrich_remembered(
-    client: &catalog::SuwayomiClient,
+    client: &impl catalog::Catalog,
     candidates: &[search::Candidate],
 ) -> HashMap<(String, i64), search::Enrichment> {
     let mut found = HashMap::new();

@@ -1,9 +1,9 @@
 //! A single owner serializes writes to the native profile. No catalog, conversion,
 //! or library I/O runs on the window thread.
+use super::catalog_search;
 use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender};
 use catalog::{RunningServer, ServerConfig, SuwayomiClient};
-use futures_util::StreamExt;
 use library::{AppPaths, JsonFile, LibraryDb, LibraryFiles, Settings, SourceState};
 use pipeline::{CancelFlag, ChapterRequest, import};
 use std::{
@@ -12,7 +12,7 @@ use std::{
 };
 
 pub type Book = library::DownloadedSeries;
-pub type Hits = Vec<search::Cluster>;
+
 pub type Batch = (String, Vec<ChapterRequest>);
 pub type Queue = Vec<Batch>;
 /// Only update fields owned by the editor. The worker may have added chapters
@@ -52,8 +52,11 @@ pub enum Command {
     FinishSources,
     InstallRecommended,
     Sources(Option<(String, bool)>),
-    Search(String),
-    Chapters(search::Cluster),
+    Discover,
+    Search(u64, String),
+    SaveResult(String, Vec<library::SavedSource>, Option<usize>),
+    Details(String, Box<library::SeriesInfo>, Option<Vec<u8>>),
+    Chapters(String, Vec<library::SavedSource>),
     Download(String, Vec<ChapterRequest>),
     Export(super::export::Batch, pipeline::ExportTarget),
 
@@ -75,8 +78,9 @@ pub enum Event {
     Library(LibraryDb),
     Exports(library::ExportsDb),
     Offers(Vec<sources::Offer>),
-    Results(Hits),
-    Chapters(String, Vec<ChapterRequest>),
+    Search(u64, catalog_search::Update),
+    InstalledSources(Vec<catalog::Source>, library::HealthDb),
+    Chapters(String, Vec<library::SavedSource>, Vec<ChapterRequest>),
     Pages(String, String, Vec<PathBuf>, Vec<f32>),
 
     Status(String),
@@ -118,19 +122,25 @@ pub fn files(p: &AppPaths, s: &Settings) -> LibraryFiles {
         .with_other_roots(std::iter::once(p.library_dir()).chain(s.library_dirs.iter().cloned()))
 }
 struct Service {
+    worker: async_channel::WeakSender<Request>,
     paths: AppPaths,
     db: LibraryDb,
     settings: Settings,
     server: Option<RunningServer>,
     events: Sender<Event>,
 }
-pub fn run(rx: Receiver<Request>, events: Sender<Event>) -> Result<()> {
+pub fn run(
+    rx: Receiver<Request>,
+    events: Sender<Event>,
+    worker: async_channel::WeakSender<Request>,
+) -> Result<()> {
     let paths = paths();
     std::fs::create_dir_all(&paths.root)?;
     let lock = std::fs::File::create(paths.root.join("native.lock"))?;
     lock.try_lock()
         .context("This MangaPoint profile is already open")?;
     let mut service = Service {
+        worker,
         db: JsonFile::new(paths.library_file()).load(),
         settings: JsonFile::new(paths.settings_file()).load(),
         paths,
@@ -160,7 +170,7 @@ pub fn run(rx: Receiver<Request>, events: Sender<Event>) -> Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()?
-        .block_on(async move {
+        .block_on(tokio::task::LocalSet::new().run_until(async move {
             while let Ok((job, cancel)) = rx.recv().await {
                 if matches!(job, Command::Quit) {
                     break;
@@ -169,6 +179,10 @@ pub fn run(rx: Receiver<Request>, events: Sender<Event>) -> Result<()> {
                     job,
                     Command::SaveQueue(..)
                         | Command::SaveSeries(..)
+                        | Command::Discover
+                        | Command::Search(..)
+                        | Command::Details(..)
+                        | Command::SaveResult(..)
                         | Command::Cover(..)
                         | Command::FinishSources
                         | Command::Bookmark(..)
@@ -184,7 +198,7 @@ pub fn run(rx: Receiver<Request>, events: Sender<Event>) -> Result<()> {
             if let Some(server) = service.server.take() {
                 let _ = server.stop().await;
             }
-        });
+        }));
     Ok(())
 }
 impl Service {
@@ -441,41 +455,116 @@ impl Service {
                 ensure!(errors.is_empty(), "{}", errors.join(" · "));
                 Ok(String::new())
             }
-            Command::Search(q) => {
+            Command::Discover => {
                 let client = self.client().await?;
-                let list = sources::SourceManager::new(&client).installed("en").await?;
-                ensure!(!list.is_empty(), "Install a source from Sources first");
-                let mut state = search::SearchState::new(&q, list.len());
-                let stream = search::search_stream(
-                    &client,
-                    list.into_iter().map(|s| s.source).collect(),
-                    q,
-                    Duration::from_secs(20),
-                    6,
-                );
-                futures_util::pin_mut!(stream);
-                let mut ok = false;
-                while let Some(event) = stream.next().await {
-                    ensure!(!flag.is_cancelled(), "Search cancelled");
-                    ok |= matches!(event, search::SearchEvent::Done { .. });
-                    state.apply(&event);
-                    self.emit(Event::Results(state.clusters()));
-                }
-                ensure!(ok, "No source responded successfully");
-                Ok(format!("{} results", state.clusters().len()))
+                let sources = catalog_search::available(&client, &self.settings.language).await?;
+                self.emit(Event::InstalledSources(
+                    sources,
+                    JsonFile::new(self.paths.health_file()).load(),
+                ));
+                Ok(String::new())
             }
-            Command::Chapters(hit) => {
+            Command::Search(generation, query) => {
+                match self.client().await {
+                    Ok(client) => catalog_search::Query {
+                        client,
+                        query,
+                        generation,
+                        events: self.events.clone(),
+                        settings: self.settings.clone(),
+                        health: self.paths.health_file(),
+                    }
+                    .start(flag.clone()),
+                    Err(e) => self.emit(Event::Search(
+                        generation,
+                        catalog_search::Update::Finished(Err(e)),
+                    )),
+                }
+                Ok(String::new())
+            }
+            Command::SaveResult(title, sources, count) => {
+                let presets = JsonFile::<library::PresetsDb>::new(self.paths.presets_file()).load();
+                let (defaults, preset) = self
+                    .settings
+                    .device_presets
+                    .get(&self.settings.device)
+                    .and_then(|id| presets.find(id))
+                    .map(|e| (e.preset.settings, Some(e.preset.id)))
+                    .unwrap_or_else(|| {
+                        (
+                            self.settings.conversion.clone(),
+                            self.settings.default_preset_id.clone(),
+                        )
+                    });
+                let id = library::series_id(&title);
+                ensure!(
+                    !self.db.find(&id).is_some_and(Book::is_imported),
+                    "That title belongs to an imported book"
+                );
+                let existing = self.db.find(&id).is_some();
+                self.db.add_saved(&title, sources.clone(), &defaults, now());
+                self.db.adopt_default_preset(&id, &defaults, &preset);
+                if let Some(n) = count.filter(|n| *n > 0) {
+                    self.db.set_chapter_total(&id, n);
+                }
+                self.save()?;
+                if !existing {
+                    self.status(format!("Added {title} to your library."))
+                }
+                if let Some(server) = &self.server
+                    && self.db.find(&id).is_some_and(|b| b.info.is_none())
+                {
+                    let client = server.client.clone();
+                    let worker = self.worker.clone();
+                    tokio::spawn(async move {
+                        if let Some((info, cover)) =
+                            catalog_search::details(&client, &sources).await
+                            && let Some(tx) = worker.upgrade()
+                        {
+                            let _ = tx.try_send((
+                                Command::Details(id, Box::new(info), cover),
+                                CancelFlag::new(),
+                            ));
+                        }
+                    });
+                }
+                Ok(String::new())
+            }
+            Command::Details(id, mut info, cover) => {
+                if self
+                    .db
+                    .find(&id)
+                    .is_some_and(|b| !b.is_imported() && b.info.is_none())
+                {
+                    if let Some(bytes) = cover {
+                        import::save_cover(&files.cover_path(&id), &bytes)?;
+                    }
+                    info.has_cover = files.cover_path(&id).exists();
+                    self.db.set_info(&id, *info);
+                    self.save()?;
+                }
+                Ok(String::new())
+            }
+            Command::Chapters(title, sources) => {
                 let client = self.client().await?;
-                let ids: Vec<_> = hit.members.iter().map(|m| m.manga_id).collect();
+                let ids: Vec<_> = sources.iter().take(4).map(|m| m.manga_id).collect();
                 let lists =
                     search::fanout::fetch_chapter_lists(&client, &ids, Duration::from_secs(25), 5)
                         .await;
                 let members: Vec<_> = lists.into_iter().map(Option::unwrap_or_default).collect();
-                let sources: Vec<_> = hit.members.into_iter().map(|m| m.source_id).collect();
+                let source_ids: Vec<_> = sources
+                    .iter()
+                    .take(4)
+                    .map(|m| m.source_id.clone())
+                    .collect();
                 let requests =
-                    pipeline::requests_from_merged(&search::merge_chapters(&members), &sources);
+                    pipeline::requests_from_merged(&search::merge_chapters(&members), &source_ids);
                 ensure!(!requests.is_empty(), "No chapters available");
-                self.emit(Event::Chapters(hit.title, requests));
+                let id = library::series_id(&title);
+                if self.db.set_chapter_total(&id, requests.len()) {
+                    self.save()?;
+                }
+                self.emit(Event::Chapters(title, sources, requests));
                 Ok(String::new())
             }
             Command::Download(title, requests) => {
@@ -647,6 +736,7 @@ mod tests {
         }
         let (events, rx) = async_channel::unbounded();
         let mut s = Service {
+            worker: async_channel::unbounded().0.downgrade(),
             paths,
             db: Default::default(),
             settings: Default::default(),
@@ -661,6 +751,25 @@ mod tests {
         let key = book.chapters[0].key.clone();
         let rt = tokio::runtime::Runtime::new()?;
         rt.block_on(async {
+            let saved_id = library::series_id("Saved book");
+            let source = library::SavedSource {
+                source_id: "test".into(),
+                manga_id: 123,
+                ..Default::default()
+            };
+            for _ in 0..2 {
+                s.execute(
+                    Command::SaveResult("Saved book".into(), vec![source.clone()], Some(11)),
+                    &flag,
+                )
+                .await?;
+            }
+            let saved: LibraryDb = JsonFile::new(s.paths.library_file()).load();
+            let entry = saved.find(&saved_id).unwrap();
+            assert!(entry.chapters.is_empty());
+            assert_eq!(entry.sources.len(), 1);
+            assert_eq!(entry.chapter_total, Some(11));
+            s.execute(Command::Delete(saved_id), &flag).await?;
             s.execute(Command::Read(id.clone(), key.clone()), &flag)
                 .await?;
             let pages = std::iter::from_fn(|| rx.try_recv().ok())
