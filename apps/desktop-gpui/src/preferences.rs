@@ -63,7 +63,21 @@ impl Point {
             2 => self.download_settings(cx),
             3 => self.file_settings(cx),
             4 => col()
-                .child(label("Preferences"))
+            .child(group("Reading state"))
+            .child(preference(
+                "Reading state file",
+                row()
+                    .child(button(cx, "Save", false, |s, cx| {
+                        s.reading_file(true, cx)
+                    }))
+                    .child(button(cx, "Load", false, |s, cx| {
+                        s.reading_file(false, cx)
+                    })),
+            ))
+            .child(div().text_color(rgb(0x817f7f)).child(
+                "Move your reading progress for imported books between MangaPoint and the website.",
+            ))
+                .child(group("Animations"))
                 .child(setting(
                     "Animation style",
                     row().children(
@@ -97,9 +111,10 @@ impl Point {
                     ),
                 )),
             _ => col()
-                .child(label("MangaPoint"))
-                .child(format!("Native desktop · {}", env!("CARGO_PKG_VERSION")))
-                .child("Built with GPUI")
+                .child(preference("Version",div().child(format!("MangaPoint {} · GPUI",env!("CARGO_PKG_VERSION")))))
+                .child(preference("Catalog engine",div().child(format!("Suwayomi {}",catalog::release::VERSION_TAG))))
+                .child(preference("Your data",button(cx,"Open folder",false,|_,cx|cx.open_with_system(service::paths().root()))))
+                .child(div().text_sm().child(service::paths().root().display().to_string()))
                 .child(button(cx, "Project on GitHub", false, |_, cx| {
                     cx.open_url("https://github.com/W1seGit/MangaPoint")
                 })),
@@ -463,20 +478,6 @@ impl Point {
                 button(cx, "Open folder", false, |s, _| {
                     s.send(Command::OpenLibraryFolder, "Opening…")
                 }),
-            ))
-            .child(group("Reading state"))
-            .child(preference(
-                "Reading state file",
-                row()
-                    .child(button(cx, "Save file…", false, |s, cx| {
-                        s.reading_file(true, cx)
-                    }))
-                    .child(button(cx, "Load file…", false, |s, cx| {
-                        s.reading_file(false, cx)
-                    })),
-            ))
-            .child(div().text_color(rgb(0x817f7f)).child(
-                "Move your reading progress for imported books between MangaPoint and the website.",
             ))
     }
     pub fn folder_dialog(&self, cx: &Context<Self>) -> Option<Div> {

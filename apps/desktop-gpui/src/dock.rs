@@ -178,7 +178,9 @@ impl Point {
                     || self.time()
                         < match self.page {
                             Search | Library | Export => 1.14,
-                            Book => 0.66,
+                            Book | Chapters => 0.87,
+                            Sources => 1.04,
+                            Settings if self.ui.section == 1 => 1.04,
                             _ => 0.44,
                         }
                     || self

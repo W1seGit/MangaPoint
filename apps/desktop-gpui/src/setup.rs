@@ -35,6 +35,8 @@ pub struct Setup {
     slide: Option<(SetupStep, Instant)>,
     pub percent: Option<u8>,
     pub highlight: usize,
+    pub picker_focused: bool,
+    added: Option<Instant>,
     pub list: ScrollHandle,
     focus: bool,
     pub browser_prompt: Option<&'static str>,
@@ -46,6 +48,8 @@ impl Setup {
             slide: None,
             percent: None,
             highlight: 0,
+            picker_focused: false,
+            added: None,
             list: ScrollHandle::new(),
             focus: step == SetupStep::Reader,
             browser_prompt: None,
@@ -73,13 +77,16 @@ fn help(text: impl Into<SharedString>) -> Div {
     div()
         .text_color(rgb(MUTED))
         .text_center()
-        .text_size(px(16.))
-        .line_height(px(24.))
+        .text_size(px(15.))
+        .line_height(px(21.75))
         .max_w(px(600.))
         .child(text.into())
 }
 fn heading(text: &'static str) -> Div {
-    label(text).text_center().text_size(px(30.4))
+    label(text)
+        .text_center()
+        .text_size(px(28.5))
+        .line_height(px(34.))
 }
 fn step_body() -> Div {
     col().w_full().items_center().gap_2()
@@ -101,7 +108,13 @@ fn action(
     if name == "Back" {
         b = b.bg(transparent_black()).child(i).child(name)
     } else if name == "Install the engine" {
-        b = b.child(i).child(name).h(px(44.)).mt_4().px(px(22.))
+        b = b
+            .child(i)
+            .child(name)
+            .w_full()
+            .h(px(44.))
+            .mt(px(28.))
+            .px(px(22.))
     } else {
         b = b.child(name).child(i)
     }
@@ -149,7 +162,7 @@ impl Point {
     }
 
     fn engine_step(&self, cx: &Context<Self>) -> Div {
-        let mut body = step_body();
+        let mut body = step_body().max_w(px(1184.)).gap_1();
         if self.busy {
             body = body
                 .child(heading("Getting the engine ready"))
@@ -157,7 +170,8 @@ impl Point {
             if let Some(percent) = self.setup.percent {
                 body = body.child(
                     div()
-                        .w(px(420.))
+                        .w(px(320.))
+                        .max_w_full()
                         .h(px(6.))
                         .rounded_full()
                         .bg(rgb(SUB))
@@ -228,7 +242,7 @@ impl Point {
                 }))));
         }
         let mut rows = col().gap_0();
-        for offer in &self.offers {
+        for offer in self.offers.iter().filter(|o| onboarding || !o.installed) {
             let installed = offer.installed;
             let src = offer.default;
             let browser = src.requires == sources::Requires::Browser;
@@ -333,10 +347,19 @@ impl Point {
                 .child(self.source_choices(true,h,cx)),
             SetupStep::Reader=>{
                 let readers=self.settings.devices();
+                let entered=self.setup.added.map_or(1.,|t|ease(t.elapsed().as_secs_f32()/0.32,[0.2,0.8,0.2,1.]));
+                let mut pills=row().gap_2().justify_center().flex_wrap().w(px(340.)).mt_3();
+                for (i,d) in readers.iter().enumerate(){
+                    let p=if i+1==readers.len(){entered}else{1.};
+                    pills=pills.child(row().gap(px(6.)).rounded_full().px_4().h(px(28.)).text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD).bg(rgb(INK)).text_color(rgb(DARK))
+                        .opacity(p).relative().top(px((1.-p)*8.))
+                        .child(icon("check",DARK,13.)).child(d.name.clone()));
+                }
                 body=body.child(illustrations::walker(ms,520.)).child(heading("Choose your reader"))
                 .child(help("Pages are made at the size of your reader’s screen. Search for it, or type a name to add one of your own. You can add, change or remove readers any time in Settings."))
-                .child(row().flex_wrap().w(px(340.)).children(readers.iter().map(|d|row().gap_1().rounded_full().px_3().py_1().bg(rgb(INK)).text_color(rgb(DARK)).child(icon("check",DARK,13.)).child(d.name.clone()))))
-                .child(div().w(px(340.)).min_h(px(300.)).child(self.reader_adder(cx)));
+                .when(!readers.is_empty(),|el|el.child(pills))
+                .child(div().w(px(340.)).mt_1().min_h(px(300.)).child(self.reader_adder(cx)));
             }
             Done=>{}
         }
@@ -368,7 +391,17 @@ impl Point {
         } else {
             window.request_animation_frame();
         }
-        if self.setup.focus && self.setup.slide.is_none() {
+        if self
+            .setup
+            .added
+            .is_some_and(|t| t.elapsed().as_secs_f32() < 0.32)
+        {
+            window.request_animation_frame();
+        }
+        if self.setup.focus
+            && self.setup.slide.is_none()
+            && !self.settings.custom_devices.is_empty()
+        {
             self.setup.focus = false;
             window.focus(&self.device_query.focus_handle(cx), cx);
         }
@@ -478,6 +511,14 @@ impl Point {
         match result {
             Ok(_) => {
                 self.reader_changed();
+                if self.settings.animations == library::Animations::Clean && self.setup.active() {
+                    self.setup.added = Some(Instant::now());
+                }
+                self.setup.focus = false;
+                self.setup.picker_focused = false;
+                self.setup.highlight = 0;
+                self.setup.list.scroll_to_item(0);
+                window.blur(cx);
                 self.ui.add_device = false;
 
                 self.status.clear();
@@ -489,14 +530,25 @@ impl Point {
         cx.notify();
     }
     pub fn reader_adder(&self, cx: &Context<Self>) -> Div {
-        let options = choices(&self.device_query.read(cx).value(), &self.settings);
+        let open = self.setup.picker_focused
+            || self.ui.add_device
+            || self.settings.custom_devices.is_empty();
+        let options = if open {
+            choices(&self.device_query.read(cx).value(), &self.settings)
+        } else {
+            vec![]
+        };
         let mut list = col()
             .gap_0()
             .p_1()
             .rounded_xl()
             .bg(rgb(DARK))
             .id("known-readers")
-            .max_h(px(246.))
+            .debug_selector(|| "reader-options".into())
+            .max_h(px(280.))
+            .border_1()
+            .border_color(rgb(0x292929))
+            .shadow_lg()
             .overflow_y_scroll()
             .track_scroll(&self.setup.list);
         for (i, pick) in options.into_iter().enumerate() {
@@ -516,9 +568,13 @@ impl Point {
                     .hover(|e| e.bg(rgb(THIRD)))
                     .child(div().flex_1().truncate().child(name))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(detail))
-                    .on_click(cx.listener(move |s, _, window, cx| {
-                        s.choose_reader(pick.clone(), window, cx)
-                    })),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, window, cx| {
+                            window.prevent_default();
+                            s.choose_reader(pick.clone(), window, cx)
+                        }),
+                    ),
             );
         }
         col()
@@ -543,6 +599,8 @@ impl Point {
                         s.device_query
                             .update(cx, |v, cx| v.set_value("", window, cx));
                         s.ui.add_device = false;
+                        s.setup.picker_focused = false;
+                        window.blur(cx);
                     }
                     _ => return,
                 }
@@ -550,10 +608,23 @@ impl Point {
                 cx.notify()
             }))
             .child(
-                div()
-                    .debug_selector(|| "reader-name".into())
-                    .child(Input::new(&self.device_query).cleanable(true)),
+                row()
+                    .px_3()
+                    .gap_2()
+                    .h(px(38.))
+                    .rounded_full()
+                    .bg(rgb(SUB))
+                    .border_2()
+                    .border_color(rgb(if self.setup.picker_focused { INK } else { SUB }))
+                    .child(icon("search", MUTED, 15.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| "reader-name".into())
+                            .child(Input::new(&self.device_query).appearance(false)),
+                    ),
             )
-            .child(list)
+            .when(open, |el| el.child(list))
     }
 }

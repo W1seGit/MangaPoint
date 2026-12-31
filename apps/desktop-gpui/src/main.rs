@@ -41,6 +41,7 @@ mod series;
 mod service;
 mod setup;
 mod shelf;
+mod source_settings;
 mod tasks;
 mod transfers;
 #[cfg(all(test, debug_assertions))]
@@ -116,6 +117,7 @@ struct Point {
     settings: library::Settings,
     covers: std::collections::HashMap<String, Option<Arc<Image>>>,
     finder: finder::Finder,
+    manager: source_settings::Manager,
     chapter_sources: Vec<library::SavedSource>,
     offers: Vec<sources::Offer>,
     title: String,
@@ -163,13 +165,20 @@ impl Point {
         })
         .detach();
         let preset_name = cx.new(|cx| InputState::new(window, cx).placeholder("New preset name"));
-        let device_query = cx.new(|cx| InputState::new(window, cx).placeholder("Find a reader"));
-        cx.subscribe(&device_query, |s, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
-                s.setup.highlight = 0;
-                s.setup.list.scroll_to_item(0);
-                cx.notify()
+        let device_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search readers, or type a name"));
+        cx.subscribe(&device_query, |s, field, e: &InputEvent, cx| {
+            match e {
+                InputEvent::Focus => s.setup.picker_focused = true,
+                InputEvent::Blur => s.setup.picker_focused = false,
+                InputEvent::Change => {
+                    s.setup.picker_focused = !field.read(cx).value().is_empty();
+                    s.setup.highlight = 0;
+                    s.setup.list.scroll_to_item(0);
+                }
+                _ => return,
             }
+            cx.notify();
         })
         .detach();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter your library"));
@@ -346,6 +355,7 @@ impl Point {
             settings,
             covers: Default::default(),
             finder: finder::Finder::new(window, cx),
+            manager: source_settings::Manager::new(window, cx),
             chapter_sources: vec![],
             offers: vec![],
             title: String::new(),
@@ -426,6 +436,21 @@ impl Point {
             }
             Event::EngineProgress(percent) => self.setup.percent = percent,
             Event::Presets(presets) => self.presets = presets,
+            Event::SourceList(items) => self.manager.installed = items,
+            Event::Store(ext, stores) => self.manager.receive(ext, stores, cx),
+            Event::Tested(id, test) => {
+                self.manager.testing.remove(&id);
+                if let Some(item) = self
+                    .manager
+                    .installed
+                    .iter()
+                    .find(|row| row.source.id == id)
+                {
+                    self.finder.health.record_test(&id, &item.source.name, test);
+                    self.finder.reorder();
+                }
+            }
+            Event::TestsStopped => self.manager.testing.clear(),
             Event::Offers(items) => {
                 self.installed = true;
                 self.offers = items;
@@ -519,6 +544,10 @@ impl Point {
         }
         let same_settings =
             matches!(self.page, Settings | Sources) && matches!(page, Settings | Sources);
+        if page != Sources && (page != Settings || self.ui.section != 1) {
+            self.manager.close();
+            self.setup.browser_prompt = None;
+        }
         if page != Search {
             self.finder.dismiss();
         }

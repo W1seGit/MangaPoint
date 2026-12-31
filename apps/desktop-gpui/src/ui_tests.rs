@@ -192,7 +192,10 @@ fn setup_preserves_progress_and_device_defaults(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("setup-Install the engine").is_some());
+    let action = cx.debug_bounds("setup-Install the engine").unwrap();
+    let width = cx.update(|w, _| f32::from(w.viewport_size().width));
+    assert_eq!(action.size.width, px(width.min(1240.) - 56.));
+    assert_eq!(action.size.height, px(44.));
     assert!(cx.debug_bounds("setup-Next").is_none());
     assert!(cx.debug_bounds("dock-Search").is_none());
     cx.update(|_, cx| {
@@ -211,6 +214,7 @@ fn setup_preserves_progress_and_device_defaults(cx: &mut TestAppContext) {
         assert_eq!(s.settings.setup_step, SetupStep::Reader);
     });
     click(cx, "setup-Next");
+    assert!(cx.debug_bounds("reader-options").is_some());
     click(cx, "reader-name");
     cx.simulate_input("kobo");
     cx.simulate_keystrokes("down enter");
@@ -223,6 +227,8 @@ fn setup_preserves_progress_and_device_defaults(cx: &mut TestAppContext) {
         );
         assert!(s.settings.device_profile().name.contains("Kobo"));
     });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("reader-options").is_none());
     click(cx, "setup-Finish");
     assert_eq!(
         cx.update(|_, cx| view.read(cx).settings.setup_step),
@@ -1034,4 +1040,47 @@ fn offscreen_screenshots() -> anyhow::Result<()> {
     }
     println!("Captures in {}", output.keep().display());
     Ok(())
+}
+
+#[gpui::test]
+fn source_removal_requires_confirmation(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            s.installed = true;
+            s.handle(
+                super::Event::SourceList(vec![sources::InstalledSource {
+                    source: catalog::Source {
+                        id: "mock".into(),
+                        name: "Example".into(),
+                        lang: "en".into(),
+                        is_nsfw: false,
+                    },
+                    extension: catalog::Extension {
+                        name: "Example".into(),
+                        pkg_name: "example.pkg".into(),
+                        lang: "en".into(),
+                        is_installed: true,
+                        is_nsfw: false,
+                        has_update: false,
+                    },
+                    default: None,
+                }]),
+                cx,
+            );
+            s.go(Page::Sources);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "remove-source-0");
+    click(cx, "keep-source");
+    assert!(rx.is_empty());
+    click(cx, "remove-source-0");
+    click(cx, "confirm-remove-source");
+    assert!(
+        matches!(rx.try_recv().unwrap().0,super::Command::Extensions(super::source_settings::Action::Remove(pkg)) if pkg=="example.pkg")
+    );
 }

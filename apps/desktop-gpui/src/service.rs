@@ -54,6 +54,8 @@ pub enum Command {
     InstallRecommended,
     Sources(Option<(String, bool)>),
     Discover,
+    Extensions(super::source_settings::Action),
+    Retest(Vec<(catalog::Source, sources::CheckOptions)>),
     Search(u64, String),
     SaveResult(String, Vec<library::SavedSource>, Option<usize>),
     Details(String, Box<library::SeriesInfo>, Option<Vec<u8>>),
@@ -89,6 +91,10 @@ pub enum Event {
     LibraryFolder(PathBuf),
     Library(LibraryDb),
     Exports(library::ExportsDb),
+    SourceList(Vec<sources::InstalledSource>),
+    Store(Vec<catalog::Extension>, Vec<String>),
+    Tested(String, library::TestRecord),
+    TestsStopped,
     Offers(Vec<sources::Offer>),
     Search(u64, catalog_search::Update),
     InstalledSources(Vec<catalog::Source>, library::HealthDb),
@@ -220,6 +226,7 @@ pub fn run(
                     Command::ReadDuringDownload(..)
                         | Command::SaveQueue(..)
                         | Command::SaveSeries(..)
+                        | Command::Retest(_)
                         | Command::Discover
                         | Command::Search(..)
                         | Command::Details(..)
@@ -767,9 +774,40 @@ impl Service {
                 ensure!(errors.is_empty(), "{}", errors.join(" · "));
                 Ok(String::new())
             }
+            Command::Extensions(action) => {
+                let client = self.client().await?;
+                let (items, stores) =
+                    super::source_settings::update_store(&client, &self.paths, action).await?;
+                self.emit(Event::Store(items, stores));
+                let state = JsonFile::<SourceState>::new(self.paths.sources_file()).load();
+                self.emit(Event::Offers(
+                    sources::SourceManager::new(&client).offers(&state).await?,
+                ));
+                Ok(String::new())
+            }
+            Command::Retest(jobs) => {
+                let client = match self.client().await {
+                    Ok(c) => c,
+                    Err(error) => {
+                        self.emit(Event::TestsStopped);
+                        return Err(error);
+                    }
+                };
+                let events = self.events.clone();
+                let path = self.paths.health_file();
+                tokio::task::spawn_local(async move {
+                    super::source_settings::retest(&client, jobs, &path, &events).await;
+                });
+                Ok(String::new())
+            }
             Command::Discover => {
                 let client = self.client().await?;
-                let sources = catalog_search::available(&client, &self.settings.language).await?;
+                let mut items = sources::SourceManager::new(&client)
+                    .installed(&self.settings.language)
+                    .await?;
+                items.sort_by_cached_key(|s| s.source.name.to_lowercase());
+                let sources = items.iter().map(|i| i.source.clone()).collect();
+                self.emit(Event::SourceList(items));
                 self.emit(Event::InstalledSources(
                     sources,
                     JsonFile::new(self.paths.health_file()).load(),

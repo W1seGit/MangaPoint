@@ -298,7 +298,17 @@ impl Point {
                     }),
                 )
             });
-        let mut info = col().gap_2().flex_1().min_w_0().child(heading);
+        let time = self.time();
+        let mut order = 0;
+        let mut line = |item: Div| {
+            let p = ease(
+                (time - 0.135 - order as f32 * 0.055) / 0.4,
+                [0.2, 0.8, 0.2, 1.],
+            );
+            order += 1;
+            item.relative().top(px(12. * (1. - p))).opacity(p)
+        };
+        let mut info = col().gap_2().flex_1().min_w_0().child(line(heading));
         let pill = |name: String| {
             div()
                 .bg(rgb(THIRD))
@@ -309,7 +319,7 @@ impl Point {
         };
         if let Some(meta) = metadata {
             if !meta.status.is_empty() {
-                info = info.child(row().child(pill(meta.status.clone())))
+                info = info.child(line(row().child(pill(meta.status.clone()))))
             }
             let names = [&meta.author, &meta.artist]
                 .into_iter()
@@ -317,47 +327,52 @@ impl Point {
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             if !names.is_empty() {
-                info = info.child(format!("By {}", names.join(" · ")))
+                info = info.child(line(div().child(format!("By {}", names.join(" · ")))))
             }
             if !meta.genres.is_empty() {
-                info = info.child(
+                info = info.child(line(
                     row()
                         .flex_wrap()
                         .gap_1()
                         .children(meta.genres.iter().cloned().map(pill)),
-                )
+                ))
             }
             if !meta.description.is_empty() {
-                info = info.child(
-                    div()
-                        .id("description")
-                        .text_color(rgb(LIGHT))
-                        .line_height(px(23.))
-                        .mt_2()
-                        .when(!self.series.expanded, |el| el.line_clamp(6))
-                        .cursor_pointer()
-                        .child(meta.description.clone())
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.series.expanded ^= true;
-                            cx.notify()
-                        })),
-                );
+                info = info.child(line(
+                    div().child(
+                        div()
+                            .id("description")
+                            .text_color(rgb(LIGHT))
+                            .line_height(px(23.))
+                            .mt_2()
+                            .when(!self.series.expanded, |el| el.line_clamp(6))
+                            .cursor_pointer()
+                            .child(meta.description.clone())
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.series.expanded ^= true;
+                                cx.notify()
+                            })),
+                    ),
+                ));
             }
         }
         if let Some(button_state) =
             book.and_then(|b| reading_progress::read_button(b, self.db.reading_of(&b.id)))
             && self.page == Book
         {
-            info = info.child(
-                row().child(button(cx, button_state.label, true, move |s, _| {
+            info = info.child(line(row().child(button(
+                cx,
+                button_state.label,
+                true,
+                move |s, _| {
                     s.send(
                         Command::Read(s.book.clone(), button_state.chapter.clone()),
                         "Opening…",
                     )
-                })),
-            )
+                },
+            ))))
         }
-        let rise = |delay| ease((self.time() - delay) / 0.38, [0.2, 0.8, 0.2, 1.]);
+        let rise = |delay| ease((time - delay) / 0.4, [0.2, 0.8, 0.2, 1.]);
         col()
             .gap(px(14.))
             .flex_none()
@@ -387,11 +402,7 @@ impl Point {
                             .top(px((1. - rise(0.06)) * 16.))
                             .opacity(rise(0.06)),
                     )
-                    .child(
-                        info.relative()
-                            .top(px((1. - rise(0.11)) * 12.))
-                            .opacity(rise(0.11)),
-                    ),
+                    .child(info),
             )
     }
 

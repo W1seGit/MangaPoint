@@ -12,11 +12,13 @@ The native build has its own profile next to the original app's profile. On Linu
 
 On a fresh profile, setup walks through engine installation, optional sources and reader selection. Installation starts only when you click Install the engine. Expect a download of about 340 MB. Reopen setup with `cargo run --locked -p mangapoint-gpui -- --onboarding`.
 
-- Open Library to import files or a directory. Click a card for its chapters. The reader remembers zoom and reading direction per book. Click either edge or use the arrow keys to turn pages. Home and End jump to the first and last page of a chapter. Use + and − to zoom, 0 to reset, H to toggle controls when allowed, F for fullscreen and Escape to close a panel or return to the book.
-- Sources offers the Suwayomi installation and built-in source extensions. Search queries installed English-language sources. Select individual chapters or enter a range such as `1-12, 15, 20-`.
+- In Library, choose files or a folder, or drop them onto the library. Review titles, covers and chapters, combine books, then confirm the import. To add to an imported series, open it and choose Add pages. A matching chapter number starts out skipped. You can append, replace or keep both copies.
+- The reader scrolls through a chapter continuously. Use Page Up and Page Down for larger steps, Home and End for the chapter boundaries and the bracket keys to change chapters. Use + and − to zoom, 0 to reset, H to toggle controls, F11 for fullscreen and Escape to close a panel or go back. Settings → Preferences can save or load reading progress for imported books in the website’s `.mpstate` format.
+- In Settings → Sources, retest installed sources and add recommended extensions or a custom HTTPS store. The engine runs third-party extension code. Install only extensions you trust. Search uses the configured language and your source exclusions. Filter or sort results, save a title for later or select chapters to download. Tasks shows active transfers and export history.
 - In Settings → Your reader, add a known reader or type a custom name. Edit the dimensions in inches and the screen density, supported formats, firmware and transfer methods. Save commits those changes to the selected reader.
 - Export opens sample pages if you have no series selected. From Series, click Add to assemble a batch. Select chapters for each series, choose a preset and an output format, and group files by series, chapter or every N chapters. Completed exports appear in Tasks. At widths below 1080 logical pixels, switch between Preview, Edit and Send to using the tabs at the top.
-- Preview follows the converter’s chapter plan, including split pages, webtoon strips and color output. Use the arrows to move between output pages. Compare lets you drag crop edges. In Edit, choose This page, Chapter or Series, then Apply crop. A page crop overrides a chapter or series crop. Conversion settings and applied crops are saved per series. Export can target a folder, a mounted drive or a reader WebDAV address.
+- In the Chapters panel, click a row to preview it. Its checkbox controls inclusion in the export. A range such as `1-12, 15, 20-` selects the matching chapters.
+- For e-reader output, scroll the preview or use the page field, thumbnail rail and Overview. Preview and export use the same converter plan. Compare shows the source beside the reader result. Use Edit → Crop → Manual to apply a crop to a page, chapter or series. Page overrides take precedence. The advanced controls include strip overlap, trim sensitivity, border padding and fixed edge cuts.
 - Choose Phone or tablet in Send to for a CBZ or PDF of the saved pages. This bypasses e-ink conversion. The preview shows the source images, and your conversion settings stay available when you switch back to an e-reader.
 - The fonts are decompressed versions of the Inter and Pixelify Sans subsets under [crates/ui/assets/fonts](../../crates/ui/assets/fonts). Retain both OFL licenses when packaging.
 
@@ -36,7 +38,7 @@ The debug suite includes GPUI interaction tests for setup, reader selection, edi
 cargo test --locked -p mangapoint-gpui offscreen_screenshots -- --ignored --nocapture
 ```
 
-This uses GPUI's headless wgpu renderer and the app's fonts. It needs a compatible graphics adapter and drivers. It saves thirteen screens at 840 × 900 and 1440 × 900 and an additional Search frame at 150% scaling for each size in a printed temporary directory. The test checks dimensions, nonblank output and preview readiness. Review the PNGs to assess appearance. These tests use a sample library and reduced motion.
+This uses GPUI's headless wgpu renderer and the app's fonts. It needs a compatible graphics adapter and drivers. The temporary directory printed by the test contains setup, search, results, library, import review, reader, series, export, task and settings captures at 840 × 900 and 1440 × 900. Search also runs at 150% scaling. The test checks dimensions, nonblank output and preview readiness. Review the PNGs to assess appearance. These tests use a sample library and reduced motion.
 
 ### Optional Linux integration walkthrough
 
@@ -49,8 +51,10 @@ python3 apps/desktop-gpui/headless.py 840x900
 
 The runner needs Python 3, Sway, grim, GNU timeout and a render device supported by the compositor and GPUI. It looks for Sway on PATH, then under `~/.cache/mangapoint-gpui/headless/usr`. It runs the Rust tests and builds the debug binary. It launches a private headless Wayland compositor with its own runtime directory and temporary MangaPoint profile. If setup fails, it stops without falling back to the user's display.
 
-It checks the screen sequence, sample import, reader pages and export preview. The printed capture directory contains nine PNGs and the compositor log. Review images for visual discrepancies. The walkthrough does not click every control or measure physical display smoothness.
+It checks the screen sequence, scans a sample, accepts the import review, opens the reader and waits for an export preview. The printed capture directory contains nine PNGs and the compositor log. Review images for visual discrepancies. The walkthrough does not click every control or measure physical display smoothness.
 
 ## Remaining migration work
 
-See [the migration plan](../../docs/plans/gpui-desktop.md). The current build is for development. Layout and motion still differ on several screens. It lacks full source management and ranking controls, advanced reader modes and gestures, the full page editor, full task recovery, update and notification flows, and release packaging. The service serializes long-running jobs. Reading, searching and exporting concurrently still need work. Live extensions, reader delivery, cross-platform rendering and upgrade paths need testing.
+The original desktop remains the reference. See [the migration plan](../../docs/plans/gpui-desktop.md) for the cutover criteria. The native app is a development build. The automated checks cover local fixtures, a simulated catalog and Linux rendering. They do not establish pixel parity, physical frame delivery or compatibility with a particular live extension or reader.
+
+Open work includes the remaining differences in motion and layout, source fallback and retry controls, editor details such as grouping split pages beside one source image, recovery across interrupted tasks, native updates and release packaging. Check delivery to actual USB and Wi-Fi readers, upgrades from a copy of an existing profile and rendering on other platforms before cutover.

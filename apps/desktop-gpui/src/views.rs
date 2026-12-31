@@ -1,11 +1,5 @@
 use super::*;
 use scene::*;
-fn panel() -> Div {
-    col().p_5().rounded(px(25.)).bg(rgb(SUB))
-}
-fn wrap() -> Div {
-    row().flex_wrap()
-}
 impl Point {
     fn library(&self, export: bool, cx: &Context<Self>) -> Div {
         let content = col().gap(px(8.)).child(self.library_header(export, cx));
@@ -205,29 +199,6 @@ impl Point {
                 cx.notify()
             }))
     }
-    pub fn sources_view(&self, cx: &Context<Self>) -> Div {
-        let mut v = col().child(label("Sources")).child(
-            wrap()
-                .child(button(cx, "Back to Search", false, |s, _| s.go(Search)))
-                .child(button(
-                    cx,
-                    if self.installed {
-                        "Refresh sources"
-                    } else {
-                        "Install engine and load sources"
-                    },
-                    true,
-                    |s, _| s.send(Command::Sources(None), "Loading sources…"),
-                )),
-        );
-        if self.offers.is_empty() {
-            v=v.child(panel().child(label(if self.installed{"Choose your sources"}else{"Install the catalog engine"})).child("MangaPoint uses Suwayomi to search and download chapters. Initial setup downloads the engine (about 340 MB) and adds the Keiyoushi extension store. You choose which extensions to install. You can also read and convert local books without installing anything.").child(wrap().child(button(cx,"Choose your reader",false,|s,_|{s.ui.section=0;s.go(Settings)})).child(button(cx,"Open Library",false,|s,_|s.go(Library)))))
-        }
-        if !self.offers.is_empty() {
-            v = v.child(self.source_choices(false, 0., cx));
-        }
-        v
-    }
 }
 impl Render for Point {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -278,6 +249,13 @@ impl Render for Point {
             .text_size(px(14.5))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
                 if s.page == Export && e.keystroke.key == "escape" && s.close_overview() {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if s.manager.showing() && e.keystroke.key == "escape" {
+                    s.manager.close();
+                    s.setup.browser_prompt = None;
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -350,6 +328,7 @@ impl Render for Point {
             .pt(px(28.))
             .pb(px(96.));
         let notices = (!self.review.active()
+            && !self.manager.showing()
             && !self.status.is_empty()
             && !(self.page == Tasks && self.busy && self.cancellable))
             .then(|| {
@@ -434,6 +413,7 @@ impl Render for Point {
             .children(self.shelf_dialog(cx))
             .children(self.task_dialog(cx))
             .children(self.folder_dialog(cx))
+            .children(self.source_dialog(h, cx))
             .children(self.import_dialog(window, cx))
     }
 }
