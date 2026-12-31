@@ -1,6 +1,6 @@
 //! A single owner serializes writes to the native profile. No catalog, conversion,
 //! or library I/O runs on the window thread.
-use super::catalog_search;
+use super::{catalog_search, import_rules, imports::Reviewed, quantity};
 use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender};
 use catalog::{RunningServer, ServerConfig, SuwayomiClient};
@@ -47,7 +47,8 @@ pub enum Command {
     SavePreset(String, library::ConversionSettings),
     SaveQueue(Queue),
     Cover(String),
-    Import(Vec<PathBuf>),
+    Scan(Vec<PathBuf>, Option<String>),
+    Import(Vec<Reviewed>, Option<String>, bool),
     StartEngine,
     FinishSources,
     InstallRecommended,
@@ -82,6 +83,9 @@ pub enum Event {
     DownloadProgress(pipeline::JobEvent),
     Warning(String),
     Cover(String, Vec<u8>),
+    Scanned(import::ScanResult),
+    ImportProgress(usize),
+    ImportReport(Option<String>, String),
     LibraryFolder(PathBuf),
     Library(LibraryDb),
     Exports(library::ExportsDb),
@@ -344,72 +348,194 @@ impl Service {
                 )
             })
     }
-    fn import_books(&mut self, paths: Vec<PathBuf>, flag: &CancelFlag) -> Result<String> {
-        let scan = import::scan(&paths, flag);
-        let files = files(&self.paths, &self.settings);
+    fn scan(
+        &self,
+        paths: &[PathBuf],
+        target: Option<&str>,
+        flag: &CancelFlag,
+    ) -> import::ScanResult {
+        let mut scan = import::scan(paths, flag);
+        let existing = target
+            .and_then(|id| self.db.find(id))
+            .map(|b| b.chapters.as_slice())
+            .unwrap_or_default();
+        let taken: Vec<_> = existing.iter().filter_map(|c| c.number).collect();
+        for book in &mut scan.books {
+            if flag.is_cancelled() {
+                break;
+            }
+            book.cover = book
+                .cover
+                .as_deref()
+                .and_then(crate::series_info::small_cover);
+            book.number_chapters(&taken);
+            book.meet(existing);
+            let title = import_rules::wanted_title(&book.meta.title, &book.label);
+            let series = import_rules::resolve_series(&self.db, target, &title);
+            let prints = import::book_fingerprints(book);
+            if !prints.is_empty()
+                && series.is_ok_and(|s| prints.iter().all(|p| self.db.has_imported_book(&s.id, p)))
+            {
+                for chapter in &mut book.chapters {
+                    chapter.skip = true;
+                }
+                book.warnings
+                    .push("Already imported. Tick the chapters you want to import again.".into());
+            }
+        }
+        scan
+    }
+    fn import_books(
+        &mut self,
+        books: Vec<Reviewed>,
+        target: Option<String>,
+        combine: bool,
+        flag: &CancelFlag,
+    ) -> Result<String> {
         let mut count = 0;
-        let (defaults, preset) = self.series_defaults();
-        for mut book in scan.books {
+        let mut base = 0;
+        let books = if combine {
+            let chose_cover = books.first().is_some_and(|b| b.chose_cover);
+            let merged = import::ImportBook::merge(books.into_iter().map(|b| b.book).collect())
+                .context("No books selected")?;
+            vec![Reviewed {
+                book: merged,
+                chose_cover,
+            }]
+        } else {
+            books
+        };
+        for reviewed in books {
             ensure!(!flag.is_cancelled(), "Import cancelled");
-            let title = self.db.free_title(if book.meta.title.trim().is_empty() {
-                &book.label
-            } else {
-                &book.meta.title
-            });
-            self.status(format!("Importing {title}"));
-            let id = library::series_id(&title);
-            book.number_chapters(&[]);
-            let outcome = import::commit(
+            let pages = reviewed.book.included_pages();
+            if pages == 0 {
+                continue;
+            }
+            let label = reviewed.book.label.clone();
+            match self.import_book(reviewed, target.as_deref(), base, flag) {
+                Ok(true) => count += 1,
+                Ok(false) => (),
+                Err(e) => self.emit(Event::ImportReport(None, format!("{label} — {e:#}"))),
+            }
+            base += pages;
+        }
+        ensure!(!flag.is_cancelled(), "Import cancelled");
+        Ok(format!("Imported {}", quantity(count, "book")))
+    }
+
+    fn import_book(
+        &mut self,
+        reviewed: Reviewed,
+        target: Option<&str>,
+        base: usize,
+        flag: &CancelFlag,
+    ) -> Result<bool> {
+        let Reviewed {
+            mut book,
+            chose_cover,
+        } = reviewed;
+        let files = files(&self.paths, &self.settings);
+        let (defaults, preset) = self.series_defaults();
+        let wanted = import_rules::wanted_title(&book.meta.title, &book.label);
+        let import_rules::Resolved {
+            id,
+            title,
+            new_series,
+        } = import_rules::resolve_series(&self.db, target, &wanted).map_err(anyhow::Error::msg)?;
+        let saved = self.db.find(&id);
+        let has_cover = saved
+            .and_then(|b| b.info.as_ref())
+            .is_some_and(|i| i.has_cover);
+        let existing = saved.map(|b| b.chapters.as_slice()).unwrap_or_default();
+        let taken: Vec<_> = existing.iter().filter_map(|c| c.number).collect();
+        book.number_chapters(&taken);
+        book.meet_undecided(existing);
+        let already = book
+            .chapters
+            .iter()
+            .filter(|c| c.skip && c.meets.is_some())
+            .count();
+        let pages = book.included_pages();
+        let mut last = std::time::Instant::now();
+        let outcome = if pages == 0 {
+            import::CommitOutcome::default()
+        } else {
+            import::commit(
                 &book,
                 &files,
                 &import::CommitTarget {
                     series_id: &id,
-                    existing: &[],
+                    existing,
                     first_id: self.db.next_import_chapter_id(),
                     now: now(),
                 },
-                &mut |_, _| {},
+                &mut |done, total| {
+                    if done == total || last.elapsed() >= Duration::from_millis(100) {
+                        last = std::time::Instant::now();
+                        self.emit(Event::ImportProgress(base + done));
+                    }
+                },
                 flag,
-            )?;
-            ensure!(!outcome.chapters.is_empty(), "No readable pages");
-            let has_cover = book
+            )?
+        };
+        let mut message = format!(
+            "{title} · {}, {}",
+            quantity(outcome.chapters.len(), "chapter"),
+            quantity(pages.saturating_sub(outcome.skipped_pages), "page")
+        );
+        if already > 0 {
+            message.push_str(&format!(
+                " · {} already in the series",
+                quantity(already, "chapter")
+            ));
+        }
+        if outcome.skipped_pages > 0 {
+            message.push_str(&format!(
+                " · {} could not be read",
+                quantity(outcome.skipped_pages, "page")
+            ));
+        }
+        if outcome.chapters.is_empty() {
+            self.emit(Event::ImportReport(None, message));
+            return Ok(false);
+        }
+        let wrote_cover = (chose_cover || !has_cover)
+            && book
                 .cover
                 .as_ref()
-                .is_some_and(|cover| import::save_cover(&files.cover_path(&id), cover).is_ok());
-            let info = library::SeriesInfo {
-                description: book.meta.description.clone(),
-                author: book.meta.author.clone(),
-                artist: book.meta.artist.clone(),
-                status: book.meta.status.clone(),
-                genres: book.meta.genres.clone(),
-                has_cover,
-                saved_at: now(),
-                ..Default::default()
-            };
-            self.db.add_imported(
+                .is_some_and(|bytes| import::save_cover(&files.cover_path(&id), bytes).is_ok());
+        let info = library::SeriesInfo {
+            description: book.meta.description.clone(),
+            author: book.meta.author.clone(),
+            artist: book.meta.artist.clone(),
+            status: book.meta.status.clone(),
+            genres: book.meta.genres.clone(),
+            has_cover: has_cover || wrote_cover,
+            saved_at: now(),
+            ..Default::default()
+        };
+        self.db
+            .add_imported_to(
+                &id,
                 &title,
                 &defaults,
                 Some(info),
                 book.source_names(),
                 outcome.chapters,
                 now(),
-            );
+                new_series,
+            )
+            .context("Series removed")?;
+        if new_series {
             self.db.adopt_default_preset(&id, &defaults, &preset);
-            self.db
-                .note_content_prints(&id, import::content_prints(&book));
-            self.db
-                .note_imported_books(&id, import::book_fingerprints(&book));
-            self.save()?;
-            count += 1;
         }
-        if let Some(f) = scan.failures.first() {
-            anyhow::bail!("Imported {count}. {} — {}", f.file, f.message)
-        }
-        ensure!(count > 0, "No books found");
-        Ok(format!(
-            "Imported {count} book{}",
-            if count == 1 { "" } else { "s" }
-        ))
+        self.db
+            .note_content_prints(&id, import::content_prints(&book));
+        self.db
+            .note_imported_books(&id, import::book_fingerprints(&book));
+        self.save()?;
+        self.emit(Event::ImportReport(Some(id), message));
+        Ok(true)
     }
     async fn execute(&mut self, job: Command, flag: &CancelFlag) -> Result<String> {
         let files = files(&self.paths, &self.settings);
@@ -457,7 +583,16 @@ impl Service {
                 }
                 Ok(String::new())
             }
-            Command::Import(paths) => self.import_books(paths, flag),
+            Command::Scan(paths, target) => {
+                let result = self.scan(&paths, target.as_deref(), flag);
+                if !flag.is_cancelled() {
+                    self.emit(Event::Scanned(result));
+                }
+                Ok(String::new())
+            }
+            Command::Import(books, target, combine) => {
+                self.import_books(books, target, combine, flag)
+            }
             Command::CheckWifi(url) => {
                 pipeline::export::check_webdav(&url)
                     .await
@@ -908,11 +1043,44 @@ mod tests {
             server: None,
         };
         let flag = CancelFlag::new();
-        s.import_books(vec![folder], &flag)?;
+        let mut scan = s.scan(std::slice::from_ref(&folder), None, &flag);
+        assert!(s.db.series.is_empty());
+        assert!(scan.failures.is_empty());
+        let reviewed = Reviewed {
+            book: scan.books.remove(0),
+            chose_cover: false,
+        };
+        s.import_books(vec![reviewed], None, false, &flag)?;
         let mut book = s.db.series[0].clone();
         assert_eq!(book.page_count(), 2);
         let id = book.id.clone();
         let key = book.chapters[0].key.clone();
+        for (choice, expected) in [
+            (import::Placement::Append(key.clone()), 4),
+            (import::Placement::Replace(key.clone()), 2),
+        ] {
+            let mut scan = s.scan(std::slice::from_ref(&folder), Some(&id), &flag);
+            let mut extra = scan.books.remove(0);
+            let chapter = &mut extra.chapters[0];
+            chapter.number = Some(1.);
+            extra.meet(&book.chapters);
+            assert!(extra.chapters[0].skip);
+            extra.chapters[0].skip = false;
+            extra.chapters[0].into = choice;
+            s.import_books(
+                vec![Reviewed {
+                    book: extra,
+                    chose_cover: false,
+                }],
+                Some(id.clone()),
+                false,
+                &flag,
+            )?;
+            let saved = s.db.find(&id).unwrap();
+            assert_eq!(saved.page_count(), expected);
+            assert_eq!(saved.chapters.len(), 1);
+            assert_eq!(saved.chapters[0].key, key);
+        }
         let rt = tokio::runtime::Runtime::new()?;
         rt.block_on(async {
             let saved_id = library::series_id("Saved book");
@@ -1027,7 +1195,22 @@ mod tests {
                 assert_eq!(exported.extension().unwrap(), format.extension());
                 assert!(exported.metadata()?.len() > 0);
                 if format == pipeline::OriginalFormat::Cbz {
-                    s.import_books(vec![exported], &flag)?;
+                    let mut scan = s.scan(std::slice::from_ref(&exported), None, &flag);
+                    let mut book = scan.books.remove(0);
+                    book.meta.title = "Round trip".into();
+                    s.import_books(
+                        vec![Reviewed {
+                            book,
+                            chose_cover: false,
+                        }],
+                        None,
+                        false,
+                        &flag,
+                    )?;
+                    let duplicate =
+                        s.scan(&[exported], Some(&library::series_id("Round trip")), &flag);
+                    assert_eq!(duplicate.books[0].included_pages(), 0);
+                    assert!(!duplicate.books[0].warnings.is_empty());
                     let imported = s.db.series.last().unwrap();
                     let archive_id = imported.id.clone();
                     let key = imported.chapters[0].key.clone();

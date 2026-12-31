@@ -276,6 +276,14 @@ impl Render for Point {
             .text_color(rgb(INK))
             .text_size(px(14.5))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                if s.review.active() {
+                    if e.keystroke.key == "escape" {
+                        s.close_import();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
                 if s.page == Tasks && e.keystroke.key == "escape" && s.close_task_dialog() {
                     cx.stop_propagation();
                     cx.notify();
@@ -335,7 +343,8 @@ impl Render for Point {
             .px(px(36.))
             .pt(px(28.))
             .pb(px(96.));
-        let notices = (!self.status.is_empty()
+        let notices = (!self.review.active()
+            && !self.status.is_empty()
             && !(self.page == Tasks && self.busy && self.cancellable))
             .then(|| {
                 row()
@@ -373,7 +382,7 @@ impl Render for Point {
             body = body
                 .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
                     if !s.busy && !paths.paths().is_empty() {
-                        s.send(Command::Import(paths.paths().to_vec()), "Scanning files…");
+                        s.scan_import(paths.paths().to_vec());
                         cx.notify()
                     }
                 }))
@@ -416,5 +425,6 @@ impl Render for Point {
             .children(self.shelf_dialog(cx))
             .children(self.task_dialog(cx))
             .children(self.folder_dialog(cx))
+            .children(self.import_dialog(window, cx))
     }
 }

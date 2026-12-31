@@ -20,6 +20,11 @@ mod devices;
 mod dock;
 mod export;
 mod illustrations;
+mod imports;
+#[rustfmt::skip]
+#[allow(dead_code, clippy::collapsible_if)]
+#[path="../../desktop/src/logic/import_run.rs"]
+mod import_rules;
 mod preferences;
 mod preview;
 #[path = "../../../crates/ui/src/readers/profiles.rs"]
@@ -72,6 +77,7 @@ fn quantity(n: usize, name: &str) -> String {
 
 struct Point {
     setup: setup::Setup,
+    review: imports::Review,
     reader_focus: FocusHandle,
     focus_reader_on_entry: bool,
     motion: dock::Motion,
@@ -216,7 +222,7 @@ impl Point {
                         if page == Library
                             && let Some(sample) = std::env::var_os("MANGAPOINT_SMOKE_BOOK")
                         {
-                            s.send(Command::Import(vec![sample.into()]), "Importing…");
+                            s.scan_import(vec![sample.into()]);
                         }
                         if let Some(b) = s.db.series.first().cloned() {
                             if page == Book {
@@ -234,6 +240,30 @@ impl Point {
                         }
                         cx.notify();
                     });
+                    if page == Library && std::env::var_os("MANGAPOINT_SMOKE_BOOK").is_some() {
+                        for _ in 0..100 {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(40))
+                                .await;
+                            if view
+                                .update(cx, |s, cx| {
+                                    if !s.busy && s.review.ready() {
+                                        s.commit_review(cx);
+                                        cx.notify();
+                                    }
+                                    if !s.busy && s.review.finished() {
+                                        s.close_import();
+                                        cx.notify();
+                                        return true;
+                                    }
+                                    false
+                                })
+                                .unwrap_or(true)
+                            {
+                                break;
+                            }
+                        }
+                    }
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(if page == Search {
                             2600
@@ -267,6 +297,7 @@ impl Point {
         }
         Self {
             setup: setup::Setup::new(settings.setup_step),
+            review: Default::default(),
             reader_focus: cx.focus_handle(),
             focus_reader_on_entry: false,
             motion: Default::default(),
@@ -328,6 +359,9 @@ impl Point {
     }
     fn handle(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
+            Event::Scanned(scan) => self.review.receive(scan),
+            Event::ImportProgress(n) => self.review.done = n,
+            Event::ImportReport(id, msg) => self.review.reports.push((id, msg)),
             Event::Cover(url, bytes) => {
                 if let Some(slot) = self.covers.get_mut(&url) {
                     let fmt = if bytes.starts_with(b"\x89PNG") {
@@ -424,6 +458,7 @@ impl Point {
             Event::Finished(result) => {
                 self.busy = false;
                 self.cancellable = false;
+                self.review.finish(&result);
                 let next = self.downloading && result.is_ok() && !self.flag.is_cancelled();
                 if self.downloading {
                     self.save_queue();
@@ -516,7 +551,10 @@ impl Point {
         if let Command::Chapters(title, sources) = &job {
             self.start_series(title.clone(), sources.clone(), Chapters);
         }
-        self.cancellable = matches!(job, Command::Export(..) | Command::Import(..));
+        self.cancellable = matches!(
+            job,
+            Command::Export(..) | Command::Scan(..) | Command::Import(..)
+        );
         self.flag = CancelFlag::new();
         self.busy = self.tx.try_send((job, self.flag.clone())).is_ok();
         self.status = if self.busy {
@@ -625,7 +663,7 @@ impl Point {
                         s.go(Tasks);
                         s.send(Command::Export(batch, target), "Exporting…")
                     } else {
-                        s.send(Command::Import(paths), "Scanning files…")
+                        s.scan_import(paths)
                     }
                 }
                 cx.notify();

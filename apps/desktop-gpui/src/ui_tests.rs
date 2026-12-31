@@ -573,6 +573,77 @@ fn sample(s: &mut Point, dir: &std::path::Path) {
     }];
 }
 
+fn scan_fixture(
+    s: &mut Point,
+    cx: &mut gpui::Context<Point>,
+) -> async_channel::Receiver<super::service::Request> {
+    let (tx, rx) = async_channel::unbounded();
+    s.tx = tx;
+    let input: Vec<_> = s
+        .pages
+        .iter()
+        .map(|page| {
+            let source = page.with_extension("jpg");
+            std::fs::copy(page, &source).unwrap();
+            source
+        })
+        .collect();
+    s.go(Page::Library);
+    s.scan_import(input.clone());
+    assert!(matches!(rx.try_recv().unwrap().0, super::Command::Scan(..)));
+    let mut result = pipeline::import::scan(&input, &pipeline::CancelFlag::new());
+    assert_eq!(result.books.len(), 1);
+    result.books[0].meta.title = "Before".into();
+    result.books[0].number_chapters(&[]);
+    s.handle(super::Event::Scanned(result), cx);
+    s.handle(super::Event::Finished(Ok(String::new())), cx);
+    cx.notify();
+    rx
+}
+
+#[gpui::test]
+fn import_review_edits_in_memory_until_confirmed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let rx = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            scan_fixture(s, cx)
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "import-include");
+    click(cx, "import-commit");
+    assert!(rx.is_empty());
+    click(cx, "import-include");
+    click(cx, "import-title");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("New title");
+    click(cx, "import-commit");
+    let super::Command::Import(books, None, false) = rx.try_recv().unwrap().0 else {
+        panic!("missing commit")
+    };
+    assert_eq!(books[0].book.meta.title, "New title");
+    assert_eq!(books[0].book.included_pages(), 2);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(
+                super::Event::ImportReport(Some(s.book.clone()), "Saved".into()),
+                cx,
+            );
+            s.handle(super::Event::Finished(Ok("Imported".into())), cx);
+            assert!(s.review.finished());
+            s.close_import();
+            cx.notify();
+        })
+    });
+    let rx = cx.update(|_, cx| view.update(cx, scan_fixture));
+    cx.run_until_parked();
+    click(cx, "import-cancel");
+    assert!(rx.is_empty());
+    assert!(!cx.update(|_, cx| view.read(cx).review.active()));
+}
+
 #[gpui::test]
 fn empty_export_uses_sample_without_writing_to_library(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
@@ -865,6 +936,16 @@ fn offscreen_screenshots() -> anyhow::Result<()> {
                 "blank {page:?} frame"
             );
             image.save(output.path().join(format!("{width}-{page:?}.png")))?;
+            if page == Page::Library {
+                let _rx = cx.update(|cx| view.update(cx, scan_fixture));
+                for _ in 0..2 {
+                    cx.run_until_parked();
+                    cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+                }
+                cx.capture_screenshot(window.into())?
+                    .save(output.path().join(format!("{width}-Import.png")))?;
+                cx.update(|cx| view.update(cx, |s, _| s.close_import()));
+            }
             if page == Page::Search {
                 cx.simulate_window_scale_factor_change(window.into(), 1.5);
                 for _ in 0..2 {

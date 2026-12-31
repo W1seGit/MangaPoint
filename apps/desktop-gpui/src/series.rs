@@ -259,6 +259,11 @@ impl Point {
         let heading = row()
             .justify_between()
             .child(label(self.title.clone()).min_w_0().truncate())
+            .when(book.is_some_and(|b| b.is_imported()), |r| {
+                r.child(button(cx, "Add pages", false, |s, cx| {
+                    s.file_dialog(false, false, cx)
+                }))
+            })
             .when(!self.chapter_sources.is_empty(), |r| {
                 r.child(
                     button_base(cx, "keep-title", false, |s, _| {
