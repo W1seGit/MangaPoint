@@ -29,6 +29,22 @@ pub fn wanted_title(title: &str, label: &str) -> String {
     }
 }
 
+/// "Use the first page" follows the natural order of the chapter folders,
+/// even after editing their display numbers. Ignore unfinished imports.
+pub fn first_imported_page(files: &library::LibraryFiles, series_id: &str) -> Option<std::path::PathBuf> {
+    let mut chapters: Vec<_> = std::fs::read_dir(files.series_dir(series_id))
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with("_import-"))
+        .collect();
+    chapters.sort_by(|a, b| pipeline::import::natural_cmp(a, b));
+    chapters
+        .into_iter()
+        .find_map(|key| files.page_files(series_id, &key).into_iter().next())
+}
+
 /// Which series a book goes into: the one being added to, an imported one that
 /// already has this title, or a new one (with a free title if another kind of
 /// series has the name). `Err` says why not: the series being added to has been

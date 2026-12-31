@@ -1,5 +1,9 @@
 //! Shared series overview for catalog results, saved titles and local books.
 use super::*;
+#[path = "edit_details.rs"]
+mod edit_details;
+#[path = "imported.rs"]
+mod imported;
 #[path = "series_overview.rs"]
 mod overview;
 use chapter_rules::{SortKey, next_sort, select_by_text};
@@ -26,6 +30,7 @@ struct Selection<'a> {
 }
 
 pub struct Table {
+    local: imported::LocalBook,
     choice: pipeline::SourceChoice,
     picker: bool,
     delete: Vec<String>,
@@ -64,6 +69,7 @@ impl Table {
         })
         .detach();
         Self {
+            local: Default::default(),
             choice: Default::default(),
             picker: false,
             delete: vec![],
@@ -116,6 +122,7 @@ impl Point {
     }
     pub fn start_series(&mut self, title: String, sources: Vec<library::SavedSource>, page: Page) {
         self.series.dismiss();
+        self.series.local = Default::default();
         self.series.choice = Default::default();
         self.series.generation += 1;
         self.series.loading = false;
@@ -195,13 +202,15 @@ impl Point {
             self.sort_chapters(cx)
         }
     }
-    pub fn back_from_series(&mut self) {
+    pub fn back_from_series(&mut self, cx: &mut Context<Self>) {
         if self.series.picker || !self.series.delete.is_empty() {
             self.series.dismiss()
-        } else if self.picked.is_empty() {
-            self.go(self.series.origin)
-        } else {
-            self.picked.clear()
+        } else if !self.dismiss_details(cx) {
+            if self.picked.is_empty() {
+                self.go(self.series.origin)
+            } else {
+                self.picked.clear()
+            }
         }
     }
     pub fn select_range(&mut self, cx: &App) {
@@ -508,16 +517,59 @@ impl Point {
         if self.series.delete.is_empty() {
             return None;
         }
-        Some(self.confirmation(
-            format!("Delete {}?", quantity(self.series.delete.len(),"downloaded chapter")),
-            format!("The downloaded pages of the chapters you ticked in {} will be deleted from this computer. The series stays in your library and you can download them again. Files you already exported are kept.",self.title),
-            modal_actions()
-                .child(modal_button(cx,"keep-picked","Keep",Tone::Normal,|s,_|s.series.delete.clear()))
-                .child(modal_button(cx,"confirm-delete-picked","Delete",Tone::Danger,|s,_| {
-                    let keys=std::mem::take(&mut s.series.delete);
-                    s.send(Command::DeleteChapters(s.book.clone(),keys),"Deleting downloads…");
-                })),
-        ))
+        let (title, message) = if let Some(book) =
+            self.db.find(&self.book).filter(|b| b.is_imported())
+        {
+            let [key] = self.series.delete.as_slice() else {
+                return None;
+            };
+            let chapter = book.chapter(key)?;
+            (
+                "Delete this chapter?".to_owned(),
+                format!(
+                    "The downloaded pages of {} in {} will be deleted. Files you already exported are kept.",
+                    chapter.name, book.title
+                ),
+            )
+        } else {
+            (
+                format!(
+                    "Delete {}?",
+                    quantity(self.series.delete.len(), "downloaded chapter")
+                ),
+                format!(
+                    "The downloaded pages of the chapters you ticked in {} will be deleted from this computer. The series stays in your library and you can download them again. Files you already exported are kept.",
+                    self.title
+                ),
+            )
+        };
+        Some(
+            self.confirmation(
+                title,
+                message,
+                modal_actions()
+                    .child(modal_button(
+                        cx,
+                        "keep-picked",
+                        "Keep",
+                        Tone::Normal,
+                        |s, _| s.series.delete.clear(),
+                    ))
+                    .child(modal_button(
+                        cx,
+                        "confirm-delete-picked",
+                        "Delete",
+                        Tone::Danger,
+                        |s, _| {
+                            let keys = std::mem::take(&mut s.series.delete);
+                            s.send(
+                                Command::DeleteChapters(s.book.clone(), keys),
+                                "Deleting downloads…",
+                            );
+                        },
+                    )),
+            ),
+        )
     }
     pub fn queue_download(&mut self, quality: Option<library::PageQuality>) {
         let selection = self.pending_chapters();
@@ -743,10 +795,16 @@ impl Point {
             )
     }
     pub fn series_scroll(&self, h: f32) -> bool {
+        if let Some(book) = self.db.find(&self.book).filter(|b| b.is_imported()) {
+            return self.series.table_top + 222. + 140. > h && !book.chapters.is_empty();
+        }
         let content = 36. + 42. * self.series.shown.len() as f32;
         self.series.table_top + content.max(220.) + 140. + 28. > h
     }
     pub fn series_view(&self, w: f32, h: f32, window: &Window, cx: &Context<Self>) -> Div {
+        if let Some(book) = self.db.find(&self.book).filter(|b| b.is_imported()) {
+            return self.local_view(book, w, h, window, cx);
+        }
         let compact = w < 975.;
         let view = col()
             .w_full()
@@ -793,13 +851,21 @@ impl Point {
             .min(content_height)
             .max(220.);
         let table = self.workspace_grid().render(compact, height, cx);
+        self.measure_table(view.child(table).child(
+            div().debug_selector(||"chapter-hint".into()).text_size(px(12.47)).line_height(px(18.)).text_color(rgb(0x817f7f))
+                .child(format!("Showing {} of {} chapters. Click a heading to sort, a row to tick it. Hover a source count to see which sources have the chapter.",self.series.shown.len(), self.chapters.len()))
+        ),2,cx)
+    }
+
+    fn measure_table(&self, view: Div, from_end: usize, cx: &Context<Self>) -> Div {
         // Account for wrapped titles, extra metadata and the queue controls.
         // Relative bounds exclude both the page transition and its scroll.
         let top = self.series.table_top;
         let entity = cx.weak_entity();
-        let view = view.on_children_prepainted(move |bounds, window, cx| {
-            if bounds.len() >= 2 {
-                let measured = f32::from(bounds[bounds.len() - 2].top() - bounds[0].top()) + 28.;
+        view.on_children_prepainted(move |bounds, window, cx| {
+            if bounds.len() > from_end {
+                let measured =
+                    f32::from(bounds[bounds.len() - from_end].top() - bounds[0].top()) + 28.;
                 if (measured - top).abs() > 0.5 && measured.is_finite() {
                     let entity = entity.clone();
                     window.defer(cx, move |_, cx| {
@@ -810,10 +876,6 @@ impl Point {
                     });
                 }
             }
-        });
-        view.child(table).child(
-            div().debug_selector(||"chapter-hint".into()).text_size(px(12.47)).line_height(px(18.)).text_color(rgb(0x817f7f))
-                .child(format!("Showing {} of {} chapters. Click a heading to sort, a row to tick it. Hover a source count to see which sources have the chapter.",self.series.shown.len(), self.chapters.len()))
-        )
+        })
     }
 }

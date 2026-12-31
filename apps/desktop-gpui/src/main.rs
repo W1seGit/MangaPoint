@@ -22,6 +22,7 @@ mod series_info;
 use mangapoint_desktop_core::wording;
 mod crop;
 mod delivery;
+mod details;
 mod devices;
 mod dialogs;
 mod dock;
@@ -431,6 +432,8 @@ impl Point {
                     *slot = Some(Arc::new(Image::from_bytes(fmt, bytes)));
                 }
             }
+            Event::InvalidateCover(path) => ImageSource::from(path).remove_asset(cx),
+            Event::DetailsSaved(id) => self.finish_details(&id, cx),
             Event::LibraryFolder(path) => cx.open_with_system(&path),
             Event::Library(db) => {
                 self.shelf.invalidate();

@@ -37,7 +37,7 @@ type Field = Entity<InputState>;
 struct Draft {
     id: usize,
     book: ImportBook,
-    fields: [Field; 6],
+    fields: Entity<details::Fields>,
     chapter_fields: HashMap<usize, (Field, Field)>,
     pages: usize,
     image: Option<Arc<Image>>,
@@ -47,33 +47,54 @@ struct Draft {
     leaving: Option<Instant>,
 }
 
-fn field(text: &str, placeholder: &'static str, window: &mut Window, cx: &mut App) -> Field {
+pub(super) fn field(
+    text: &str,
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Field {
     cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder(placeholder)
             .default_value(text.to_string())
     })
 }
-fn thumbnail(data: &[u8]) -> Arc<Image> {
+pub(super) fn thumbnail(data: &[u8]) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Jpeg, data.to_vec()))
+}
+
+pub(super) fn parse_number(text: &str) -> Option<f64> {
+    text.trim()
+        .replace(',', ".")
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && *n >= 0.)
+}
+
+pub(super) fn read_cover(path: &std::path::Path) -> Option<Vec<u8>> {
+    if std::fs::metadata(path).ok()?.len() > 40 * 1024 * 1024 {
+        return None;
+    }
+    series_info::small_cover(&std::fs::read(path).ok()?)
+}
+
+/// Cancellation is distinct from selecting a file the decoder cannot read.
+pub(super) async fn pick_cover(cx: &mut AsyncApp) -> Option<Option<Vec<u8>>> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Choose a cover picture")
+        .add_filter("Pictures", &["jpg", "jpeg", "png", "webp", "gif"])
+        .pick_file()
+        .await?;
+    Some(
+        cx.background_executor()
+            .spawn(async move { read_cover(file.path()) })
+            .await,
+    )
 }
 
 impl Draft {
     fn new(id: usize, book: ImportBook, window: &mut Window, cx: &mut App) -> Self {
-        let info = &book.meta;
-        let fields = [
-            field(&info.title, "Title", window, cx),
-            field(&info.author, "Author", window, cx),
-            field(&info.artist, "Artist", window, cx),
-            field(&info.status, "Status", window, cx),
-            field(
-                &info.genres.join(", "),
-                "Genres, separated by commas",
-                window,
-                cx,
-            ),
-            field(&info.description, "Description", window, cx),
-        ];
+        let fields = details::Fields::new(&book.meta, false, window, cx);
         let image = book.cover.as_deref().map(thumbnail);
         Self {
             id,
@@ -90,22 +111,7 @@ impl Draft {
     }
 
     fn apply(mut self, cx: &App) -> Reviewed {
-        let [title, author, artist, status, genres, description] =
-            self.fields.map(|f| f.read(cx).value().trim().to_owned());
-        let meta = &mut self.book.meta;
-        if !title.is_empty() {
-            meta.title = title;
-        }
-        meta.author = author;
-        meta.artist = artist;
-        meta.status = status;
-        meta.genres = genres
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
-        meta.description = description;
+        self.fields.read(cx).write_to(&mut self.book.meta, cx);
         for (i, (_, name)) in self.chapter_fields {
             let c = &mut self.book.chapters[i];
             c.name = name.read(cx).value().trim().to_owned();
@@ -132,6 +138,11 @@ impl Draft {
 }
 
 impl Review {
+    pub fn dismiss_picker(&self, cx: &mut App) -> bool {
+        self.drafts
+            .iter()
+            .any(|d| d.fields.update(cx, |f, cx| f.dismiss(cx)))
+    }
     pub fn writing(&self) -> bool {
         self.stage == Stage::Writing
     }
@@ -247,26 +258,7 @@ impl Point {
         }
         self.busy = true;
         cx.spawn(async move |view, cx| {
-            let file = rfd::AsyncFileDialog::new()
-                .set_title("Choose a cover picture")
-                .add_filter("Pictures", &["jpg", "jpeg", "png", "webp", "gif"])
-                .pick_file()
-                .await;
-            let cover = if let Some(file) = file {
-                Some(
-                    cx.background_executor()
-                        .spawn(async move {
-                            let path = file.path();
-                            if std::fs::metadata(path).ok()?.len() > 40 * 1024 * 1024 {
-                                return None;
-                            }
-                            series_info::small_cover(&std::fs::read(path).ok()?)
-                        })
-                        .await,
-                )
-            } else {
-                None
-            };
+            let cover = pick_cover(cx).await;
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
                 if let Some(bytes) = cover
@@ -289,12 +281,7 @@ impl Point {
     }
 
     fn edit_number(&mut self, id: usize, i: usize, text: &str) {
-        let n = text
-            .trim()
-            .replace(',', ".")
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite() && *n >= 0.);
+        let n = parse_number(text);
         let existing = self
             .review
             .target
@@ -464,7 +451,7 @@ impl Point {
                     .flex_1()
                     .min_w_0()
                     .debug_selector(|| "import-title".into())
-                    .when(details, |a| a.child(Input::new(&d.fields[0])))
+                    .when(details, |a| a.child(Input::new(&d.fields.read(cx).title)))
                     .when(!details, |a| {
                         a.truncate()
                             .text_color(rgb(LIGHT))
@@ -557,19 +544,7 @@ impl Point {
                     .map(|msg| div().text_color(rgb(0xe1ae78)).child(msg.clone())),
             );
         if details {
-            let item = |title: &'static str, i: usize| {
-                col()
-                    .gap_1()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(12.))
-                    .child(title)
-                    .child(Input::new(&d.fields[i]))
-            };
-            main = main
-                .child(row().child(item("Author", 1)).child(item("Artist", 2)))
-                .child(row().child(item("Status", 3)).child(item("Genres", 4)))
-                .child(row().child(item("Description", 5)));
+            main = main.child(d.fields.clone());
         }
         let n = d.book.chapters.len();
         let list = uniform_list(
@@ -757,5 +732,25 @@ impl Point {
                 )
                 .child(panel),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cover_uses_natural_folder_order_without_staging_or_empty_chapters() {
+        let root = tempfile::tempdir().unwrap();
+        let files = library::LibraryFiles::new(root.path().to_owned());
+        for key in ["chapter-11", "chapter-2", "_import-1", "chapter-1"] {
+            std::fs::create_dir_all(files.chapter_dir("book", key)).unwrap();
+            if key != "chapter-1" {
+                std::fs::write(files.page_path("book", key, 0), key).unwrap();
+            }
+        }
+        assert_eq!(
+            crate::import_rules::first_imported_page(&files, "book"),
+            Some(files.page_path("book", "chapter-2", 0))
+        );
+        assert!(crate::import_rules::first_imported_page(&files, "absent").is_none());
     }
 }

@@ -242,21 +242,102 @@ def plan_chapter(saved, click, capture):
     capture("planned")
 
 
-def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False):
+def seed_import(profile):
+    """Build an ordinary old-style imported book with four editable chapters."""
+    from runpy import run_path
+
+    page = run_path(str(Path(__file__).parent / "tests/fixtures/catalog.py"))["page"]
+    folder = profile / "offline/my-import"
+    folder.mkdir(parents=True)
+    (folder / "cover.img").write_bytes(page(3))
+    chapters = []
+    for i in range(1, 5):
+        key = f"chapter-{i}"
+        (folder / key).mkdir()
+        data = page(i + 1)
+        (folder / key / "00001.img").write_bytes(data)
+        chapters.append(dict(key=key, number=i, source_id="import", chapter_id=-i,
+                             name=f"Chapter {i}: The Garden", pages=1, bytes=len(data)))
+    book = dict(id=folder.name, title="A Train in the Mountains", chapters=chapters,
+                imported=dict(files=["My Book.cbz"], at=1700000300),
+                info=dict(description="A train arrives at a mountain garden.",
+                          author="R. Hill", artist="N. Park", status="Ongoing",
+                          genres=["Adventure", "Fantasy"], has_cover=True))
+    (profile / "library.json").write_text(json.dumps(dict(series=[book])))
+
+
+def edit_import(name, profile, click, type_keys, capture):
+    """Use real text input, renumber a chapter, change the cover and verify durable edits."""
+    def replace(x, y, value):
+        click(x, y)
+        type_keys("-M", "ctrl", "-k", "a", "-m", "ctrl", value)
+        type_keys("-k", "Return")
+        time.sleep(0.4)
+
+    saved = profile / "library.json"
+    art = profile / "offline/my-import/cover.img"
+    original = art.read_bytes()
+    click(720, 863)
+    time.sleep(1.4)
+    capture("imported-library")
+    click(144, 346)
+    time.sleep(1.4)
+    capture("imported")
+    replace(270, 463, "First Ride")
+    replace(80, 463, "2,5")
+    click(1050, 370)
+    time.sleep(0.4)
+    capture("renumbered")
+    book, = json.loads(saved.read_text())["series"]
+    chapter = book["chapters"][1]
+    if (chapter["key"], chapter["number"], chapter["name"]) != ("chapter-1", 2.5, "First Ride"):
+        raise RuntimeError(f"{name} did not reorder and retain the edited chapter")
+    click(1374, 463)
+    time.sleep(0.4)
+    capture("delete-imported")
+    type_keys("-k", "Escape")
+    time.sleep(0.4)
+    click(1330, 94)
+    time.sleep(0.7)
+    capture("details")
+    replace(75, 142, "Spring")
+    # The reference places the form inside the 150px cover column. The
+    # native editor uses a full row to keep titles and tags legible.
+    click(*((206, 616) if name == "dioxus" else (394, 566)))
+    time.sleep(1)
+    capture("first-page")
+    click(72, 671 if name == "dioxus" else 616)
+    time.sleep(1.3)
+    capture("renamed")
+    book, = json.loads(saved.read_text())["series"]
+    if book["id"] != "my-import" or book["title"] != "Spring" or len(book["chapters"]) != 4:
+        raise RuntimeError(f"{name} lost the imported book during editing")
+    if not (art.parent / "chapter-1/00001.img").is_file() or original == art.read_bytes():
+        raise RuntimeError(f"{name} did not preserve storage and replace the cover")
+    click(87, 47)
+    time.sleep(1.3)
+    capture("updated-library")
+    return art.read_bytes()
+
+
+def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False):
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
     if address.parent != runtime or not address.is_socket() or address.is_symlink():
         raise RuntimeError("No private compositor socket")
     tool = binary.parent / "examples/headless-click"
+    reference_cover = None
     for name, app in [("dioxus", binary.with_name("mangapoint")), ("native", binary)]:
         profile = runtime / name
         profile.mkdir()
         (profile / "settings.json").write_text(json.dumps({
-            "setup_step": "Reader", "update_check": False, "notifications": False,
+            "setup_step": "Done" if imported else "Reader", "update_check": False, "notifications": False,
             **({"library_dir": str(profile / "offline"), "ask_download_folder": planner,
-                "page_quality": "Save"} if workflow or planner else {}),
+                "page_quality": "Save"} if workflow or planner or imported else {}),
         }))
+        if imported:
+            seed_import(profile)
         if catalog:
             install_fixture(profile)
         isolated = dict(env, MANGAPOINT_HOME=str(profile), GDK_BACKEND="wayland",
@@ -295,8 +376,15 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                        check=True, timeout=5)
                 print(f"Captured {name} {page}", flush=True)
 
-            capture("setup")
-            for page, x, y, active in [
+            if imported:
+                cover = edit_import(name, profile, click, type_keys, capture)
+                if reference_cover is not None and reference_cover != cover:
+                    raise RuntimeError("Different artwork for the same first page")
+                reference_cover = cover
+                displayed = pixels_in(isolated, 50, 250, 165, 180)
+            else:
+                capture("setup")
+            for page, x, y, active in [] if imported else [
                 ("search", 1260, 854, 652), ("library", 720, 863, 720),
                 ("tasks", 1300, 863, 1317), ("settings", 1370, 863, 1385),
                 ("export", 788, 863, 788)
@@ -338,6 +426,27 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
             if catalog:
                 (profile / "server-data/fixture.stop").touch()
 
+        if imported:
+            # Restart the normal binary against this exact disposable profile.
+            # The same poster must be visible from disk with no cache present.
+            time.sleep(0.4)
+            (profile / "server-data/fixture.stop").unlink(missing_ok=True)
+            with (output / f"{name}.log").open("a") as log, running(
+                [app], env=isolated, stdout=log, stderr=sp.STDOUT
+            ) as process:
+                time.sleep(2)
+                fullscreen(runtime, isolated)
+                time.sleep(1)
+                click(720, 863)
+                time.sleep(1.5)
+                capture("reopened-library")
+                if displayed != pixels_in(isolated, 50, 250, 165, 180):
+                    raise RuntimeError(f"{name} showed a different cover after restart")
+                click(144, 346)
+                time.sleep(1.5)
+                capture("reopened-book")
+                (profile / "server-data/fixture.stop").touch()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -347,12 +456,14 @@ def main():
     parser.add_argument("--catalog", action="store_true",
                         help="Include offline catalog search and chapters in the comparison")
     paths = parser.add_mutually_exclusive_group()
+    paths.add_argument("--imported", action="store_true",
+                       help="Edit an imported book, compare cover bytes and verify a restart")
     paths.add_argument("--planner", action="store_true",
                        help="Plan a chapter from the library and verify the quality override")
     paths.add_argument("--workflow", action="store_true",
                         help="Also download, read and upgrade a chapter in both temporary profiles")
     args = parser.parse_args()
-    if args.workflow or args.planner:
+    if args.workflow or args.planner or args.imported:
         args.catalog = True
     if args.catalog:
         args.compare = True
@@ -375,7 +486,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
         with private_display(Path(runtime), output, args.size) as env:
             if args.compare:
-                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner)
+                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported)
             else:
                 walkthrough(binary, Path(runtime), output, env)
 

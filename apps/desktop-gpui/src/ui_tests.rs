@@ -1820,6 +1820,9 @@ fn series_sort_range_filter_and_export(cx: &mut TestAppContext) {
         view.update(cx, |s, cx| {
             sample(s, temp.path());
             let b = &mut s.db.series[0];
+            // This case exercises the downloadable chapter grid. Imported books
+            // use their own editable table in saved reading order.
+            b.imported = None;
             b.chapters.push(library::DownloadedChapter {
                 key: "chapter-2".into(),
                 name: "Second".into(),
@@ -3333,4 +3336,156 @@ fn library_with_only_the_export_sample_shows_the_empty_shelf(cx: &mut TestAppCon
     cx.run_until_parked();
     assert!(cx.debug_bounds("library-filter").is_none());
     assert!(cx.debug_bounds("library-sort").is_none());
+}
+#[gpui::test]
+fn imported_books_have_direct_editing_and_single_chapter_deletion(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let id = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, temp.path());
+            s.tx = tx;
+            cx.notify();
+            s.book.clone()
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chapter-filter").is_none());
+    assert!(cx.debug_bounds("import-pages").is_some());
+    let field = cx.debug_bounds("imported-name-0").expect("name editor");
+    assert!((field.top() - px(445.)).abs() <= px(2.));
+    assert_eq!(field.left(), px(137.));
+    assert_eq!(
+        cx.debug_bounds("imported-number-0").unwrap().size.width,
+        px(64.)
+    );
+    click(cx, "imported-delete-0");
+    click(cx, "keep-picked");
+    assert!(rx.is_empty());
+    click(cx, "imported-delete-0");
+    click(cx, "confirm-delete-picked");
+    let (super::Command::DeleteChapters(series, keys), _) = rx.try_recv().unwrap() else {
+        panic!("expected one deletion")
+    };
+    assert_eq!(series, id);
+    assert_eq!(keys, vec!["chapter-1"]);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let mut db = s.db.clone();
+            db.remove_chapter(&id, "chapter-1");
+            s.handle(super::Event::Library(db), cx);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("imported-empty").is_some());
+    assert!(cx.debug_bounds("import-pages").is_some());
+    assert!(cx.debug_bounds("export-chapters").is_none());
+}
+#[gpui::test]
+fn imported_book_edits_are_pinned_to_chapter_keys(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    // The test platform starts inactive. Activate only this virtual window
+    // so GPUI delivers the focus and blur events between the two inputs.
+    cx.update(|window, _| window.activate_window());
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, temp.path());
+            s.tx = tx;
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "imported-name-0");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("  First Ride  ");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    click(cx, "imported-number-0");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("2,5");
+    click(cx, "imported-name-0");
+    assert_eq!(rx.len(), 2, "Enter and blur must commit each edit once");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        let ch = s.db.find(&s.book).unwrap().chapter("chapter-1").unwrap();
+        assert_eq!(ch.name, "First Ride");
+        assert_eq!(ch.number, Some(2.5));
+    });
+    click(cx, "export-chapters");
+    cx.update(|_, cx| assert_eq!(view.read(cx).page, Page::Export));
+}
+#[gpui::test]
+fn imported_details_discard_a_draft_and_validate_the_title(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |s, cx| {
+            sample(s, temp.path());
+            s.tx = tx;
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "edit-details");
+    assert!(cx.debug_bounds("series-cover").is_none());
+    assert!(cx.debug_bounds("detail-first-page").is_some());
+    click(cx, "detail-title");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.run_until_parked();
+    click(cx, "save-details");
+    assert!(cx.debug_bounds("cancel-details").is_some());
+    assert!(rx.is_empty());
+    click(cx, "cancel-details");
+    assert!(rx.is_empty());
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).db.series[0].title.clone()),
+        "Example book"
+    );
+    click(cx, "edit-details");
+    click(cx, "detail-status");
+    click(cx, "status-Completed");
+    click(cx, "genre-input");
+    cx.simulate_input("Drama");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("genre-Drama").is_some());
+    cx.simulate_input("drama");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("genre-drama").is_none());
+    cx.simulate_input("Comedy");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    click(cx, "genre-Drama");
+    assert!(cx.debug_bounds("genre-Drama").is_none());
+    assert!(cx.debug_bounds("genre-Comedy").is_some());
+    click(cx, "detail-description");
+    cx.simulate_input("A garden");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("in winter");
+    click(cx, "save-details");
+    let (super::Command::EditDetails(id, data, cover), _) = rx.try_recv().unwrap() else {
+        panic!("save book")
+    };
+    assert!(cover.is_none() && rx.is_empty());
+    assert_eq!(data.status, "Completed");
+    assert_eq!(data.genres, ["Comedy"]);
+    assert_eq!(data.description, "A garden\nin winter");
+    assert_eq!(data.title, "Example book");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(super::Event::DetailsSaved(id), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("edit-details").is_some());
 }

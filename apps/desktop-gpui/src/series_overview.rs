@@ -1,7 +1,7 @@
 //! Catalog results and library entries have different actions and bylines.
 use super::*;
 
-fn chip(text: String, accent: bool) -> Div {
+pub(super) fn chip(text: String, accent: bool) -> Div {
     div()
         .bg(rgb(if accent { INK } else { THIRD }))
         .text_color(rgb(if accent { DARK } else { INK }))
@@ -53,6 +53,26 @@ fn exceeds_six_lines(description: &str, width: f32, window: &Window) -> bool {
 
 impl Point {
     pub(super) fn series_header(&self, w: f32, h: f32, window: &Window, cx: &Context<Self>) -> Div {
+        let header = col().gap(px(14.)).flex_none().child(
+            row().child(
+                button_base(cx, "series-back", false, |s, _| s.go(s.series.origin))
+                    .debug_selector(|| "series-back".into())
+                    .bg(rgba(0))
+                    .gap_2()
+                    .text_color(rgb(0x817f7f))
+                    .text_size(px(13.05))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(icon("arrow-left", 0x817f7f, 16.))
+                    .child(if self.series.origin == Search {
+                        "Results"
+                    } else {
+                        "Library"
+                    }),
+            ),
+        );
+        if let Some(form) = self.detail_editor(cx) {
+            return header.child(form);
+        }
         let book = self.db.find(&self.book);
         let saved = book.is_some();
         let imported = book.is_some_and(|b| b.is_imported());
@@ -147,13 +167,23 @@ impl Point {
             .child(bookmark)
             .when(imported, |r| {
                 r.child(
-                    button_base(cx, "add-pages", false, |s, cx| {
-                        s.file_dialog(false, false, cx)
-                    })
-                    .h(px(38.))
-                    .gap_2()
-                    .child(icon("plus", INK, 16.))
-                    .child("Add pages"),
+                    row()
+                        .id("edit-details")
+                        .debug_selector(|| "edit-details".into())
+                        .flex_none()
+                        .cursor_pointer()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(rgb(THIRD))
+                        .hover(|r| r.bg(rgb(0x52413a)))
+                        .h(px(38.))
+                        .px(px(18.))
+                        .gap_2()
+                        .text_size(px(13.775))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(icon("pencil", INK, 16.))
+                        .child("Edit details")
+                        .on_click(cx.listener(|s, _, window, cx| s.edit_details(window, cx))),
                 )
             });
         let time = self.time();
@@ -263,7 +293,8 @@ impl Point {
                         .mt(px(14.))
                         .child("Not downloaded yet. Tick chapters below to download them."),
                 ));
-            } else if self.page == Book
+            } else if !imported
+                && self.page == Book
                 && let Some(read) =
                     reading_progress::read_button(book, self.db.reading_of(&book.id))
             {
@@ -282,36 +313,16 @@ impl Point {
         }
         let rise = ease((time - 0.06) / 0.4, [0.2, 0.8, 0.2, 1.]);
         let overview = if narrow { col() } else { row() };
-        col()
-            .gap(px(14.))
-            .flex_none()
-            .child(
-                row().child(
-                    button_base(cx, "series-back", false, |s, _| s.go(s.series.origin))
-                        .debug_selector(|| "series-back".into())
-                        .bg(rgba(0))
-                        .gap_2()
-                        .text_color(rgb(0x817f7f))
-                        .text_size(px(13.05))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(icon("arrow-left", 0x817f7f, 16.))
-                        .child(if self.series.origin == Search {
-                            "Results"
-                        } else {
-                            "Library"
-                        }),
-                ),
-            )
-            .child(
-                overview
-                    .id("series-overview")
-                    .overflow_y_scroll()
-                    .max_h(px((h - 390.).max(150.)))
-                    .items_start()
-                    .gap(px(28.))
-                    .child(art.relative().top(px((1. - rise) * 16.)).opacity(rise))
-                    .child(info),
-            )
+        header.child(
+            overview
+                .id("series-overview")
+                .overflow_y_scroll()
+                .max_h(px((h - 390.).max(150.)))
+                .items_start()
+                .gap(px(28.))
+                .child(art.relative().top(px((1. - rise) * 16.)).opacity(rise))
+                .child(info),
+        )
     }
 }
 

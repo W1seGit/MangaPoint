@@ -847,8 +847,7 @@ pub fn save_series_details(state: AppState, series_id: &str, draft: &InfoDraft) 
 pub async fn first_page_cover(series_id: String) -> Option<(Arc<Vec<u8>>, String)> {
     tokio::task::spawn_blocking(move || {
         let files = library_files();
-        let chapter = first_chapter_with_pages(&series_id)?;
-        let page = files.page_files(&series_id, &chapter).into_iter().next()?;
+        let page = logic::first_imported_page(&files, &series_id)?;
         const MAX: u64 = 40 * 1024 * 1024;
         if std::fs::metadata(&page).ok()?.len() > MAX {
             return None;
@@ -858,19 +857,4 @@ pub async fn first_page_cover(series_id: String) -> Option<(Arc<Vec<u8>>, String
     .await
     .ok()
     .flatten()
-}
-
-fn first_chapter_with_pages(series_id: &str) -> Option<String> {
-    let files = library_files();
-    let dir = files.series_dir(series_id);
-    let mut chapters: Vec<_> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        // The folder an import is writing into is not a chapter yet.
-        .filter(|name| !name.starts_with("_import-"))
-        .collect();
-    chapters.sort_by(|a, b| import::natural_cmp(a, b));
-    chapters.into_iter().find(|c| !files.page_files(series_id, c).is_empty())
 }

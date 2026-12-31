@@ -411,7 +411,9 @@ impl Point {
                 }
                 if s.review.active() {
                     if e.keystroke.key == "escape" {
-                        s.close_import();
+                        if !s.review.dismiss_picker(cx) {
+                            s.close_import();
+                        }
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -440,7 +442,7 @@ impl Point {
                 }
                 if matches!(s.page, Book | Chapters) && e.keystroke.key == "escape" {
                     if s.download_prompt.take().is_none() {
-                        s.back_from_series();
+                        s.back_from_series(cx);
                     }
                     cx.stop_propagation();
                     cx.notify();

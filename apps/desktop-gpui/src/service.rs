@@ -46,7 +46,36 @@ impl Edits {
         b.crops.clone_from(&self.crops);
     }
 }
+// Change just the edited cell. A second edit can arrive before the first
+// write completes, and editing a number may have changed the row order.
+pub enum ChapterEdit {
+    Number(Option<f64>),
+    Name(String),
+}
+
+impl ChapterEdit {
+    pub fn apply(&self, db: &mut LibraryDb, id: &str, key: &str) -> Result<bool> {
+        let book = db.find(id).context("Book no longer exists")?;
+        ensure!(book.is_imported(), "Only imported chapters can be edited.");
+        let chapter = book.chapter(key).context("Chapter no longer exists")?;
+        let (number, name) = match self {
+            Self::Number(n) => (*n, chapter.name.clone()),
+            Self::Name(name) => (chapter.number, name.trim().to_string()),
+        };
+        ensure!(
+            number.is_none_or(|n| n.is_finite() && n >= 0.),
+            "Invalid chapter number."
+        );
+        if chapter.number == number && chapter.name == name {
+            return Ok(false);
+        }
+        Ok(db.set_chapter_details(id, key, number, &name))
+    }
+}
+
 pub enum Command {
+    EditDetails(String, Box<import::BookMeta>, Option<Vec<u8>>),
+    EditChapter(String, String, ChapterEdit),
     SaveSeries(Vec<(String, Edits)>),
     SavePresets(library::PresetsDb),
     SaveQueue(SavedQueue),
@@ -98,6 +127,8 @@ pub enum Command {
     Quit,
 }
 pub enum Event {
+    DetailsSaved(String),
+    InvalidateCover(PathBuf),
     Presets(library::PresetsDb),
     Installed(bool),
     Boot(super::BootState),
@@ -330,6 +361,7 @@ pub fn run(
                         | Command::SaveQueue(..)
                         | Command::SaveLayout(..)
                         | Command::SaveSeries(..)
+                        | Command::EditChapter(..)
                         | Command::SavePresets(..)
                         | Command::Retest(_)
                         | Command::StartEngine
@@ -606,6 +638,9 @@ impl Service {
                 .cover
                 .as_ref()
                 .is_some_and(|bytes| import::save_cover(&files.cover_path(&id), bytes).is_ok());
+        if wrote_cover {
+            self.emit(Event::InvalidateCover(files.cover_path(&id)));
+        }
         let info = library::SeriesInfo {
             description: book.meta.description.clone(),
             author: book.meta.author.clone(),
@@ -642,8 +677,8 @@ impl Service {
     fn delete_downloads(&mut self, files: &LibraryFiles, id: &str, keys: &[String]) -> Result<()> {
         let book = self.db.find(id).context("Book no longer exists")?;
         ensure!(
-            !book.is_imported(),
-            "Imported books have no source to download again"
+            !book.is_imported() || keys.len() == 1,
+            "Delete imported chapters one at a time."
         );
         ensure!(
             keys.iter().all(|key| book.chapter(key).is_some()),
@@ -863,6 +898,35 @@ impl Service {
                 self.emit(Event::LibraryFolder(files.root().to_path_buf()));
                 Ok(String::new())
             }
+            Command::EditDetails(id, data, cover) => {
+                let book = self.db.find(&id).context("Book no longer exists")?;
+                ensure!(book.is_imported(), "Only imported books can be edited.");
+                ensure!(!data.title.trim().is_empty(), "Give the book a title.");
+                let mut info = book.info.clone().unwrap_or_default();
+                if let Some(cover) = cover {
+                    let path = files.cover_path(&id);
+                    import::save_cover(&path, &cover)?;
+                    self.emit(Event::InvalidateCover(path));
+                    info.has_cover = true;
+                }
+                info.author = data.author.trim().to_owned();
+                info.artist = data.artist.trim().to_owned();
+                info.description = data.description.trim().to_owned();
+                info.status = data.status.trim().to_owned();
+                info.genres = data.genres;
+                info.saved_at = now();
+                self.db.set_title(&id, &data.title);
+                self.db.set_info(&id, info);
+                self.save()?;
+                self.emit(Event::DetailsSaved(id));
+                Ok("Details saved.".into())
+            }
+            Command::EditChapter(id, key, edit) => {
+                if edit.apply(&mut self.db, &id, &key)? {
+                    self.save()?;
+                }
+                Ok(String::new())
+            }
             Command::DeleteChapters(id, keys) => {
                 self.stop_exports_for(std::slice::from_ref(&id)).await?;
                 self.delete_downloads(&files, &id, &keys)?;
@@ -870,6 +934,13 @@ impl Service {
                 Ok(format!("Deleted {}.", quantity(keys.len(), "download")))
             }
             Command::Delete(ids, downloads_only) => {
+                if downloads_only {
+                    ensure!(
+                        !ids.iter()
+                            .any(|id| self.db.find(id).is_some_and(Book::is_imported)),
+                        "Imported books have no source to download again"
+                    );
+                }
                 self.stop_exports_for(&ids).await?;
                 for id in ids {
                     let book = self.db.find(&id).context("Book no longer exists")?;
@@ -1058,7 +1129,9 @@ impl Service {
                     .is_some_and(|b| !b.is_imported() && b.info.is_none())
                 {
                     if let Some(bytes) = cover {
-                        import::save_cover(&files.cover_path(&id), &bytes)?;
+                        let path = files.cover_path(&id);
+                        import::save_cover(&path, &bytes)?;
+                        self.emit(Event::InvalidateCover(path));
                     }
                     info.has_cover = files.cover_path(&id).exists();
                     self.db.set_info(&id, *info);
@@ -1190,6 +1263,123 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn editing_an_import_keeps_storage_identity_and_reopens_in_the_saved_order() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (events, rx) = async_channel::unbounded();
+        let mut s = Service {
+            paths: AppPaths::new(temp.path()),
+            engine: None,
+            export: None,
+            worker: async_channel::unbounded().0.downgrade(),
+            db: Default::default(),
+            settings: Default::default(),
+            events,
+        };
+        let chapters = ["one", "two"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| library::DownloadedChapter {
+                key: name.into(),
+                name: name.into(),
+                number: Some((i + 1) as f64),
+                pages: 1,
+                source_id: library::IMPORT_SOURCE.into(),
+                ..Default::default()
+            })
+            .collect();
+        let id = s.db.add_imported(
+            "Garden",
+            &s.settings.conversion,
+            None,
+            vec!["pages.cbz".into()],
+            chapters,
+            1,
+        );
+        let other =
+            s.db.add_saved("A source title", vec![], &s.settings.conversion, 2);
+        let files = files(&s.paths, &s.settings);
+        for key in ["one", "two"] {
+            std::fs::create_dir_all(files.chapter_dir(&id, key))?;
+            std::fs::write(files.page_path(&id, key, 0), key)?;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let cancel = CancelFlag::new();
+        let mut run = |command| rt.block_on(s.execute(command, &cancel));
+        let data = Box::new(import::BookMeta {
+            title: "  Renamed  ".into(),
+            artist: "A".into(),
+            author: "B".into(),
+            genres: vec!["Comedy".into()],
+            description: "Two lines\nwith whitespace ".into(),
+            status: "Completed".into(),
+            ..Default::default()
+        });
+        assert!(run(Command::EditDetails(other.clone(), data.clone(), None)).is_err());
+        assert!(run(Command::EditDetails(id.clone(), Default::default(), None)).is_err());
+        assert!(
+            run(Command::EditChapter(
+                id.clone(),
+                "one".into(),
+                ChapterEdit::Number(Some(-5.))
+            ))
+            .is_err()
+        );
+        run(Command::EditChapter(
+            id.clone(),
+            "one".into(),
+            ChapterEdit::Name("First Ride".into()),
+        ))?;
+        run(Command::EditChapter(
+            id.clone(),
+            "one".into(),
+            ChapterEdit::Number(Some(2.5)),
+        ))?;
+        run(Command::EditDetails(
+            id.clone(),
+            data,
+            Some(b"new artwork".to_vec()),
+        ))?;
+        let db: LibraryDb = JsonFile::new(s.paths.library_file()).load();
+        let b = db.find(&id).unwrap();
+        assert_eq!(b.title, "Renamed");
+        assert_eq!(b.imported.as_ref().unwrap().files, ["pages.cbz"]);
+        assert_eq!(b.chapters[0].key, "two");
+        assert_eq!(b.chapters[1].name, "First Ride");
+        assert_eq!(b.chapters[1].number, Some(2.5));
+        let info = b.info.as_ref().unwrap();
+        assert_eq!(info.description, "Two lines\nwith whitespace");
+        assert_eq!(info.genres, ["Comedy"]);
+        assert!(info.has_cover);
+        assert_eq!(std::fs::read(files.cover_path(&id))?, b"new artwork");
+        assert_eq!(std::fs::read(files.page_path(&id, "one", 0))?, b"one");
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|evt| matches!(evt, Event::InvalidateCover(_)))
+        );
+        assert!(
+            rt.block_on(s.execute(Command::Delete(vec![id.clone()], true), &cancel))
+                .is_err()
+        );
+        assert!(
+            rt.block_on(s.execute(
+                Command::DeleteChapters(id.clone(), vec!["one".into(), "two".into()]),
+                &cancel
+            ))
+            .is_err()
+        );
+        rt.block_on(s.execute(
+            Command::DeleteChapters(id.clone(), vec!["two".into()]),
+            &cancel,
+        ))?;
+        assert!(!files.chapter_dir(&id, "two").exists());
+        assert_eq!(std::fs::read(files.page_path(&id, "one", 0))?, b"one");
+        assert_eq!(s.db.find(&id).unwrap().chapters.len(), 1);
+        Ok(())
+    }
+
     #[test]
     fn deleting_an_export_retains_files_that_could_not_be_removed() -> Result<()> {
         let temp = tempfile::tempdir()?;

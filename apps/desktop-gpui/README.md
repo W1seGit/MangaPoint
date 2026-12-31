@@ -64,6 +64,7 @@ python3 apps/desktop-gpui/headless.py --compare
 python3 apps/desktop-gpui/headless.py --catalog
 python3 apps/desktop-gpui/headless.py --workflow
 python3 apps/desktop-gpui/headless.py --planner
+python3 apps/desktop-gpui/headless.py --imported
 ```
 
 This needs the [original desktop build dependencies](../../README.md) as well as the tools above. The original binary links to libxdo. If you already have a local copy, the runner also checks `~/.cache/mangapoint-gpui/headless/libxdo/` for the linker name and its versioned library. The GPUI executable does not use libxdo.
@@ -73,6 +74,8 @@ The comparison starts each real binary on the private 1440 × 900 output. Each g
 The runner uses `swaymsg` on the private compositor socket to give both apps the full content area. Compare the `dioxus-*.png` and `native-*.png` files in the printed directory. The active-tab check does not assert pixel equality or animation timing.
 
 Use `--workflow` to also select a chapter, download the five fixture pages, open them in the reader, upgrade to original quality and return with Escape. It checks both profiles for the same chapter key across the replacement and verifies that the last page was saved. The fixture and the downloaded files stay inside the temporary profiles.
+
+Use `--imported` to edit chapter names and numbers, cancel a deletion, rename a local book and make the first page its cover. The runner compares the JPEGs written by both apps byte for byte, then reopens each profile and checks the displayed art. The native details form has the same fields in a wider column so the title and tags stay legible.
 
 Use `--planner` to save a title, choose a chapter in the Library download planner, and request original-quality pages. It checks the resulting chapter, page count, and saved defaults in each temporary profile.
 
