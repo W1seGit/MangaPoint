@@ -3,11 +3,8 @@
 
 use crate::host::use_ui;
 use crate::widgets::{Help, Icon, ZoomDropdown, ZoomPick};
-use converter::process::{
-    CropMode, Layout, Margins, PageZoom, SpreadMode, StripCut, ZoomMode, ZOOM_FIT, ZOOM_MAX,
-};
-use converter::xtc::ReadDirection;
-use converter::Dither;
+use crate::logic::conversion::*;
+use converter::process::{CropMode, Layout, Margins, PageZoom, SpreadMode, StripCut, ZoomMode, ZOOM_FIT, ZOOM_MAX};
 use dioxus::prelude::*;
 use library::{ConversionSettings, Orientation};
 use std::rc::Rc;
@@ -20,15 +17,6 @@ fn percent(raw: &str) -> u8 {
         .parse::<u8>()
         .unwrap_or(0)
         .min(Margins::MAX_PERCENT)
-}
-
-/// The converter's zoom as the zoom menu shows it, and back.
-fn zoom_pick(zoom: PageZoom) -> ZoomPick {
-    match zoom.clamped() {
-        PageZoom::Fit => ZoomPick::Fit,
-        PageZoom::Width => ZoomPick::Width,
-        PageZoom::Percent(p) => ZoomPick::Percent(p),
-    }
 }
 
 /// A zoom choice as the text the change handlers pass around, and back.
@@ -115,191 +103,22 @@ pub fn ConversionControls(
     let strips = c.layout != Layout::Manga;
     let mut manual_local = use_signal(|| false);
     let manual = manual_crop_active.unwrap_or(*manual_local.read()) || !c.margins.is_none();
-    let choices = |items: Vec<(&str, &str, &str, bool)>,
-                   edit: Edit,
+    let choices = |items: &[Tile],
+                   edit: fn(&mut ConversionSettings, &str),
                    samples: Option<Vec<String>>| {
-        items.into_iter().enumerate().map(|(i,(label,hint,diagram,selected))| {
-            let ch = change.clone();
-            let raw = diagram.to_string();
+        items.iter().copied().enumerate().map(|(i,(label,hint,diagram,selected))| {
+            let mut updated = c.clone();
+            edit(&mut updated, diagram);
             let sample = samples.as_ref().and_then(|s| s.get(i)).cloned();
-            rsx! { VisualChoice { label, hint, diagram, selected, sample, onclick: move |_| ch(edit, raw.clone()) } }
+            rsx! { VisualChoice { label, hint, diagram, selected, sample, onclick: move |_| onchange.call(updated.clone()) } }
         }).collect::<Vec<Element>>()
     };
-    let layout_tiles = choices(
-        vec![
-            (
-                "Automatic",
-                "Detect each image",
-                "auto",
-                c.layout == Layout::Auto,
-            ),
-            (
-                "Manga pages",
-                "One image per page",
-                "pages",
-                c.layout == Layout::Manga,
-            ),
-            (
-                "Long strip",
-                "Screen-sized slices",
-                "strip",
-                c.layout == Layout::Webtoon,
-            ),
-        ],
-        |s, v| {
-            s.layout = match v.as_str() {
-                "pages" => Layout::Manga,
-                "strip" => Layout::Webtoon,
-                _ => Layout::Auto,
-            }
-        },
-        None,
-    );
-    let cut_tiles = choices(
-        vec![
-            (
-                "Repeat rows",
-                "Nothing is cut off",
-                "cutrepeat",
-                c.strip_cut == StripCut::Overlap,
-            ),
-            (
-                "Quiet spot",
-                "Cut where little is drawn",
-                "cutquiet",
-                c.strip_cut == StripCut::Quiet,
-            ),
-        ],
-        |s, v| {
-            s.strip_cut = if v == "cutrepeat" {
-                StripCut::Overlap
-            } else {
-                StripCut::Quiet
-            }
-        },
-        None,
-    );
-    let spread_tiles = choices(
-        vec![
-            (
-                "Split",
-                "Two reader pages",
-                "split",
-                c.spread == SpreadMode::Split,
-            ),
-            (
-                "Rotate",
-                "Turn sideways",
-                "rotate",
-                c.spread == SpreadMode::Rotate,
-            ),
-            (
-                "Fit",
-                "Keep spread together",
-                "fit",
-                c.spread == SpreadMode::Fit,
-            ),
-        ],
-        |s, v| {
-            s.spread = match v.as_str() {
-                "rotate" => SpreadMode::Rotate,
-                "fit" => SpreadMode::Fit,
-                _ => SpreadMode::Split,
-            }
-        },
-        None,
-    );
-    let direction_tiles = choices(
-        vec![
-            (
-                "Right to left",
-                "Manga",
-                "rtl",
-                c.direction == ReadDirection::RightToLeft,
-            ),
-            (
-                "Left to right",
-                "Comics / manhwa",
-                "ltr",
-                c.direction == ReadDirection::LeftToRight,
-            ),
-        ],
-        |s, v| {
-            s.direction = if v == "ltr" {
-                ReadDirection::LeftToRight
-            } else {
-                ReadDirection::RightToLeft
-            }
-        },
-        None,
-    );
-    let orientation_tiles = choices(
-        vec![
-            (
-                "Portrait",
-                "Reader held upright",
-                "portrait",
-                c.orientation == Orientation::Portrait,
-            ),
-            (
-                "Landscape",
-                "Reader held sideways",
-                "landscape",
-                c.orientation == Orientation::Landscape,
-            ),
-        ],
-        |s, v| {
-            s.orientation = if v == "landscape" {
-                Orientation::Landscape
-            } else {
-                Orientation::Portrait
-            };
-            // A wide page already fits a sideways screen, so cutting a
-            // spread in two is rarely wanted there. Only the choice made
-            // here; the spread setting can still be changed afterwards.
-            if s.orientation == Orientation::Landscape && s.spread == SpreadMode::Split {
-                s.spread = SpreadMode::Fit;
-            }
-        },
-        None,
-    );
-    let shade_tiles = choices(
-        vec![
-            (
-                "Smooth",
-                "Floyd-Steinberg",
-                "smooth",
-                c.dither == Dither::FloydSteinberg,
-            ),
-            (
-                "High contrast",
-                "Atkinson",
-                "atkinson",
-                c.dither == Dither::Atkinson,
-            ),
-            (
-                "Patterned",
-                "Ordered",
-                "ordered",
-                c.dither == Dither::Ordered,
-            ),
-            (
-                "None",
-                "Crisp line art",
-                "none",
-                c.dither == Dither::Threshold,
-            ),
-        ],
-        |s, v| {
-            s.dither = match v.as_str() {
-                "atkinson" => Dither::Atkinson,
-                "ordered" => Dither::Ordered,
-                "none" => Dither::Threshold,
-                _ => Dither::FloydSteinberg,
-            }
-        },
-        shading_samples,
-    );
+    let layout_tiles = choices(&layout_tiles(&c), select_layout, None);
+    let cut_tiles = choices(&cut_tiles(&c), select_cut, None);
+    let spread_tiles = choices(&spread_tiles(&c), select_spread, None);
+    let direction_tiles = choices(&direction_tiles(&c), select_direction, None);
+    let orientation_tiles = choices(&orientation_tiles(&c), select_orientation, None);
+    let shade_tiles = choices(&shade_tiles(&c), select_shade, shading_samples);
     let keep = change.clone();
     let trim = change.clone();
     let reset = change.clone();
@@ -319,9 +138,9 @@ pub fn ConversionControls(
                     h4 { class: "mp-control-heading",
                         "Where long strips are cut"
                         Help { text: if c.strip_cut == StripCut::Quiet {
-                            "Each page ends at the quietest row near its bottom: a gap, a panel edge or a flat area. No row is shown twice, but a page can end a little early and cut a drawing off."
+                            help::QUIET
                         } else {
-                            "Each page ends at the full screen height, and its last rows repeat at the top of the next page, so nothing is cut off."
+                            help::REPEAT
                         } }
                     }
                     div { class: "mp-choice-grid two", role: "group", aria_label: "Where long strips are cut", {cut_tiles.into_iter()} }
@@ -331,7 +150,7 @@ pub fn ConversionControls(
                         summary { "Strip tuning" }
                         div { class: "field",
                             label { "Strip overlap ({c.overlap_percent}%)"
-                                Help { text: "How much of the last screen repeats at the top of the next, so you don't lose your place." }
+                                Help { text: help::OVERLAP }
                             }
                             input { aria_label: "Strip overlap", r#type: "range", min: "0", max: "30", value: "{c.overlap_percent}", oninput: on_overlap }
                         }
@@ -342,9 +161,9 @@ pub fn ConversionControls(
                 h4 { class: "mp-control-heading",
                     "Orientation"
                     Help { text: if c.orientation == Orientation::Landscape {
-                        "Pages are made wide, for a reader held sideways. For XTC and XTCH, turn the reader counter-clockwise so the top of the page is on its right. An EPUB or CBZ has wide pictures, and the reader's own rotation shows them."
+                        help::LANDSCAPE
                     } else {
-                        "Pages are made tall, for a reader held upright."
+                        help::PORTRAIT
                     } }
                 }
                 div { class: "mp-choice-grid two", role: "group", aria_label: "Orientation", {orientation_tiles.into_iter()} }
@@ -354,7 +173,7 @@ pub fn ConversionControls(
                 div { class: "mp-choice-grid", role: "group", aria_label: "Double-page spreads", {spread_tiles.into_iter()} }
                 h4 { class: "mp-control-heading",
                     "Zoom"
-                    Help { text: "Fit page shows the whole page. Fit width fills the screen width, so a tall page takes several screens. Or choose or type a percentage from 100 to 300 to zoom in. Cut into pieces shows the zoomed page as several screens in reading order, so nothing is lost. Crop to centre shows one screen from the middle and cuts the edges off. Long strips always fit the screen width." }
+                    Help { text: help::ZOOM }
                 }
                 div { class: "mp-zoom",
                     ZoomDropdown {
@@ -374,7 +193,7 @@ pub fn ConversionControls(
                 if arrows_apply {
                     h4 { class: "mp-control-heading",
                         "Guide arrows"
-                        Help { text: "Draws a small arrow in the bottom corner of a page that carries on onto the next one: the first half of a split double page, or a screen of a zoomed page. It points the way the next page lies, so it is clear how the page was cut. The last page of each has none." }
+                        Help { text: help::ARROWS }
                     }
                     label { class: "check-line",
                         input { r#type: "checkbox", checked: c.guide_arrows, onchange: on_arrows }
@@ -385,7 +204,7 @@ pub fn ConversionControls(
             ConversionGroup { title: "Crop", summary: crop_note, reveal: manual && manual_crop_active.unwrap_or(false),
                 h4 { class: "mp-control-heading",
                     "Cropping"
-                    Help { text: "Manual cuts the edges: with percentages, or with handles on the page in the editor, for one page, a chapter or the whole series." }
+                    Help { text: help::CROP }
                 }
                 div { class: "mp-choice-grid", role: "group", aria_label: "Cropping",
                     VisualChoice { label: "Keep whole", hint: "All original artwork", diagram: "whole", selected: !trimming && !manual,
@@ -417,13 +236,13 @@ pub fn ConversionControls(
                         summary { "Automatic trim tuning" }
                         div { class: "field",
                             label { "Sensitivity ({c.trim_sensitivity})"
-                                Help { text: "Higher notices fainter marks, so it trims less. Lower trims harder." }
+                                Help { text: help::SENSITIVITY }
                             }
                             input { aria_label: "Trim sensitivity", r#type: "range", min: "0", max: "100", value: "{c.trim_sensitivity}", oninput: on_sensitivity }
                         }
                         div { class: "field",
                             label { "Border kept ({c.trim_padding} px)"
-                                Help { text: "Space left around the art after trimming." }
+                                Help { text: help::BORDER }
                             }
                             input { aria_label: "Border kept", r#type: "range", min: "0", max: "40", value: "{c.trim_padding}", oninput: on_padding }
                         }
@@ -434,7 +253,7 @@ pub fn ConversionControls(
                         summary { "Edge cuts - all pages" }
                         div { class: "field",
                             label { "Cut from the edges (%)"
-                                Help { text: "Removes the same strip from every page before trimming. Handy for watermarks and site banners." }
+                                Help { text: help::MARGINS }
                             }
                             div { class: "margins",
                                 label { span { "Top" } input { r#type: "number", min: "0", max: "40", value: "{c.margins.top}", oninput: on_top } }
@@ -452,7 +271,7 @@ pub fn ConversionControls(
             ConversionGroup { title: "Look", summary: look_note,
                 div { class: "field",
                     label { "Contrast ({c.contrast})"
-                        Help { text: "50 leaves the page as it is. A little higher (55) usually looks better on e-paper." }
+                        Help { text: help::CONTRAST }
                     }
                     div { class: "mp-contrast-track",
                         input { aria_label: "Contrast", r#type: "range", min: "0", max: "100", value: "{c.contrast}", oninput: on_contrast }
@@ -463,7 +282,7 @@ pub fn ConversionControls(
                 }
                 h4 { class: "mp-control-heading",
                     "Shading style"
-                    Help { text: "How grays are drawn with the few shades the reader has. The smoother the shading, the bigger the file, most of all in an EPUB: 'None' makes the smallest EPUB (about a third of Smooth), 'Smooth' the biggest." }
+                    Help { text: help::SHADING }
                 }
                 div { class: "mp-choice-grid two", role: "group", aria_label: "Shading style", {shade_tiles.into_iter()} }
                 if advanced {
@@ -539,54 +358,6 @@ fn ConversionGroup(
     }
 }
 
-fn layout_summary(c: &ConversionSettings) -> String {
-    let layout = match c.layout {
-        Layout::Auto => "Automatic",
-        Layout::Manga => "Manga pages",
-        Layout::Webtoon => "Long strip",
-    };
-    let way = if c.orientation == Orientation::Landscape { "Landscape" } else { "Portrait" };
-    let direction = if c.direction == ReadDirection::RightToLeft { "Right to left" } else { "Left to right" };
-    format!("{layout} · {way} · {direction}")
-}
-
-fn spreads_summary(c: &ConversionSettings) -> String {
-    let spread = match c.spread {
-        SpreadMode::Split => "Split",
-        SpreadMode::Rotate => "Rotate",
-        SpreadMode::Fit => "Fit",
-    };
-    let mut text = format!("{spread} · {}", zoom_pick(c.zoom).label());
-    if !c.zoom.is_fit() && c.zoom_mode == ZoomMode::Crop {
-        text.push_str(" cropped");
-    }
-    if c.guide_arrows {
-        text.push_str(" · arrows");
-    }
-    text
-}
-
-fn crop_summary(c: &ConversionSettings, manual: bool) -> String {
-    if manual {
-        "Manual crop"
-    } else if c.crop == CropMode::Margins {
-        "Trim margins"
-    } else {
-        "Keep whole"
-    }
-    .to_string()
-}
-
-fn look_summary(c: &ConversionSettings) -> String {
-    let shading = match c.dither {
-        Dither::FloydSteinberg => "Smooth",
-        Dither::Atkinson => "High contrast",
-        Dither::Ordered => "Patterned",
-        Dither::Threshold => "No shading",
-    };
-    format!("Contrast {} · {shading}", c.contrast)
-}
-
 #[component]
 fn VisualChoice(
     label: String,
@@ -609,27 +380,6 @@ fn VisualChoice(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_closed_group_says_what_is_chosen_inside_it() {
-        let mut c = ConversionSettings::default();
-        assert_eq!(layout_summary(&c), "Automatic · Portrait · Right to left");
-        c.layout = Layout::Webtoon;
-        c.orientation = Orientation::Landscape;
-        c.direction = ReadDirection::LeftToRight;
-        assert_eq!(layout_summary(&c), "Long strip · Landscape · Left to right");
-        assert_eq!(spreads_summary(&c), "Split · Fit page");
-        c.zoom = PageZoom::Percent(150);
-        c.zoom_mode = ZoomMode::Crop;
-        c.guide_arrows = true;
-        assert_eq!(spreads_summary(&c), "Split · 150% cropped · arrows");
-        c.crop = CropMode::Margins;
-        assert_eq!(crop_summary(&c, false), "Trim margins");
-        assert_eq!(crop_summary(&c, true), "Manual crop");
-        c.crop = CropMode::Full;
-        assert_eq!(crop_summary(&c, false), "Keep whole");
-        assert_eq!(look_summary(&c), "Contrast 55 · Smooth");
-    }
 
     #[test]
     fn the_zoom_menu_and_the_converter_agree_on_every_choice() {

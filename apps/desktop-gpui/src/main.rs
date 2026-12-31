@@ -20,6 +20,9 @@ mod search_rules;
 #[path="../../desktop/src/logic/series_info.rs"]
 mod series_info;
 use mangapoint_desktop_core::wording;
+#[rustfmt::skip]
+#[path = "../../../crates/ui/src/logic/conversion.rs"]
+mod conversion_rules;
 mod crop;
 mod delivery;
 mod details;

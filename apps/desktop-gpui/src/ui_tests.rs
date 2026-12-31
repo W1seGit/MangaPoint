@@ -38,11 +38,25 @@ fn click(cx: &mut VisualTestContext, name: &'static str) {
     cx.run_until_parked();
 }
 
+fn toggle_group(cx: &mut VisualTestContext, title: &'static str) {
+    reveal(cx, "edit-panel", title);
+    click(cx, title);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+}
+
 // GPUI reports layout bounds for clipped descendants too. Scroll in
 // the panel itself and verify the intended click will actually hit it.
 fn reveal(cx: &mut VisualTestContext, panel: &'static str, child: &'static str) {
     let port = cx.debug_bounds(panel).unwrap();
-    let bounds = cx.debug_bounds(child).unwrap();
+    let bounds = cx
+        .debug_bounds(child)
+        .unwrap_or_else(|| panic!("missing {child} inside {panel}"));
     if !port.contains(&bounds.center()) {
         cx.simulate_event(gpui::ScrollEvent {
             position: port.center(),
@@ -2549,7 +2563,7 @@ fn split_pages_share_artwork_until_manual_crop(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("preview-crop").is_none());
     click(cx, "thumb-4");
     assert_eq!(cx.debug_bounds("source-art-3").unwrap().size, art.size);
-    click(cx, "edit-Crop");
+    toggle_group(cx, "edit-Crop");
     click(cx, "crop-manual");
     let piece = cx.debug_bounds("preview-crop").unwrap();
     assert!(piece.size.width < piece.size.height);
@@ -2687,15 +2701,36 @@ fn conversion_groups_change_the_output_and_survive_a_panel_switch(cx: &mut TestA
     });
     cx.run_until_parked();
     click(cx, "conversion-advanced");
-    click(cx, "edit-Layout");
+    toggle_group(cx, "edit-Layout");
+    let card = cx.debug_bounds("conversion-Automatic").unwrap();
+    assert!(
+        card.size.height >= px(94.),
+        "the Layout cards should include the page illustration and a hint"
+    );
+    assert!(cx.debug_bounds("conversion-Strip tuning").is_some());
+    reveal(cx, "edit-panel", "conversion-Left to right");
     click(cx, "conversion-Left to right");
+    reveal(cx, "edit-panel", "conversion-Landscape");
     click(cx, "conversion-Landscape");
-    click(cx, "edit-Layout");
-    click(cx, "edit-Spreads and zoom");
+    cx.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).edits.conversion.spread,
+            converter::process::SpreadMode::Fit
+        )
+    });
+    reveal(cx, "edit-panel", "edit-Layout");
+    toggle_group(cx, "edit-Layout");
+    toggle_group(cx, "edit-Spreads and zoom");
+    click(cx, "conversion-zoom-toggle");
+    reveal(cx, "edit-panel", "conversion-Fit width");
     click(cx, "conversion-Fit width");
+    reveal(cx, "edit-panel", "conversion-Crop to centre");
     click(cx, "conversion-Crop to centre");
-    click(cx, "edit-Spreads and zoom");
-    click(cx, "edit-Look");
+    reveal(cx, "edit-panel", "edit-Spreads and zoom");
+    toggle_group(cx, "edit-Spreads and zoom");
+    toggle_group(cx, "edit-Look");
+    reveal(cx, "edit-panel", "conversion-neutral");
+    click(cx, "conversion-neutral");
     reveal(cx, "edit-panel", "conversion-Patterned");
     click(cx, "conversion-Patterned");
     cx.update(|_, cx| {
@@ -2708,6 +2743,7 @@ fn conversion_groups_change_the_output_and_survive_a_panel_switch(cx: &mut TestA
             assert_eq!(c.zoom, converter::process::PageZoom::Width);
             assert_eq!(c.zoom_mode, converter::process::ZoomMode::Crop);
             assert_eq!(c.dither, converter::Dither::Ordered);
+            assert_eq!(c.contrast, 50);
         })
     });
 }
@@ -2748,7 +2784,15 @@ fn export_preview_navigation_and_comparison(cx: &mut TestAppContext) {
     click(cx, "thumb-2");
     ready(cx);
     cx.update(|_, cx| assert_eq!(view.read(cx).ui.page, 1));
-    click(cx, "preview-zoom");
+    click(cx, "preview-zoom-toggle");
+    click(cx, "preview-125%");
+    assert!(cx.debug_bounds("preview-zoom-current-125%").is_some());
+    cx.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).edits.conversion.zoom,
+            converter::process::PageZoom::Fit
+        )
+    });
     click(cx, "page-jump");
     cx.simulate_keystrokes("ctrl-a 1 enter");
     ready(cx);
@@ -3916,4 +3960,37 @@ fn last_export_card_tracks_edits_and_reloads_from_its_description(cx: &mut TestA
         cx.update(|_, cx| view.read(cx).edits.conversion.clone()),
         original
     );
+}
+#[gpui::test]
+fn zoom_entry_supports_percent_width_and_scrubbing_with_escape(cx: &mut TestAppContext) {
+    use converter::process::PageZoom;
+    use gpui::MouseButton::Left;
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(950.)));
+    click(cx, "dock-Export");
+    toggle_group(cx, "edit-Spreads and zoom");
+    let value = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).edits.conversion.zoom);
+    for (keys, expected) in [
+        ("ctrl-a 1 7 5 enter", PageZoom::Percent(175)),
+        ("ctrl-a w i d t h enter", PageZoom::Width),
+        ("ctrl-a 9 9 9 enter", PageZoom::Percent(300)),
+        ("ctrl-a a enter", PageZoom::Percent(300)),
+        ("ctrl-a 5 5 enter", PageZoom::Fit),
+    ] {
+        click(cx, "conversion-zoom-field");
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert_eq!(value(cx), expected, "{keys}");
+    }
+    let start = cx.debug_bounds("conversion-zoom-scrub").unwrap().center();
+    let end = start + gpui::point(px(50.), px(0.));
+    cx.simulate_mouse_down(start, Left, Default::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(end, Left, Default::default());
+    cx.run_until_parked();
+    assert_eq!(value(cx), PageZoom::Percent(150));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(end, Left, Default::default());
+    cx.run_until_parked();
+    assert_eq!(value(cx), PageZoom::Fit);
 }

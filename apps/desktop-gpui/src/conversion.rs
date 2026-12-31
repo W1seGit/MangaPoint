@@ -1,17 +1,18 @@
 //! Export conversion controls. Slider changes are displayed during the drag.
 //! Persist and prepare a new conversion once on release.
 use super::*;
-use converter::{
-    Dither,
-    process::{CropMode, Layout, PageZoom, SpreadMode, StripCut, ZoomMode},
-    xtc::ReadDirection,
-};
+use converter::process::{CropMode, Layout, SpreadMode, StripCut, ZoomMode};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use library::{ConversionSettings, Orientation};
 
+use conversion_rules::{self as rules, Tile, help};
+use illustrations::icon;
+use send_panel::{LINE, MUTED, segment, segments};
+use std::{cell::Cell, rc::Rc};
+
 type Edit = fn(&mut ConversionSettings, u16);
 struct Parameter(&'static str, u16, u16, u16, Edit);
-fn parameters(c: &ConversionSettings) -> [Parameter; 9] {
+fn parameters(c: &ConversionSettings) -> [Parameter; 8] {
     [
         Parameter("Contrast", c.contrast.into(), 0, 100, |c, n| {
             c.contrast = n as u8
@@ -29,16 +30,6 @@ fn parameters(c: &ConversionSettings) -> [Parameter; 9] {
         Parameter("Border kept", c.trim_padding.into(), 0, 40, |c, n| {
             c.trim_padding = n as u8
         }),
-        Parameter(
-            "Zoom",
-            match c.zoom {
-                PageZoom::Percent(n) => n,
-                _ => 100,
-            },
-            100,
-            300,
-            |c, n| c.zoom = PageZoom::Percent(n).clamped(),
-        ),
         Parameter("Top", c.margins.top.into(), 0, 40, |c, n| {
             c.margins.top = n as u8
         }),
@@ -58,10 +49,39 @@ pub(super) struct Controls {
     fields: Vec<Entity<SliderState>>,
     open: [bool; 4],
     pub(super) manual: bool,
+    motion: [Option<(Instant, f32)>; 4],
+    progress: [f32; 4],
+    heights: [Rc<Cell<f32>>; 4],
+    tuning: [bool; 4],
+    sample_key: Option<(std::sync::Weak<preview::Sheet>, usize)>,
+    samples: Vec<Arc<Image>>,
+    sampling: Option<Task<()>>,
 }
 
 impl Point {
     pub fn sync_conversion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_samples(cx);
+        let duration = if self.settings.animations == library::Animations::Clean {
+            0.28
+        } else {
+            0.08
+        };
+        let now = cx.background_executor().now();
+        let controls = &mut self.ui.controls;
+        for i in 0..4 {
+            let end = if controls.open[i] { 1. } else { 0. };
+            let Some((start, from)) = controls.motion[i] else {
+                controls.progress[i] = end;
+                continue;
+            };
+            let t = (now - start).as_secs_f32() / duration;
+            controls.progress[i] = from + (end - from) * ease(t, [0.25, 0.1, 0.25, 1.]);
+            if t < 1. {
+                window.request_animation_frame()
+            } else {
+                controls.motion[i] = None
+            }
+        }
         if self.plan.folded[1] || device_profiles::is_original(&self.settings.device) {
             return;
         }
@@ -100,357 +120,597 @@ impl Point {
             fields.push(field);
         }
     }
+    pub(super) fn clear_samples(&mut self) {
+        self.ui.editor.retired.append(&mut self.ui.controls.samples);
+        self.ui.controls.sampling = None;
+        self.ui.controls.sample_key = None;
+    }
+
+    // The page rasterizer already owns the decoded chapter. Only ask it for
+    // samples while Look is open and retire them with the other GPU images.
+    fn sync_samples(&mut self, cx: &mut Context<Self>) {
+        let ed = &mut self.ui.editor;
+        let controls = &mut self.ui.controls;
+        let active = self.ui.page;
+        let visible = (controls.open[3] || controls.progress[3] > 0.) && !self.plan.folded[1];
+        if let (Some((sheet, i)), Some(current)) = (&controls.sample_key, &ed.sheet)
+            && *i == active
+            && std::ptr::eq(sheet.as_ptr(), Arc::as_ptr(current))
+            && visible
+        {
+            return;
+        }
+        ed.retired.append(&mut controls.samples);
+        controls.sampling = None;
+        controls.sample_key = None;
+        let Some(sheet) = ed.sheet.clone().filter(|_| visible) else {
+            return;
+        };
+        controls.sample_key = Some((Arc::downgrade(&sheet), active));
+        controls.sampling = Some(cx.spawn(async move |this, cx| {
+            let images = cx
+                .background_executor()
+                .spawn(async move { sheet.shading_samples(active) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.ui.controls.samples = images.into_iter().map(image_from_preview).collect();
+                cx.notify();
+            });
+        }));
+    }
+
+    fn heading(name: &'static str, tip: Option<&'static str>) -> Div {
+        row()
+            .flex_none()
+            .mt(px(16.))
+            .mb(px(8.))
+            .gap(px(6.))
+            .min_h(px(15.))
+            .text_size(px(12.18))
+            .line_height(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(MUTED))
+            .child(name)
+            .when_some(tip, |el, tip| el.child(field_help(name, tip)))
+    }
     fn slider(&self, index: usize) -> Div {
         let Parameter(name, value, ..) = parameters(&self.edits.conversion)[index];
-        let unit = match index {
-            0 | 2 => "",
-            3 => " px",
-            _ => "%",
+        let (label, unit, tip) = match index {
+            0 => (name, "", help::CONTRAST),
+            1 => (name, "%", help::OVERLAP),
+            2 => ("Sensitivity", "", help::SENSITIVITY),
+            3 => (name, " px", help::BORDER),
+            _ => (name, "%", help::MARGINS),
         };
         col()
-            .gap_1()
+            .flex_none()
+            .gap(px(6.))
+            .mt(px(12.))
+            .text_color(rgb(MUTED))
             .child(
                 row()
-                    .justify_between()
-                    .child(name)
-                    .child(format!("{value}{unit}")),
+                    .gap(px(6.))
+                    .line_height(px(17.))
+                    .child(format!("{label} ({value}{unit})"))
+                    .child(field_help(name, tip)),
             )
-            .child(Slider::new(&self.ui.controls.fields[index]))
+            .child(
+                div()
+                    .relative()
+                    .h(px(25.))
+                    .pt(px(1.))
+                    .pl(px(2.))
+                    .debug_selector(move || format!("conversion-slider-{index}"))
+                    .child(
+                        Slider::new(&self.ui.controls.fields[index])
+                            .accessibility_label(name)
+                            .bg(rgb(INK))
+                            .text_color(rgb(0xd1d1d1)),
+                    )
+                    .when(index == 0, |e| {
+                        e.child(
+                            div()
+                                .absolute()
+                                .left(relative(0.5))
+                                .bottom(px(-2.))
+                                .w(px(1.))
+                                .h(px(5.))
+                                .bg(rgb(0x8a8a8a)),
+                        )
+                    }),
+            )
+    }
+
+    fn tune(
+        &self,
+        i: usize,
+        title: &'static str,
+        cx: &Context<Self>,
+        fields: impl FnOnce() -> Div,
+    ) -> Div {
+        let open = self.ui.controls.tuning[i];
+        col()
+            .flex_none()
+            .gap_0()
+            .mb(px(10.))
+            .p(px(9.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .child(
+                row()
+                    .id(("conversion-tuning", i))
+                    .debug_selector(move || format!("conversion-{title}"))
+                    .cursor_pointer()
+                    .gap(px(4.))
+                    .h(px(14.))
+                    .text_color(rgb(MUTED))
+                    .text_size(px(11.6))
+                    .line_height(px(14.))
+                    .hover(|e| e.text_color(rgb(INK)))
+                    .child(if open { "▼" } else { "▶" })
+                    .child(title)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.ui.controls.tuning[i] ^= true;
+                        cx.notify()
+                    })),
+            )
+            .when(open, |el| el.child(fields()))
     }
 
     fn choice(
         &self,
-        name: &'static str,
-        selected: bool,
-        edit: fn(&mut ConversionSettings),
+        tile: Tile,
+        sample: Option<&Arc<Image>>,
+        action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        button(cx, name, selected, move |s, _| {
-            edit(&mut s.edits.conversion);
-            s.save_edits();
-        })
-        .debug_selector(move || format!("conversion-{name}"))
-        .h(px(28.))
-        .px(px(6.))
-        .text_size(px(12.))
-        .rounded_lg()
+        let (label, hint, name, active) = tile;
+        let diagram = if let Some(sample) = sample {
+            div()
+                .h(px(68.))
+                .w_full()
+                .flex_none()
+                .rounded(px(3.))
+                .bg(white())
+                .flex()
+                .flex_col()
+                .justify_center()
+                .overflow_hidden()
+                .debug_selector(move || format!("sample-{name}"))
+                .child(
+                    img(sample.clone())
+                        .w_full()
+                        .flex_none()
+                        .aspect_ratio(96. / 160.)
+                        .object_fit(ObjectFit::Contain),
+                )
+        } else if matches!(name, "smooth" | "atkinson" | "ordered" | "none") {
+            diagrams::shading(name)
+        } else {
+            diagrams::diagram(name)
+        };
+        col()
+            .id(name)
+            .debug_selector(move || {
+                if name == "manual" {
+                    "crop-manual".into()
+                } else {
+                    format!("conversion-{label}")
+                }
+            })
+            .flex_1()
+            .min_w_0()
+            .px(px(if name == "strip" { 5. } else { 6. }))
+            .pt(px(10.))
+            .pb(px(9.))
+            .gap(px(6.))
+            .items_center()
+            .text_center()
+            .cursor_pointer()
+            .rounded(px(8.))
+            .bg(rgb(if active { THIRD } else { SUB }))
+            .border_1()
+            .border_color(rgb(if active { INK } else { LINE }))
+            .hover(|e| e.bg(rgb(THIRD)).border_color(rgb(INK)))
+            .child(diagram)
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(11.31))
+                    .line_height(px(14.14))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(9.8))
+                    .line_height(px(12.82))
+                    .text_color(rgb(MUTED))
+                    .child(hint),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                action(s, cx);
+                cx.notify()
+            }))
+    }
+
+    fn cards<const N: usize>(
+        &self,
+        tiles: [Tile; N],
+        edit: fn(&mut ConversionSettings, &str),
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut grid = col().flex_none().gap(px(7.));
+        let wide = if N == 4 { 2 } else { N };
+        for (i, chunk) in tiles.chunks(wide).enumerate() {
+            let mut line = row().flex_none().gap(px(7.)).items_stretch();
+            for (j, &tile) in chunk.iter().enumerate() {
+                let sample = if N == 4 {
+                    self.ui.controls.samples.get(i * wide + j)
+                } else {
+                    None
+                };
+                line = line.child(self.choice(
+                    tile,
+                    sample,
+                    move |s, _| {
+                        edit(&mut s.edits.conversion, tile.2);
+                        s.save_edits();
+                    },
+                    cx,
+                ));
+            }
+            grid = grid.child(line);
+        }
+        grid
     }
 
     fn conversion_layout(&self, cx: &Context<Self>) -> Div {
         let c = &self.edits.conversion;
-        let mut layout = col().gap_1().child(
-            wrap()
-                .child(self.choice(
-                    "Automatic",
-                    c.layout == Layout::Auto,
-                    |c| c.layout = Layout::Auto,
-                    cx,
-                ))
-                .child(self.choice(
-                    "Manga pages",
-                    c.layout == Layout::Manga,
-                    |c| c.layout = Layout::Manga,
-                    cx,
-                ))
-                .child(self.choice(
-                    "Long strip",
-                    c.layout == Layout::Webtoon,
-                    |c| c.layout = Layout::Webtoon,
-                    cx,
-                )),
-        );
+        let mut layout =
+            col()
+                .gap_0()
+                .child(self.cards(rules::layout_tiles(c), rules::select_layout, cx));
         if c.layout != Layout::Manga {
-            layout = layout.child("Where long strips are cut").child(
-                wrap()
-                    .child(self.choice(
-                        "Repeat rows",
-                        c.strip_cut == StripCut::Overlap,
-                        |c| c.strip_cut = StripCut::Overlap,
-                        cx,
-                    ))
-                    .child(self.choice(
-                        "Quiet rows",
-                        c.strip_cut == StripCut::Quiet,
-                        |c| c.strip_cut = StripCut::Quiet,
-                        cx,
-                    )),
-            );
+            layout = layout
+                .child(Self::heading(
+                    "Where long strips are cut",
+                    Some(if c.strip_cut == StripCut::Quiet {
+                        help::QUIET
+                    } else {
+                        help::REPEAT
+                    }),
+                ))
+                .child(self.cards(rules::cut_tiles(c), rules::select_cut, cx));
             if self.settings.advanced_conversion && c.strip_cut == StripCut::Overlap {
-                layout = layout.child(self.slider(1));
+                layout = layout.child(
+                    self.tune(0, "Strip tuning", cx, || self.slider(1))
+                        .mt(px(12.))
+                        .mb_0(),
+                );
             }
         }
         layout
-            .child("Reading direction")
-            .child(
-                wrap()
-                    .child(self.choice(
-                        "Right to left",
-                        c.direction == ReadDirection::RightToLeft,
-                        |c| c.direction = ReadDirection::RightToLeft,
-                        cx,
-                    ))
-                    .child(self.choice(
-                        "Left to right",
-                        c.direction == ReadDirection::LeftToRight,
-                        |c| c.direction = ReadDirection::LeftToRight,
-                        cx,
-                    )),
-            )
-            .child("Orientation")
-            .child(
-                wrap()
-                    .child(self.choice(
-                        "Portrait",
-                        c.orientation == Orientation::Portrait,
-                        |c| c.orientation = Orientation::Portrait,
-                        cx,
-                    ))
-                    .child(self.choice(
-                        "Landscape",
-                        c.orientation == Orientation::Landscape,
-                        |c| c.orientation = Orientation::Landscape,
-                        cx,
-                    )),
-            )
+            .child(Self::heading("Reading direction", None))
+            .child(self.cards(rules::direction_tiles(c), rules::select_direction, cx))
+            .child(Self::heading(
+                "Orientation",
+                Some(if c.orientation == Orientation::Landscape {
+                    help::LANDSCAPE
+                } else {
+                    help::PORTRAIT
+                }),
+            ))
+            .child(self.cards(rules::orientation_tiles(c), rules::select_orientation, cx))
+            .pb(px(12.))
+    }
+
+    fn check_line(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: bool,
+        edit: fn(&mut ConversionSettings),
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        row()
+            .id(id)
+            .debug_selector(move || id.into())
+            .cursor_pointer()
+            .gap(px(9.))
+            .text_color(rgb(MUTED))
+            .child(checkbox(value))
+            .child(div().flex_1().min_w_0().line_height(px(17.)).child(label))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                edit(&mut s.edits.conversion);
+                s.save_edits();
+                cx.notify()
+            }))
     }
     fn spreads(&self, cx: &Context<Self>) -> Div {
         let c = &self.edits.conversion;
         col()
-            .gap_2()
-            .child("Double-page spreads")
-            .child(
-                wrap()
-                    .child(self.choice(
-                        "Fit",
-                        c.spread == SpreadMode::Fit,
-                        |c| c.spread = SpreadMode::Fit,
-                        cx,
-                    ))
-                    .child(self.choice(
-                        "Split",
-                        c.spread == SpreadMode::Split,
-                        |c| c.spread = SpreadMode::Split,
-                        cx,
-                    ))
-                    .child(self.choice(
-                        "Rotate",
-                        c.spread == SpreadMode::Rotate,
-                        |c| c.spread = SpreadMode::Rotate,
-                        cx,
-                    )),
-            )
-            .child(self.slider(4))
-            .child(
-                wrap()
-                    .child(self.choice("Fit page", c.zoom.is_fit(), |c| c.zoom = PageZoom::Fit, cx))
-                    .child(self.choice(
-                        "Fit width",
-                        c.zoom == PageZoom::Width,
-                        |c| c.zoom = PageZoom::Width,
-                        cx,
-                    )),
-            )
+            .gap_0()
+            .child(Self::heading("Double-page spreads", None).mt(px(2.)))
+            .child(self.cards(rules::spread_tiles(c), rules::select_spread, cx))
+            .child(Self::heading("Zoom", Some(help::ZOOM)))
+            .child(self.zoom_field(zoom::Target::Conversion, cx))
             .when(!c.zoom.is_fit(), |el| {
-                el.child(
-                    wrap()
-                        .child(self.choice(
-                            "Cut into pieces",
-                            c.zoom_mode == ZoomMode::Tile,
-                            |c| c.zoom_mode = ZoomMode::Tile,
-                            cx,
-                        ))
-                        .child(self.choice(
-                            "Crop to centre",
-                            c.zoom_mode == ZoomMode::Crop,
-                            |c| c.zoom_mode = ZoomMode::Crop,
-                            cx,
-                        )),
-                )
+                let mut modes = segments().mt(px(8.)).items_stretch();
+                for (label, id, mode) in [
+                    (
+                        "Cut into pieces",
+                        "conversion-Cut into pieces",
+                        ZoomMode::Tile,
+                    ),
+                    (
+                        "Crop to centre",
+                        "conversion-Crop to centre",
+                        ZoomMode::Crop,
+                    ),
+                ] {
+                    modes = modes.child(
+                        segment(cx, id, c.zoom_mode == mode, move |s, _| {
+                            s.edits.conversion.zoom_mode = mode;
+                            s.save_edits();
+                        })
+                        .h_auto()
+                        .py(px(6.))
+                        .text_center()
+                        .child(label),
+                    );
+                }
+                el.child(modes)
             })
             .when(c.spread == SpreadMode::Split || !c.zoom.is_fit(), |el| {
-                el.child(self.choice(
-                    "Guide arrows",
-                    c.guide_arrows,
-                    |c| c.guide_arrows ^= true,
-                    cx,
-                ))
+                el.child(Self::heading("Guide arrows", Some(help::ARROWS)).mb(px(12.)))
+                    .child(self.check_line(
+                        "guide-arrows",
+                        "Arrow to the next part",
+                        c.guide_arrows,
+                        |c| c.guide_arrows ^= true,
+                        cx,
+                    ))
             })
+    }
+    fn has_manual_crop(&self) -> bool {
+        self.ui.controls.manual
+            || !self.edits.conversion.margins.is_none()
+            || self.ui.crop_key.as_ref().is_some_and(|(chapter, key)| {
+                self.edits.crops.effective(chapter, key).unwrap_or_default()
+                    != library::CropRect::default()
+            })
+    }
+    fn change_crop_mode(&mut self, mode: CropMode) {
+        self.ui.controls.manual = false;
+        self.ui.controls.tuning[2] = false;
+        if let Some((chapter, key)) = &self.ui.crop_key {
+            self.edits.crops.set(
+                library::CropScope::Page,
+                chapter,
+                key,
+                Some(library::CropRect::default()),
+            );
+        }
+        self.edits.conversion.crop = mode;
+        self.edits.conversion.margins = Default::default();
+        self.save_edits();
     }
     fn crop_panel(&self, cx: &Context<Self>) -> Div {
         let c = &self.edits.conversion;
-        let manual = self.ui.controls.manual;
+        let manual = self.has_manual_crop();
         let trim = c.crop == CropMode::Margins;
-        let mut opt = col().gap_2().child(
-            wrap()
-                .child(
-                    button(cx, "Keep whole", !trim && !manual, |s, _| {
-                        s.ui.controls.manual = false;
-                        s.edits.conversion.crop = CropMode::Full;
-                        s.save_edits()
-                    })
-                    .px_2()
-                    .text_size(px(12.)),
-                )
-                .child(
-                    button(cx, "Trim margins", trim && !manual, |s, _| {
-                        s.ui.controls.manual = false;
-                        s.edits.conversion.crop = CropMode::Margins;
-                        s.save_edits()
-                    })
-                    .px_2()
-                    .text_size(px(12.)),
-                )
-                .child(
-                    button(cx, "Manual", manual, |s, _| {
-                        s.ui.controls.manual = true;
-                        s.ui.compare = true;
-                        s.ui.tab = 0;
-                    })
-                    .debug_selector(|| "crop-manual".into())
-                    .px_2()
-                    .text_size(px(12.)),
-                ),
-        );
+        let mut opt = col()
+            .gap_0()
+            .child(Self::heading("Cropping", Some(help::CROP)).mt(px(2.)))
+            .child(
+                row()
+                    .gap(px(7.))
+                    .items_stretch()
+                    .mb(px(12.))
+                    .child(self.choice(
+                        (
+                            "Keep whole",
+                            "All original artwork",
+                            "whole",
+                            !trim && !manual,
+                        ),
+                        None,
+                        |s, _| s.change_crop_mode(CropMode::Full),
+                        cx,
+                    ))
+                    .child(self.choice(
+                        (
+                            "Trim margins",
+                            "Find blank borders",
+                            "trim",
+                            trim && !manual,
+                        ),
+                        None,
+                        |s, _| s.change_crop_mode(CropMode::Margins),
+                        cx,
+                    ))
+                    .child(self.choice(
+                        ("Manual", "Edit on the canvas", "manual", manual),
+                        None,
+                        |s, _| {
+                            s.ui.controls.manual = true;
+                            s.ui.controls.tuning[2] = true;
+                            s.ui.compare = true;
+                            s.ui.tab = 0;
+                        },
+                        cx,
+                    )),
+            );
         if manual {
-            opt = opt.child(self.manual_crop(cx));
+            opt = opt.child(self.manual_crop(cx).mb(px(12.)))
         }
         if self.settings.advanced_conversion {
             if trim {
-                opt = opt.child(self.slider(2)).child(self.slider(3));
+                opt = opt.child(self.tune(1, "Automatic trim tuning", cx, || {
+                    col().gap_0().child(self.slider(2)).child(self.slider(3))
+                }))
             }
-            opt = opt.child("Edge cuts · all pages");
-            for i in 5..=8 {
-                opt = opt.child(self.slider(i));
-            }
-            if !c.margins.is_none() {
-                opt =
-                    opt.child(self.choice("Clear", false, |c| c.margins = Default::default(), cx));
-            }
+            opt = opt.child(self.tune(2, "Edge cuts - all pages", cx, || {
+                let mut cuts = col().gap_0();
+                for i in 4..=7 {
+                    cuts = cuts.child(self.slider(i));
+                }
+                cuts.when(!c.margins.is_none(), |el| {
+                    el.child(
+                        button(cx, "Clear", false, |s, _| {
+                            s.edits.conversion.margins = Default::default();
+                            s.save_edits()
+                        })
+                        .bg(rgb(DARK)),
+                    )
+                })
+            }));
         }
         opt
     }
+
     fn look(&self, cx: &Context<Self>) -> Div {
         let c = &self.edits.conversion;
         col()
-            .gap_2()
-            .child(self.slider(0))
-            .child("Shading style")
+            .gap_0()
+            .child(self.slider(0).mt(px(20.)))
             .child(
-                wrap()
-                    .child(self.choice(
-                        "Smooth",
-                        c.dither == Dither::FloydSteinberg,
-                        |c| c.dither = Dither::FloydSteinberg,
-                        cx,
-                    ))
-                    .child(self.choice(
-                        "High contrast",
-                        c.dither == Dither::Atkinson,
-                        |c| c.dither = Dither::Atkinson,
-                        cx,
-                    ))
-                    .child(self.choice(
-                        "Patterned",
-                        c.dither == Dither::Ordered,
-                        |c| c.dither = Dither::Ordered,
-                        cx,
-                    ))
-                    .child(self.choice(
-                        "No shading",
-                        c.dither == Dither::Threshold,
-                        |c| c.dither = Dither::Threshold,
-                        cx,
-                    )),
+                row()
+                    .h(px(30.))
+                    .justify_between()
+                    .text_size(px(9.86))
+                    .text_color(rgb(MUTED))
+                    .child("Softer")
+                    .child("50 neutral")
+                    .child("Stronger"),
+            )
+            .child(
+                button(cx, "Reset to neutral", false, |s, _| {
+                    if s.edits.conversion.contrast != 50 {
+                        s.edits.conversion.contrast = 50;
+                        s.save_edits()
+                    }
+                })
+                .debug_selector(|| "conversion-neutral".into())
+                .text_size(px(13.05))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(MUTED))
+                .bg(rgb(DARK))
+                .when(c.contrast == 50, |el| el.opacity(0.45).cursor_default()),
+            )
+            .child(Self::heading("Shading style", Some(help::SHADING)).mt(px(22.)))
+            .child(
+                self.cards(rules::shade_tiles(c), rules::select_shade, cx)
+                    .mb(px(12.)),
             )
             .when(self.settings.advanced_conversion, |el| {
-                el.child("Tone tuning").child(self.choice(
-                    "Make paper white and ink black",
-                    c.auto_levels,
-                    |c| c.auto_levels ^= true,
-                    cx,
-                ))
+                el.child(self.tune(3, "Tone tuning", cx, || {
+                    col()
+                        .mt(px(12.))
+                        .gap(px(6.))
+                        .text_color(rgb(MUTED))
+                        .child("Adjust tones")
+                        .child(self.check_line(
+                            "auto-levels",
+                            "Make paper white and ink black",
+                            c.auto_levels,
+                            |c| c.auto_levels ^= true,
+                            cx,
+                        ))
+                }))
             })
     }
 
     pub(super) fn options(&self, cx: &Context<Self>) -> Div {
         let c = &self.edits.conversion;
-        let layout = match c.layout {
-            Layout::Auto => "Automatic",
-            Layout::Manga => "Manga pages",
-            Layout::Webtoon => "Long strip",
-        };
-        let direction = if c.direction == ReadDirection::RightToLeft {
-            "Right to left"
-        } else {
-            "Left to right"
-        };
-        let zoom = match c.zoom {
-            PageZoom::Fit => "Fit page".into(),
-            PageZoom::Width => "Fit width".into(),
-            PageZoom::Percent(p) => format!("{p}%"),
-        };
-        let crop = if self.ui.controls.manual {
-            "Manual crop"
-        } else if c.crop == CropMode::Margins {
-            "Trim margins"
-        } else {
-            "Keep whole"
-        };
-        let shade = match c.dither {
-            Dither::FloydSteinberg => "Smooth",
-            Dither::Atkinson => "High contrast",
-            Dither::Ordered => "Patterned",
-            Dither::Threshold => "No shading",
-        };
         let notes = [
-            format!("{layout} · {:?} · {direction}", c.orientation),
-            format!("{:?} · {zoom}", c.spread),
-            crop.into(),
-            format!("Contrast {} · {shade}", c.contrast),
+            rules::layout_summary(c),
+            rules::spreads_summary(c),
+            rules::crop_summary(c, self.has_manual_crop()),
+            rules::look_summary(c),
         ];
-        let mut options = col().gap_0().p_2().text_size(px(13.));
+        let mut options = col().gap_0().pl(px(16.)).pr(px(12.)).pt(px(4.)).pb(px(14.));
         for (i, name) in ["Layout", "Spreads and zoom", "Crop", "Look"]
             .into_iter()
             .enumerate()
         {
-            let open = self.ui.controls.open[i];
-            let header = button_base(cx, name, false, move |s, _| s.ui.controls.open[i] ^= true)
+            let controls = &self.ui.controls;
+            let open = controls.open[i];
+            let fraction = controls.progress[i];
+            let arrow = icon("chevron-down", MUTED, 15.)
+                .flex_none()
+                .with_transformation(Transformation::rotate(radians(
+                    -std::f32::consts::FRAC_PI_2 * (1. - fraction),
+                )));
+            let header = row()
+                .id(("edit-group", i))
                 .debug_selector(move || format!("edit-{name}"))
-                .bg(rgb(DARK))
-                .rounded_md()
-                .px_1()
-                .justify_start()
-                .gap_2()
-                .child(illustrations::icon(
-                    if open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    INK,
-                    15.,
-                ))
-                .child(div().flex_none().text_color(rgb(LIGHT)).child(name))
+                .h(px(40.))
+                .gap(px(8.))
+                .flex_none()
+                .px(px(2.))
+                .cursor_pointer()
+                .hover(|e| e.text_color(rgb(LIGHT)))
+                .child(arrow)
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.775))
+                        .line_height(px(16.))
+                        .child(name),
+                )
                 .when(!open, |el| {
                     el.child(
                         div()
-                            .flex_1()
                             .min_w_0()
+                            .flex_1()
                             .truncate()
                             .text_right()
-                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .text_size(px(11.31))
+                            .line_height(px(14.))
                             .child(notes[i].clone()),
                     )
-                });
+                })
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    let state = &mut s.ui.controls;
+                    state.motion[i] = Some((cx.background_executor().now(), state.progress[i]));
+                    state.open[i] ^= true;
+                    cx.notify()
+                }));
+            if i > 0 {
+                options = options.child(div().h(px(1.)).bg(rgb(THIRD)).flex_none())
+            }
             options = options.child(header);
-            if open {
+            if open || fraction > 0. {
                 let body = match i {
                     0 => self.conversion_layout(cx),
                     1 => self.spreads(cx),
                     2 => self.crop_panel(cx),
                     _ => self.look(cx),
                 };
-                options = options.child(body.p_2().flex_none());
+                let measured = controls.heights[i].clone();
+                options = options.child(
+                    col()
+                        .flex_none()
+                        .gap_0()
+                        .overflow_hidden()
+                        .when(fraction < 1., |el| el.h(px(measured.get() * fraction)))
+                        .on_children_prepainted(move |bounds, _, _| {
+                            if let Some(b) = bounds.first() {
+                                measured.set(b.size.height.into());
+                            }
+                        })
+                        .child(
+                            body.px(px(2.))
+                                .pb(px(if i == 0 { 26. } else { 14. }))
+                                .flex_none(),
+                        ),
+                );
             }
         }
         let advanced = self.settings.advanced_conversion;
@@ -472,10 +732,13 @@ impl Point {
                 },
             )
             .debug_selector(|| "conversion-advanced".into())
+            .mt(px(15.))
+            .text_color(rgb(MUTED))
+            .text_size(px(13.05))
+            .font_weight(FontWeight::MEDIUM)
             .bg(rgb(DARK))
             .border_1()
-            .border_color(rgb(THIRD))
-            .mt_3(),
+            .border_color(rgb(LINE)),
         )
     }
 }

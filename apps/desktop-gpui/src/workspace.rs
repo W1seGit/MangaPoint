@@ -6,12 +6,16 @@ use scene::*;
 mod conversion;
 #[path = "destination.rs"]
 mod destination;
+#[path = "diagrams.rs"]
+mod diagrams;
 #[path = "editor.rs"]
 mod editor;
 #[path = "presets.rs"]
 mod presets;
 #[path = "split.rs"]
 mod split;
+#[path = "zoom.rs"]
+mod zoom;
 pub use split::{DOCK, Layout};
 
 #[derive(Default)]
@@ -21,6 +25,7 @@ pub(super) struct Ui {
     split: split::Split,
     target: destination::Destination,
     controls: conversion::Controls,
+    zoom: zoom::Fields,
     preset_prompt: Option<presets::Prompt>,
     renaming: Option<String>,
     pub chapter: usize,
@@ -107,6 +112,7 @@ impl Point {
         self.reset_preview();
     }
     pub fn release_preview(&mut self) {
+        self.clear_samples();
         self.reset_preview();
         self.ui.cache = Default::default();
         self.ui.generation = 0;
@@ -536,7 +542,10 @@ impl Point {
                     ),
             );
         }
-        frame.child(panes).children(self.dividers(w, h, cx))
+        frame
+            .child(panes)
+            .children(self.dividers(w, h, cx))
+            .children(self.scrub_overlay(cx))
     }
 }
 #[cfg(test)]

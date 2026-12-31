@@ -28,6 +28,29 @@ pub struct PreviewImage {
     pub height: u32,
 }
 
+/// Small shading comparisons from the selected piece, in the same order as
+/// the Edit panel. Keep these independent of screen size and automatic trim.
+pub fn shading_samples(prepared: &Prepared, page: &PlannedPage, opts: &ProcessOptions) -> Vec<PreviewImage> {
+    use converter::process::{CropMode, Layout, Margins, SpreadMode};
+    use converter::Dither;
+    let source = converter::plan::page_source(prepared, page, opts);
+    let mut sample = opts.clone();
+    sample.width = 96;
+    sample.height = 160;
+    sample.layout = Layout::Manga;
+    sample.crop = CropMode::Full;
+    sample.margins = Margins::default();
+    sample.spread = SpreadMode::Fit;
+    [Dither::FloydSteinberg, Dither::Atkinson, Dither::Ordered, Dither::Threshold]
+        .into_iter()
+        .filter_map(|dither| {
+            sample.dither = dither;
+            let levels = process_page(&source, &sample);
+            levels.first().and_then(|first| levels_to_previews(std::slice::from_ref(first)).pop())
+        })
+        .collect()
+}
+
 /// Inspect a downloaded page without reading its entire contents or decoding pixels.
 /// Library page names can have a generic extension, so sniff the file format.
 pub fn saved_dimensions(path: &std::path::Path) -> Option<(u32, u32)> {

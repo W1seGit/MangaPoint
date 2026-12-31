@@ -20,12 +20,12 @@ struct PageImages {
 }
 #[derive(Default)]
 pub(super) struct Editor {
-    sheet: Option<Arc<preview::Sheet>>,
+    pub(super) sheet: Option<Arc<preview::Sheet>>,
     chapter: String,
     pages: BTreeMap<usize, PageImages>,
     artwork: BTreeMap<Art, (Arc<Image>, f32)>,
     thumbs: BTreeMap<usize, Arc<Image>>,
-    retired: Vec<Arc<Image>>,
+    pub(super) retired: Vec<Arc<Image>>,
     work: Option<Task<()>>,
     rows: ScrollHandle,
     rail: ScrollHandle,
@@ -36,10 +36,10 @@ pub(super) struct Editor {
     page_width: f32,
     columns: usize,
     overview: bool,
-    zoom: Zoom,
+    pub(super) zoom: Zoom,
     jump: Option<Entity<InputState>>,
     displayed: Option<usize>,
-    follow: bool,
+    pub(super) follow: bool,
     last_top: f32,
 }
 fn visible(start: f32, height: f32, stride: f32, n: usize) -> Range<usize> {
@@ -659,40 +659,7 @@ impl Point {
                 s.apply_crop(Some(s.crop))
             }));
         }
-        let zoom = match ed.zoom {
-            Zoom::Fit => "Fit page".to_string(),
-            Zoom::Width => "Fit width".to_string(),
-            Zoom::Custom(p) => format!("{p}%"),
-        };
-        let increment = |more: bool| {
-            move |s: &mut Point, _: &mut Context<Point>| {
-                let e = &mut s.ui.editor;
-                let base = s.ui.dimensions.unwrap_or((480, 800)).0.max(1) as f32;
-                let p = (100. * e.page_width / base).round() as i32 + if more { 25 } else { -25 };
-                e.zoom = Zoom::Custom(
-                    p.clamp(Zoom::MIN_PERCENT as i32, Zoom::MAX_PERCENT as i32) as u16
-                );
-            }
-        };
-        toolbar = toolbar
-            .child(button(cx, "−", false, increment(false)).px_2())
-            .child(
-                button(cx, zoom, false, |s, _| {
-                    let e = &mut s.ui.editor;
-                    e.zoom = if e.zoom == Zoom::Fit {
-                        Zoom::Width
-                    } else {
-                        Zoom::Fit
-                    };
-                })
-                .px_3()
-                .debug_selector(|| "preview-fit".into()),
-            )
-            .child(
-                button(cx, "+", false, increment(true))
-                    .px_2()
-                    .debug_selector(|| "preview-zoom".into()),
-            );
+        toolbar = toolbar.child(self.zoom_field(zoom::Target::Preview, cx));
         let mut rail = div().relative().w_full().h(px(count as f32 * 132.));
         if !ed.overview {
             for i in ed.small.clone() {

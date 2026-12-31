@@ -587,31 +587,10 @@ pub fn schedule_preview(state: AppState, delay_ms: u64) {
                             ))
                         .then(|| pipeline::render_source_preview(&prepared, &page, &opts));
                         let samples = if is_selected {
-                            let source = converter::plan::page_source(&prepared, &page, &opts);
-                            [
-                                converter::Dither::FloydSteinberg,
-                                converter::Dither::Atkinson,
-                                converter::Dither::Ordered,
-                                converter::Dither::Threshold,
-                            ]
-                            .into_iter()
-                            .map(|dither| {
-                                let mut sample_opts = opts.clone();
-                                sample_opts.width = 96;
-                                sample_opts.height = 160;
-                                sample_opts.layout = converter::process::Layout::Manga;
-                                sample_opts.crop = converter::process::CropMode::Full;
-                                sample_opts.margins = converter::process::Margins::default();
-                                sample_opts.spread = converter::process::SpreadMode::Fit;
-                                sample_opts.dither = dither;
-                                let levels =
-                                    converter::process::process_page(&source, &sample_opts);
-                                pipeline::levels_to_previews(&levels)
-                                    .first()
-                                    .map(|image| shot(image).url)
-                                    .unwrap_or_default()
-                            })
-                            .collect::<Vec<_>>()
+                            pipeline::preview::shading_samples(&prepared, &page, &opts)
+                                .iter()
+                                .map(|image| shot(image).url)
+                                .collect()
                         } else {
                             Vec::new()
                         };

@@ -236,6 +236,15 @@ impl Cache {
 }
 
 impl Sheet {
+    pub fn shading_samples(&self, index: usize) -> Vec<PreviewImage> {
+        if self.color {
+            return Vec::new();
+        }
+        self.plan.pages.get(index).map_or_else(Vec::new, |page| {
+            pipeline::preview::shading_samples(&self.prepared, page, &self.opts)
+        })
+    }
+
     pub fn thumbnail(&self, index: usize) -> Result<PreviewImage> {
         let planned = self.plan.pages.get(index).context("No page to preview")?;
         let key = pipeline::crop_page_key(planned);
@@ -355,6 +364,14 @@ mod tests {
         assert_eq!(first.count, 2);
         let sheet = first.sheet.as_ref().unwrap();
         assert_eq!(sheet.thumbnail(0)?, first.thumb.clone().unwrap());
+        let shading = sheet.shading_samples(0);
+        assert_eq!(shading.len(), 4);
+        assert!(
+            shading
+                .iter()
+                .all(|img| img.width == 96 && img.height == 160 && img.mime == "image/png")
+        );
+        assert!(sheet.shading_samples(first.count).is_empty());
         let neighbor = sheet.draw(1, None)?;
         assert_eq!(neighbor.thumb.unwrap(), sheet.thumbnail(1)?);
         assert_ne!(neighbor.key, first.key);
@@ -396,6 +413,7 @@ mod tests {
         let color = cache.render(&files, request(0, opts.clone()))?;
         assert_eq!(color.output.mime, "image/jpeg");
         let sheet = color.sheet.unwrap();
+        assert!(sheet.shading_samples(0).is_empty());
         for art in [Art::Original(0), Art::Piece(0)] {
             assert_eq!(sheet.artwork(art)?.mime, "image/jpeg");
         }

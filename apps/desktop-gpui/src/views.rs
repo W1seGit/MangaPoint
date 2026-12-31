@@ -395,7 +395,10 @@ impl Point {
                 }
                 if s.page == Export
                     && e.keystroke.key == "escape"
-                    && (s.close_drive_menu() || s.close_preset_prompt() || s.close_overview())
+                    && (s.close_zoom(window, cx)
+                        || s.close_drive_menu()
+                        || s.close_preset_prompt()
+                        || s.close_overview())
                 {
                     cx.stop_propagation();
                     cx.notify();
@@ -495,6 +498,7 @@ impl Point {
             self.ensure_preview(cx);
             self.sync_panels(w, h, window);
             self.sync_page_editor(w, h, window, cx);
+            self.sync_zooms(window, cx);
             self.sync_conversion(window, cx);
             return root
                 .child(
