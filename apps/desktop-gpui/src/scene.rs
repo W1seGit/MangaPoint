@@ -80,8 +80,16 @@ pub fn button(
     click: impl Fn(&mut Point, &mut Context<Point>) + 'static,
 ) -> Stateful<Div> {
     let text = text.into();
+    button_base(cx, text.clone(), active, click).child(text)
+}
+pub fn button_base(
+    cx: &Context<Point>,
+    id: impl Into<SharedString>,
+    active: bool,
+    click: impl Fn(&mut Point, &mut Context<Point>) + 'static,
+) -> Stateful<Div> {
     div()
-        .id(text.clone())
+        .id(id.into())
         .cursor_pointer()
         .flex_none()
         .flex()
@@ -105,7 +113,6 @@ pub fn button(
             click(s, cx);
             cx.notify()
         }))
-        .child(text)
 }
 impl Point {
     pub fn time(&self) -> f32 {

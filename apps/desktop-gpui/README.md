@@ -10,6 +10,8 @@ The native build has its own profile next to the original app's profile. On Linu
 
 ## Using this build
 
+On a fresh profile, setup walks through engine installation, optional sources and reader selection. Installation starts only when you click Install the engine. Expect a download of about 340 MB. Reopen setup with `cargo run --locked -p mangapoint-gpui -- --onboarding`.
+
 - Open Library to import files or a directory. Click a card for its chapters. The reader remembers zoom and reading direction per book. Click either edge or use the arrow keys to turn pages. Home and End jump to the first and last page of a chapter. Use + and − to zoom, 0 to reset, H to toggle controls when allowed, F for fullscreen and Escape to close a panel or return to the book.
 - Sources offers the Suwayomi installation and built-in source extensions. Search queries installed English-language sources. Select individual chapters or enter a range such as `1-12, 15, 20-`.
 - In Settings → Your reader, search for a device or save custom dimensions. In Export select chapters, a preset and an output format. At widths below 1080 logical pixels, switch between Preview, Edit and Send to using the tabs at the top.
@@ -24,7 +26,7 @@ Run the normal suite from the workspace root.
 cargo test --locked -p mangapoint-gpui
 ```
 
-The debug suite includes GPUI interaction tests for dock navigation and label bounds, typing and submitting a search, and turning pages with the mouse and keyboard. GPUI routes simulated input to its in-process test windows. No display server, GPU, live profile, or source setup is needed for these tests. Use the filter `ui_tests` to run only the UI tests.
+The debug suite includes GPUI interaction tests for setup, reader selection, dock navigation and label bounds, typing and submitting a search, and turning pages with the mouse and keyboard. GPUI routes simulated input to its in-process test windows. No display server, GPU, live profile, or source setup is needed for these tests. Use the filter `ui_tests` to run only the UI tests.
 
 ### Optional offscreen screenshots on Linux
 
@@ -32,7 +34,7 @@ The debug suite includes GPUI interaction tests for dock navigation and label bo
 cargo test --locked -p mangapoint-gpui offscreen_screenshots -- --ignored --nocapture
 ```
 
-This uses GPUI's headless wgpu renderer and the app's fonts. It needs a compatible graphics adapter and drivers. It saves nine screens at 840 × 900 and 1440 × 900 in a printed temporary directory. The test checks dimensions, nonblank output and preview readiness. Review the PNGs to assess appearance. These tests use a sample library and reduced motion.
+This uses GPUI's headless wgpu renderer and the app's fonts. It needs a compatible graphics adapter and drivers. It saves thirteen screens at 840 × 900 and 1440 × 900 in a printed temporary directory. The test checks dimensions, nonblank output and preview readiness. Review the PNGs to assess appearance. These tests use a sample library and reduced motion.
 
 ### Optional Linux integration walkthrough
 
@@ -49,4 +51,4 @@ It checks the screen sequence, sample import, reader pages and export preview. T
 
 ## Remaining migration work
 
-See [the migration plan](../../docs/plans/gpui-desktop.md). The current build is for development. Layout and motion still differ on several screens. It lacks the original guided setup, full source management and ranking controls, advanced reader modes and gestures, per-page editing, multi-book planning, full task recovery, update and notification flows, and release packaging. The service serializes long-running jobs. Reading, searching and exporting concurrently still need work. Live extensions, reader delivery, cross-platform rendering and upgrade paths need testing.
+See [the migration plan](../../docs/plans/gpui-desktop.md). The current build is for development. Layout and motion still differ on several screens. It lacks full source management and ranking controls, advanced reader modes and gestures, per-page editing, multi-book planning, full task recovery, update and notification flows, and release packaging. The service serializes long-running jobs. Reading, searching and exporting concurrently still need work. Live extensions, reader delivery, cross-platform rendering and upgrade paths need testing.

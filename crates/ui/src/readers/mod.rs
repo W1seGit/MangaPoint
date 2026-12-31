@@ -11,26 +11,9 @@ use reader_form::ReaderForm;
 
 use crate::widgets::Icon;
 use crate::host::use_ui;
-use device_profiles::Firmware;
 use dioxus::prelude::*;
-use library::ReaderSetup;
-
-/// How a reader starts out: the file types it opens and the firmware it runs,
-/// from what is known of it. A reader of your own opens what MangaPoint makes
-/// and runs its own firmware until you say otherwise.
-pub(super) fn default_setup_for(id: &str) -> ReaderSetup {
-    match device_profiles::known_info(id) {
-        Some(info) => ReaderSetup {
-            formats: info.formats.iter().map(|f| f.to_string()).collect(),
-            firmware: if info.crosspoint { Firmware::CrossPoint } else { Firmware::Stock },
-            ..ReaderSetup::default()
-        },
-        None => ReaderSetup {
-            firmware: Firmware::Stock,
-            ..ReaderSetup::default()
-        },
-    }
-}
+mod profiles;
+use profiles::default_setup_for;
 
 #[component]
 pub fn ReadersEditor() -> Element {

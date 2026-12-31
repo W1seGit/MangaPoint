@@ -1,6 +1,7 @@
 //! GPUI's in-process test platform has its own windows, input and clipboard.
 use super::{Page, Point, Root};
 use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, px};
+use library::SetupStep;
 
 fn test_view(window: &mut gpui::Window, cx: &mut gpui::App) -> Entity<Point> {
     // No worker, network access, user profile, or wall-clock page transitions.
@@ -8,6 +9,7 @@ fn test_view(window: &mut gpui::Window, cx: &mut gpui::App) -> Entity<Point> {
     let (_, rx) = async_channel::unbounded();
     let settings = library::Settings {
         animations: library::Animations::Snappy,
+        setup_step: library::SetupStep::Done,
         ..Default::default()
     };
     cx.new(|cx| Point::new(window, cx, tx, rx, settings))
@@ -70,6 +72,100 @@ fn search_keeps_typed_query_during_source_setup(cx: &mut TestAppContext) {
         assert_eq!(app.page, Page::Search);
         assert_eq!(app.query.read(cx).value().as_ref(), "manga");
     });
+}
+
+fn setup_fixture(s: &mut Point, step: SetupStep) {
+    s.settings.setup_step = step;
+    s.setup = super::setup::Setup::new(step);
+    s.installed = step != SetupStep::Engine;
+    s.offers = sources::DEFAULTS
+        .iter()
+        .map(|default| sources::Offer {
+            default,
+            installed: false,
+            available: true,
+            choice: None,
+        })
+        .collect();
+}
+
+#[gpui::test]
+fn setup_preserves_progress_and_device_defaults(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            setup_fixture(s, SetupStep::Engine);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("setup-Install the engine").is_some());
+    assert!(cx.debug_bounds("setup-Next").is_none());
+    assert!(cx.debug_bounds("dock-Search").is_none());
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.installed = true;
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "setup-Next");
+    click(cx, "setup-Next");
+    click(cx, "setup-Back");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.setup.step, SetupStep::Sources);
+        assert_eq!(s.settings.setup_step, SetupStep::Reader);
+    });
+    click(cx, "setup-Next");
+    click(cx, "reader-name");
+    cx.simulate_input("kobo");
+    cx.simulate_keystrokes("down enter");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.settings.devices().len(), 1);
+        assert_eq!(
+            s.settings.reader_setup().firmware,
+            device_profiles::Firmware::Stock
+        );
+        assert!(s.settings.device_profile().name.contains("Kobo"));
+    });
+    click(cx, "setup-Finish");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).settings.setup_step),
+        SetupStep::Done
+    );
+    assert!(cx.debug_bounds("dock-Search").is_some());
+}
+
+#[test]
+fn recommended_install_excludes_browser_skipped_and_missing_sources() {
+    let mut offer = sources::Offer {
+        default: sources::DEFAULTS
+            .iter()
+            .find(|d| d.requires == sources::Requires::Nothing)
+            .unwrap(),
+        available: true,
+        installed: false,
+        choice: None,
+    };
+    assert!(super::service::recommended_offer(&offer));
+    offer.installed = true;
+    assert!(!super::service::recommended_offer(&offer));
+    offer.installed = false;
+    offer.available = false;
+    assert!(!super::service::recommended_offer(&offer));
+    offer.available = true;
+    offer.choice = Some(library::Choice::Skip);
+    assert!(!super::service::recommended_offer(&offer));
+    offer.choice = None;
+    if let Some(browser) = sources::DEFAULTS
+        .iter()
+        .find(|d| d.requires == sources::Requires::Browser)
+    {
+        offer.default = browser;
+        assert!(!super::service::recommended_offer(&offer));
+    }
 }
 
 fn sample(s: &mut Point, dir: &std::path::Path) {
@@ -163,6 +259,28 @@ fn offscreen_screenshots() -> anyhow::Result<()> {
         cx.simulate_window_scale_factor_change(window.into(), 1.);
         let view = view.unwrap();
         let dir = tempfile::tempdir()?;
+        for step in [
+            SetupStep::Engine,
+            SetupStep::Sources,
+            SetupStep::Reader,
+            SetupStep::Done,
+        ] {
+            cx.update(|cx| {
+                view.update(cx, |s, cx| {
+                    setup_fixture(s, step);
+                    if step == SetupStep::Done {
+                        s.go(Page::Library);
+                    }
+                    cx.notify()
+                })
+            });
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+            let image = cx.capture_screenshot(window.into())?;
+            image.save(output.path().join(format!("{width}-Setup-{step:?}.png")))?;
+        }
         cx.update(|cx| view.update(cx, |s, _| sample(s, dir.path())));
         for page in [
             Page::Search,

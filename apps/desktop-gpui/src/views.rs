@@ -20,11 +20,16 @@ impl Point {
                 })),
         );
         if self.db.series.is_empty() {
-            return content.child(
-                panel().child(
-                    "Your library is empty. Import a book or download chapters from Search.",
-                ),
-            );
+            let ms = if self.settings.animations == library::Animations::Clean {
+                self.started.elapsed().as_millis() as u64
+            } else {
+                0
+            };
+            return content.size_full().child(div().id("empty-library").flex_1().min_h_0().overflow_y_scroll().child(col().min_h_full().items_center().justify_center().text_center()
+                .child(illustrations::shelf(ms))
+                .child(label("Your library is empty"))
+                .child(div().max_w(px(500.)).text_color(rgb(0x817f7f)).child("Find a series and add it to your library. You can download its chapters now or whenever you like."))
+                .child(row().id("empty-actions").child(button(cx,"Find a series",true,|s,_|s.go(Search))).child(button(cx,"Import files",false,|s,cx|s.file_dialog(false,false,cx))))));
         }
         let term = self.filter.read(cx).value().to_lowercase();
         let mut indices: Vec<_> = self
@@ -436,36 +441,8 @@ impl Point {
         if self.offers.is_empty() {
             v=v.child(panel().child(label(if self.installed{"Choose your sources"}else{"Install the catalog engine"})).child("MangaPoint uses Suwayomi to search and download chapters. Initial setup downloads the engine (about 340 MB) and adds the Keiyoushi extension store. You choose which extensions to install. You can also read and convert local books without installing anything.").child(wrap().child(button(cx,"Choose your reader",false,|s,_|{s.ui.section=0;s.go(Settings)})).child(button(cx,"Open Library",false,|s,_|s.go(Library)))))
         }
-        for o in &self.offers {
-            let id = o.default.id;
-            let installed = o.installed;
-            v = v.child(
-                row()
-                    .id(id)
-                    .bg(rgb(SUB))
-                    .p_4()
-                    .rounded_xl()
-                    .child(
-                        col()
-                            .flex_1()
-                            .child(o.default.name)
-                            .child(o.default.description),
-                    )
-                    .when(installed || o.available, |el| {
-                        el.child(button(
-                            cx,
-                            if installed { "Remove" } else { "Install" },
-                            !installed,
-                            move |s, _| {
-                                s.send(
-                                    Command::Sources(Some((id.into(), !installed))),
-                                    "Updating sources…",
-                                )
-                            },
-                        ))
-                    })
-                    .when(!installed && !o.available, |el| el.child("Unavailable")),
-            );
+        if !self.offers.is_empty() {
+            v = v.child(self.source_choices(false, 0., cx));
         }
         v
     }
@@ -632,11 +609,14 @@ impl Point {
 }
 impl Render for Point {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.tick(window);
         let size = window.viewport_size();
         let w = f32::from(size.width);
         self.library_width = w - 72.;
         let h = f32::from(size.height);
+        if self.setup.active() {
+            return self.onboarding(w, h, window, cx);
+        }
+        self.tick(window);
         let idle = self.page == Search && self.hits.is_empty();
         if idle && self.time() < 1.2 {
             window.request_animation_frame();

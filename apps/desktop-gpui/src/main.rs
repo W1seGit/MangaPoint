@@ -4,10 +4,14 @@
 mod chapter_rules;
 mod crop;
 mod dock;
+mod illustrations;
 mod preferences;
+#[path = "../../../crates/ui/src/readers/profiles.rs"]
+mod profiles;
 mod reader;
 mod scene;
 mod service;
+mod setup;
 #[cfg(all(test, debug_assertions))]
 mod ui_tests;
 mod views;
@@ -41,6 +45,7 @@ fn quantity(n: usize, name: &str) -> String {
 }
 
 struct Point {
+    setup: setup::Setup,
     reader_focus: FocusHandle,
     focus_reader_on_entry: bool,
     motion: dock::Motion,
@@ -105,8 +110,10 @@ impl Point {
             .map(|hint| cx.new(|cx| InputState::new(window, cx).placeholder(hint)));
         let preset_name = cx.new(|cx| InputState::new(window, cx).placeholder("New preset name"));
         let device_query = cx.new(|cx| InputState::new(window, cx).placeholder("Find a reader"));
-        cx.subscribe(&device_query, |_, _, e: &InputEvent, cx| {
+        cx.subscribe(&device_query, |s, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
+                s.setup.highlight = 0;
+                s.setup.list.scroll_to_item(0);
                 cx.notify()
             }
         })
@@ -216,6 +223,18 @@ impl Point {
         cx.spawn(async move |this, cx| {
             loop {
                 let Ok(delay) = this.update(cx, |s, cx| {
+                    if s.setup.active() && s.settings.animations == library::Animations::Clean {
+                        let ms = s.started.elapsed().as_millis() as u64;
+                        cx.notify();
+                        return s.setup.next_frame(ms);
+                    }
+                    if s.page == Library
+                        && s.db.series.is_empty()
+                        && s.settings.animations == library::Animations::Clean
+                    {
+                        cx.notify();
+                        return 3000 - s.started.elapsed().as_millis() as u64 % 3000;
+                    }
                     if s.page != Search
                         || !s.hits.is_empty()
                         || s.settings.animations != library::Animations::Clean
@@ -239,6 +258,7 @@ impl Point {
         })
         .detach();
         Self {
+            setup: setup::Setup::new(settings.setup_step),
             reader_focus: cx.focus_handle(),
             focus_reader_on_entry: false,
             motion: Default::default(),
@@ -320,7 +340,20 @@ impl Point {
                 }
                 self.save_queue();
             }
-            Event::Installed(ready) => self.installed = ready,
+            Event::Installed(ready) => {
+                self.installed = ready;
+                if ready && !self.busy && self.setup.step == library::SetupStep::Engine {
+                    self.installed = false;
+                    self.send(Command::StartEngine, "Starting Suwayomi…");
+                } else if self.setup.step == library::SetupStep::Sources && !self.busy {
+                    if ready {
+                        self.send(Command::Sources(None), "Loading sources…");
+                    } else {
+                        self.setup.step = library::SetupStep::Engine;
+                    }
+                }
+            }
+            Event::EngineProgress(percent) => self.setup.percent = percent,
             Event::Presets(presets) => self.presets = presets,
             Event::Offers(items) => {
                 self.installed = true;
@@ -386,6 +419,9 @@ impl Point {
         };
         match device_profiles::DeviceProfile::custom(&self.settings.custom_devices, &name, w, h) {
             Ok(profile) => {
+                self.settings
+                    .reader_setups
+                    .insert(profile.id.clone(), profiles::default_setup_for(&profile.id));
                 self.settings.device = profile.id.clone();
                 self.settings.custom_devices.push(profile);
                 self.save();
@@ -654,7 +690,7 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                let settings = library::JsonFile::new(service::paths().settings_file()).load();
+                let settings = setup::load_settings(&service::paths());
                 let view = cx.new(|cx| Point::new(window, cx, tx, updates, settings));
                 cx.new(|cx| Root::new(view, window, cx))
             },

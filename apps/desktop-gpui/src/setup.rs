@@ -1,0 +1,559 @@
+//! First-run navigation remembers the furthest step reached, even while looking back.
+use super::*;
+use illustrations::icon;
+use library::SetupStep::{self, Done, Engine};
+use scene::*;
+const MUTED: u32 = 0x817f7f;
+const STEPS: [SetupStep; 4] = [Engine, SetupStep::Sources, SetupStep::Reader, Done];
+
+fn index(step: SetupStep) -> usize {
+    STEPS.iter().position(|s| *s == step).unwrap()
+}
+
+pub fn load_settings(paths: &library::AppPaths) -> library::Settings {
+    let mut settings = library::JsonFile::<library::Settings>::new(paths.settings_file()).load();
+    settings.list_old_readers();
+    // Native builds predating this flow wrote the default Engine step even after importing.
+    if settings.setup_step == Engine && paths.library_file().is_file() {
+        settings.setup_step = Done;
+    }
+    if std::env::args().any(|a| a == "--onboarding")
+        || std::env::var_os("MANGAPOINT_ONBOARDING").is_some()
+    {
+        settings.setup_step = Engine;
+    }
+    #[cfg(debug_assertions)]
+    if std::env::var_os("MANGAPOINT_NATIVE_SMOKE").is_some()
+        && std::env::var_os("MANGAPOINT_HOME").is_some()
+    {
+        settings.setup_step = Done;
+    }
+    settings
+}
+pub struct Setup {
+    pub step: SetupStep,
+    slide: Option<(SetupStep, Instant)>,
+    pub percent: Option<u8>,
+    pub highlight: usize,
+    pub list: ScrollHandle,
+    focus: bool,
+    pub browser_prompt: Option<&'static str>,
+}
+impl Setup {
+    pub fn new(step: SetupStep) -> Self {
+        Self {
+            step,
+            slide: None,
+            percent: None,
+            highlight: 0,
+            list: ScrollHandle::new(),
+            focus: step == SetupStep::Reader,
+            browser_prompt: None,
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.step != Done
+    }
+    pub fn next_frame(&self, ms: u64) -> u64 {
+        if self.step == SetupStep::Sources {
+            let blink = ms % 7000;
+            (3000 - ms % 3000).min(if blink < 6440 {
+                6440 - blink
+            } else if blink < 6720 {
+                6720 - blink
+            } else {
+                7000 - blink
+            })
+        } else {
+            (500 - ms % 500).min(700 - ms % 700).min(200 - ms % 200)
+        }
+    }
+}
+fn help(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_color(rgb(MUTED))
+        .text_center()
+        .text_size(px(16.))
+        .line_height(px(24.))
+        .max_w(px(600.))
+        .child(text.into())
+}
+fn heading(text: &'static str) -> Div {
+    label(text).text_center().text_size(px(30.4))
+}
+fn step_body() -> Div {
+    col().w_full().items_center().gap_2()
+}
+fn action(
+    cx: &Context<Point>,
+    name: &'static str,
+    icon_name: &'static str,
+    primary: bool,
+    click: impl Fn(&mut Point, &mut Context<Point>) + 'static,
+) -> Stateful<Div> {
+    let i = icon(icon_name, if primary { DARK } else { INK }, 15.);
+    let mut b = button_base(cx, name, primary, click)
+        .debug_selector(|| format!("setup-{name}"))
+        .gap_2()
+        .h(px(38.))
+        .text_size(px(15.))
+        .font_weight(FontWeight::SEMIBOLD);
+    if name == "Back" {
+        b = b.bg(transparent_black()).child(i).child(name)
+    } else if name == "Install the engine" {
+        b = b.child(i).child(name).h(px(44.)).mt_4().px(px(22.))
+    } else {
+        b = b.child(name).child(i)
+    }
+    b
+}
+impl Point {
+    fn change_step(&mut self, forward: bool) {
+        let previous = self.setup.step;
+        if self.busy
+            || self.setup.slide.is_some()
+            || (previous == Engine && (!self.installed || !forward))
+            || previous == Done
+        {
+            return;
+        }
+        let next = STEPS[if forward {
+            index(previous) + 1
+        } else {
+            index(previous) - 1
+        }];
+        if previous == SetupStep::Sources && forward && self.offers.iter().any(|o| o.installed) {
+            let _ = self
+                .tx
+                .try_send((Command::FinishSources, CancelFlag::new()));
+        }
+        if index(next) > index(self.settings.setup_step) {
+            self.settings.setup_step = next;
+            self.save();
+        }
+        self.setup.step = next;
+        self.setup.browser_prompt = None;
+        self.setup.focus = next == SetupStep::Reader;
+        self.status.clear();
+        self.started = Instant::now();
+        if next == Done {
+            self.go(Search);
+            return;
+        }
+        if self.settings.animations == library::Animations::Clean {
+            self.setup.slide = Some((previous, self.started));
+        }
+        if next == SetupStep::Sources && self.offers.is_empty() {
+            self.send(Command::Sources(None), "Loading sources…");
+        }
+    }
+
+    fn engine_step(&self, cx: &Context<Self>) -> Div {
+        let mut body = step_body();
+        if self.busy {
+            body = body
+                .child(heading("Getting the engine ready"))
+                .child(help(self.status.clone()));
+            if let Some(percent) = self.setup.percent {
+                body = body.child(
+                    div()
+                        .w(px(420.))
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(rgb(SUB))
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(INK))
+                                .w(relative(percent as f32 / 100.)),
+                        ),
+                );
+            }
+            body.child(
+                help("This only happens once. You can leave the window open and come back.")
+                    .text_sm(),
+            )
+        } else if self.installed {
+            body.child(heading("The engine is ready"))
+                .child(help("Nothing more to install."))
+        } else {
+            body.child(heading("Install the catalog engine"))
+             .child(help("MangaPoint finds manga and downloads chapters through a helper program, the catalog engine (Suwayomi). Searching and downloading cannot work without it. It is a one-time 340 MB download from GitHub, kept in MangaPoint’s own folder, that only runs while the app is open.").max_w(px(480.)))
+             .child(action(cx,"Install the engine","download",true,|s,_|{
+                 s.setup.percent=None;
+                 s.send(Command::StartEngine,"Preparing…")
+             }))
+        }
+    }
+
+    pub fn source_choices(&self, onboarding: bool, height: f32, cx: &Context<Self>) -> Div {
+        let mut body = col().gap_2().w_full().max_w(px(780.));
+        if self.offers.is_empty() {
+            if self.busy {
+                return body.child(help(self.status.clone()));
+            }
+            return body.child(button(cx, "Retry loading sources", false, |s, _| {
+                s.send(Command::Sources(None), "Loading sources…")
+            }));
+        }
+        let pending = self.offers.iter().any(service::recommended_offer);
+        let name = if self.busy {
+            self.status.clone()
+        } else if pending {
+            "Install all recommended".into()
+        } else if self.offers.iter().any(|o| o.installed) {
+            "All recommended sources are installed".into()
+        } else {
+            "Nothing left to install".into()
+        };
+        body = body.child(
+            button(cx, name, false, |s, _| {
+                if s.offers.iter().any(service::recommended_offer) {
+                    s.send(Command::InstallRecommended, "Installing…");
+                }
+            })
+            .h(px(40.))
+            .when(!pending || self.busy, |el| el.opacity(0.55)),
+        );
+        if let Some(id) = self.setup.browser_prompt {
+            body=body.child(col().p_4().rounded_xl().bg(rgb(SUB))
+                .child("This source needs browser support. Enable it and restart the catalog engine to install this source?")
+                .child(row().child(button(cx,"Cancel",false,|s,_|s.setup.browser_prompt=None))
+                .child(button(cx,"Enable and install",true,move |s,_|{
+                    if s.busy{return;}
+                    s.setup.browser_prompt=None;
+                    s.settings.browser_support=true;s.save();
+                    s.send(Command::Sources(Some((id.into(),true))),"Installing…")
+                }))));
+        }
+        let mut rows = col().gap_0();
+        for offer in &self.offers {
+            let installed = offer.installed;
+            let src = offer.default;
+            let browser = src.requires == sources::Requires::Browser;
+            let badge = if installed {
+                "Installed"
+            } else if !offer.available {
+                "Not offered right now"
+            } else if offer.choice == Some(library::Choice::Skip) {
+                "Skipped"
+            } else {
+                ""
+            };
+            rows = rows.child(
+                row()
+                    .id(src.id)
+                    .p_3()
+                    .gap_4()
+                    .rounded_lg()
+                    .hover(|e| e.bg(rgb(DARK)))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                row()
+                                    .flex_wrap()
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(src.name))
+                                    .when(browser, |r| {
+                                        r.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0xdeb474))
+                                                .child("Needs browser support"),
+                                        )
+                                    })
+                                    .when(!badge.is_empty(), |r| {
+                                        r.child(
+                                            div()
+                                                .text_xs()
+                                                .rounded_full()
+                                                .px_2()
+                                                .bg(rgb(SUB))
+                                                .child(badge),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(MUTED))
+                                    .child(src.description),
+                            ),
+                    )
+                    .when(
+                        (!installed && offer.available) || (installed && !onboarding),
+                        |r| {
+                            r.child(
+                                button(
+                                    cx,
+                                    if installed { "Remove" } else { "Install" },
+                                    !installed,
+                                    move |s, _| {
+                                        if s.busy {
+                                            return;
+                                        }
+                                        if !installed && browser && !s.settings.browser_support {
+                                            s.setup.browser_prompt = Some(src.id);
+                                            return;
+                                        }
+                                        s.send(
+                                            Command::Sources(Some((src.id.into(), !installed))),
+                                            "Updating sources…",
+                                        )
+                                    },
+                                )
+                                .when(self.busy, |e| e.opacity(0.5)),
+                            )
+                        },
+                    ),
+            );
+        }
+        if onboarding {
+            body.child(
+                div()
+                    .id("setup-sources")
+                    .max_h(px((height - 600.).clamp(180., 340.)))
+                    .overflow_y_scroll()
+                    .child(rows),
+            )
+        } else {
+            body.child(rows)
+        }
+    }
+
+    fn step_contents(&self, step: SetupStep, ms: u64, h: f32, cx: &Context<Self>) -> Div {
+        let mut body = step_body();
+        match step{
+            Engine=>body=body.child(illustrations::walker(ms,520.)).child(self.engine_step(cx)),
+            SetupStep::Sources=>body=body.child(illustrations::browsing(ms,520.)).child(heading("Choose your sources"))
+                .child(help("Sources are the websites MangaPoint searches. Pick the ones you want. You can change this any time in Sources. These all passed our full test (search, chapters and page images) when we last checked."))
+                .child(self.source_choices(true,h,cx)),
+            SetupStep::Reader=>{
+                let readers=self.settings.devices();
+                body=body.child(illustrations::walker(ms,520.)).child(heading("Choose your reader"))
+                .child(help("Pages are made at the size of your reader’s screen. Search for it, or type a name to add one of your own. You can add, change or remove readers any time in Settings."))
+                .child(row().flex_wrap().w(px(340.)).children(readers.iter().map(|d|row().gap_1().rounded_full().px_3().py_1().bg(rgb(INK)).text_color(rgb(DARK)).child(icon("check",DARK,13.)).child(d.name.clone()))))
+                .child(div().w(px(340.)).min_h(px(300.)).child(self.reader_adder(cx)));
+            }
+            Done=>{}
+        }
+        if !self.busy && !self.status.is_empty() && step == self.setup.step {
+            body = body.child(help(self.status.clone()).text_color(rgb(0xf39a83)));
+        }
+        body
+    }
+    pub fn onboarding(
+        &mut self,
+        w: f32,
+        h: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let step = self.setup.step;
+        let full = self.settings.animations == library::Animations::Clean;
+        let ms = if full {
+            self.started.elapsed().as_millis() as u64
+        } else {
+            0
+        };
+        let elapsed = self
+            .setup
+            .slide
+            .map_or(1., |(_, start)| start.elapsed().as_secs_f32() / 0.6);
+        if elapsed >= 1. {
+            self.setup.slide = None;
+        } else {
+            window.request_animation_frame();
+        }
+        if self.setup.focus && self.setup.slide.is_none() {
+            self.setup.focus = false;
+            window.focus(&self.device_query.focus_handle(cx), cx);
+        }
+        let area = |screen: SetupStep, x: f32| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w_full()
+                .left(px(x))
+                .id(("step", index(screen)))
+                .overflow_y_scroll()
+                .child(
+                    col()
+                        .min_h_full()
+                        .items_center()
+                        .justify_center()
+                        .px(px(28.))
+                        .pt(px(28.))
+                        .pb_3()
+                        .child(self.step_contents(screen, ms, h, cx)),
+                )
+        };
+        let mut stage = div().relative().flex_1().min_h_0().overflow_hidden();
+        let mut dx = 0.;
+        if let Some((previous, _)) = self.setup.slide {
+            let dir = if index(previous) < index(step) {
+                1.
+            } else {
+                -1.
+            };
+            let p = ease(elapsed, [0.65, 0., 0.35, 1.]);
+            stage = stage.child(area(previous, -w * dir * p));
+            dx = w * dir * (1. - p);
+        }
+        stage = stage
+            .child(area(step, dx))
+            .when(self.setup.slide.is_some(), |el| {
+                el.child(div().absolute().inset_0().occlude())
+            });
+        let mut nav = row()
+            .w_full()
+            .max_w(px(1240.))
+            .px(px(28.))
+            .pt(px(14.))
+            .pb(px(26.))
+            .flex_none();
+        if step != Engine {
+            nav = nav.child(action(cx, "Back", "arrow-left", false, |s, _| {
+                s.change_step(false)
+            }));
+        }
+        nav = nav.child(div().flex_1());
+        if step != Engine || self.installed {
+            let end = step == SetupStep::Reader;
+            nav = nav.child(action(
+                cx,
+                if end { "Finish" } else { "Next" },
+                if end { "check" } else { "chevron-right" },
+                true,
+                |s, _| s.change_step(true),
+            ));
+        }
+        col()
+            .size_full()
+            .gap_0()
+            .bg(rgb(BG))
+            .font_family("Inter")
+            .text_color(rgb(INK))
+            .text_size(px(16.))
+            .child(stage)
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .child(nav.when(self.busy, |v| v.opacity(0.5))),
+            )
+    }
+}
+
+#[derive(Clone)]
+enum Pick {
+    Known(device_profiles::DeviceProfile),
+    Custom(String),
+}
+fn choices(query: &str, settings: &library::Settings) -> Vec<Pick> {
+    let q = query.trim();
+    let mut rows: Vec<_> = profiles::known_matches(q, &settings.devices())
+        .into_iter()
+        .map(Pick::Known)
+        .collect();
+    if !q.is_empty()
+        && !device_profiles::builtin()
+            .iter()
+            .any(|d| d.name.eq_ignore_ascii_case(q))
+    {
+        rows.push(Pick::Custom(q.to_owned()));
+    }
+    rows
+}
+impl Point {
+    fn choose_reader(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        let result = match pick {
+            Pick::Known(reader) => profiles::add_known(&mut self.settings, reader),
+            Pick::Custom(name) => profiles::add_custom(&mut self.settings, &name),
+        };
+        match result {
+            Ok(_) => {
+                self.save();
+                self.ui.add_device = false;
+                self.confirm = false;
+                self.status.clear();
+                self.device_query
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+    pub fn reader_adder(&self, cx: &Context<Self>) -> Div {
+        let options = choices(&self.device_query.read(cx).value(), &self.settings);
+        let mut list = col()
+            .gap_0()
+            .p_1()
+            .rounded_xl()
+            .bg(rgb(DARK))
+            .id("known-readers")
+            .max_h(px(246.))
+            .overflow_y_scroll()
+            .track_scroll(&self.setup.list);
+        for (i, pick) in options.into_iter().enumerate() {
+            let (name, detail) = match &pick {
+                Pick::Known(reader) => (reader.name.clone(), reader.size_label()),
+                Pick::Custom(name) => (format!("+  {name}"), "Custom".to_string()),
+            };
+            list = list.child(
+                row()
+                    .id(("reader-choice", i))
+                    .h(px(39.))
+                    .flex_none()
+                    .px_2()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .when(i == self.setup.highlight, |el| el.bg(rgb(SUB)))
+                    .hover(|e| e.bg(rgb(THIRD)))
+                    .child(div().flex_1().truncate().child(name))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(detail))
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        s.choose_reader(pick.clone(), window, cx)
+                    })),
+            );
+        }
+        col()
+            .gap_1()
+            .debug_selector(|| "reader-picker".into())
+            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                let options = choices(&s.device_query.read(cx).value(), &s.settings);
+                let n = options.len();
+                let key = e.keystroke.key.as_str();
+                match key {
+                    "enter" => {
+                        if let Some(pick) = options.get(s.setup.highlight) {
+                            s.choose_reader(pick.clone(), window, cx)
+                        }
+                    }
+                    "up" | "down" | "tab" if n > 0 => {
+                        let back = key == "up" || (key == "tab" && e.keystroke.modifiers.shift);
+                        s.setup.highlight = (s.setup.highlight + if back { n - 1 } else { 1 }) % n;
+                        s.setup.list.scroll_to_item(s.setup.highlight);
+                    }
+                    "escape" => {
+                        s.device_query
+                            .update(cx, |v, cx| v.set_value("", window, cx));
+                        s.ui.add_device = false;
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify()
+            }))
+            .child(
+                div()
+                    .debug_selector(|| "reader-name".into())
+                    .child(Input::new(&self.device_query).cleanable(true)),
+            )
+            .child(list)
+    }
+}

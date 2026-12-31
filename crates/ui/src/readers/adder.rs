@@ -4,49 +4,10 @@ use crate::widgets::Icon;
 use crate::host::use_ui;
 use device_profiles::{DeviceError, DeviceProfile};
 use dioxus::prelude::*;
+#[cfg(test)]
 use super::default_setup_for;
-
-/// Add a known reader to the user's own and choose it. One already added is
-/// just chosen.
-pub(super) fn add_known(settings: &mut library::Settings, known: DeviceProfile) -> Result<String, DeviceError> {
-    let others = settings.devices();
-    if !others.iter().any(|d| d.id == known.id) {
-        let mut reader = known.clone();
-        reader.builtin = false;
-        reader.validate(&others)?;
-        settings.custom_devices.push(reader);
-        settings.reader_setups.insert(known.id.clone(), default_setup_for(&known.id));
-    }
-    settings.device = known.id.clone();
-    Ok(known.id)
-}
-
-/// Make a reader of the user's own, with a size to be set afterwards, and
-/// choose it.
-fn add_custom(settings: &mut library::Settings, name: &str) -> Result<String, DeviceError> {
-    let reader = DeviceProfile::custom(&settings.devices(), name, 480, 800)?;
-    let id = reader.id.clone();
-    settings.custom_devices.push(reader);
-    settings.reader_setups.insert(id.clone(), default_setup_for(&id));
-    settings.device = id.clone();
-    Ok(id)
-}
-
-/// What the typed text points at: the known readers not yet added that answer
-/// it, the closest first.
-fn known_matches(query: &str, have: &[DeviceProfile]) -> Vec<DeviceProfile> {
-    let mut found: Vec<(usize, DeviceProfile)> = device_profiles::builtin()
-        .into_iter()
-        .filter(|k| !have.iter().any(|d| d.id == k.id))
-        .filter_map(|k| {
-            // The maker counts too: "kindle", "amazon" and "boox" all find theirs.
-            let named = format!("{} {}", k.maker, k.name);
-            device_profiles::match_rank(query, &named).map(|r| (r, k))
-        })
-        .collect();
-    found.sort_by_key(|(rank, _)| *rank);
-    found.into_iter().map(|(_, k)| k).collect()
-}
+pub(super) use super::profiles::add_known;
+use super::profiles::{add_custom, known_matches};
 
 /// A search box for adding a reader. The known readers that answer what is
 /// typed are listed under it; Enter takes the closest, and when nothing

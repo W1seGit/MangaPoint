@@ -20,6 +20,9 @@ pub enum Command {
     SaveQueue(Queue),
     Cover(String),
     Import(Vec<PathBuf>),
+    StartEngine,
+    FinishSources,
+    InstallRecommended,
     Sources(Option<(String, bool)>),
     Search(String),
     Chapters(search::Cluster),
@@ -35,6 +38,7 @@ pub enum Command {
 pub enum Event {
     Presets(library::PresetsDb),
     Installed(bool),
+    EngineProgress(Option<u8>),
     Queue(Queue),
     SavedChapter,
     Warning(String),
@@ -47,6 +51,12 @@ pub enum Event {
 
     Status(String),
     Finished(Result<String>),
+}
+pub fn recommended_offer(o: &sources::Offer) -> bool {
+    o.default.requires == sources::Requires::Nothing
+        && o.available
+        && !o.installed
+        && o.choice != Some(library::Choice::Skip)
 }
 pub type Request = (Command, CancelFlag);
 pub fn paths() -> AppPaths {
@@ -88,7 +98,13 @@ pub fn run(rx: Receiver<Request>, events: Sender<Event>) -> Result<()> {
     };
     service.emit(Event::Library(service.db.clone()));
     service.emit(Event::Installed(
-        catalog::provision::locate_install(&service.paths.suwayomi_dir()).is_ok(),
+        catalog::provision::locate_install(
+            &service
+                .paths
+                .suwayomi_dir()
+                .join(format!("suwayomi-{}", catalog::release::VERSION_TAG)),
+        )
+        .is_ok(),
     ));
     service.emit(Event::Presets(
         JsonFile::new(service.paths.presets_file()).load(),
@@ -109,6 +125,7 @@ pub fn run(rx: Receiver<Request>, events: Sender<Event>) -> Result<()> {
                     job,
                     Command::SaveQueue(..)
                         | Command::Cover(..)
+                        | Command::FinishSources
                         | Command::Bookmark(..)
                         | Command::Settings(..)
                 );
@@ -143,10 +160,31 @@ impl Service {
         }
         if self.server.is_none() {
             self.status("Starting Suwayomi…");
+            let mut last = None;
             let install = catalog::provision(
                 &self.paths.suwayomi_dir(),
                 &catalog::release::current_asset()?,
-                |_| {},
+                |progress| {
+                    use catalog::provision::Progress::*;
+                    let (text, percent) = match progress {
+                        Downloading { done, total } => {
+                            let pct = total
+                                .filter(|&n| n > 0)
+                                .map(|n| (done.saturating_mul(100) / n).min(100) as u8);
+                            let mb = done / 1048576;
+                            if last == Some((mb, pct)) {
+                                return;
+                            }
+                            last = Some((mb, pct));
+                            (format!("Downloading Suwayomi · {mb} MB"), pct)
+                        }
+                        Verifying => ("Verifying the download…".into(), None),
+                        Extracting => ("Unpacking Suwayomi…".into(), None),
+                        Done => ("Starting Suwayomi…".into(), None),
+                    };
+                    self.emit(Event::EngineProgress(percent));
+                    self.status(&text);
+                },
             )
             .await?;
             self.server = Some(
@@ -248,7 +286,11 @@ impl Service {
             Command::Import(paths) => self.import_books(paths, flag),
             Command::Settings(s) => {
                 JsonFile::new(self.paths.settings_file()).save(&s)?;
+                let restart = self.settings.browser_support != s.browser_support;
                 self.settings = *s;
+                if restart && let Some(server) = self.server.take() {
+                    server.stop().await?;
+                }
                 Ok(String::new())
             }
             Command::Bookmark(id, key, page, total, prefs) => {
@@ -272,13 +314,53 @@ impl Service {
                 self.save()?;
                 Ok("Removed from library".into())
             }
-            Command::Sources(change) => {
+            Command::StartEngine => {
+                self.client().await?;
+                self.emit(Event::Installed(true));
+                Ok(String::new())
+            }
+            Command::FinishSources => {
+                let file = JsonFile::<SourceState>::new(self.paths.sources_file());
+                let mut state = file.load();
+                if let Some(server) = &self.server
+                    && state
+                        .choices
+                        .values()
+                        .any(|c| *c == library::Choice::Install)
+                {
+                    sources::SourceManager::new(&server.client).finish_onboarding(&mut state);
+                    file.save(&state)?;
+                }
+                Ok(String::new())
+            }
+            Command::InstallRecommended | Command::Sources(_) => {
+                let recommended = matches!(job, Command::InstallRecommended);
+                let change = if let Command::Sources(change) = job {
+                    change
+                } else {
+                    None
+                };
                 let client = self.client().await?;
                 let manager = sources::SourceManager::new(&client);
                 let file = JsonFile::<SourceState>::new(self.paths.sources_file());
                 let mut state = file.load();
                 manager.ensure_default_store(&mut state).await?;
                 file.save(&state)?;
+                let mut errors = Vec::new();
+                if recommended {
+                    let offers = manager.offers(&state).await?;
+                    for offer in offers.iter().filter(|offer| recommended_offer(offer)) {
+                        self.status(format!("Installing {}…", offer.default.name));
+                        if let Err(error) = manager
+                            .answer(&mut state, offer.default.id, library::Choice::Install)
+                            .await
+                        {
+                            errors.push(format!("{}: {error}", offer.default.name));
+                        } else {
+                            file.save(&state)?;
+                        }
+                    }
+                }
                 if let Some((id, install)) = change {
                     let source = sources::defaults::find(&id).context("Unknown source")?;
                     if install {
@@ -291,6 +373,7 @@ impl Service {
                     file.save(&state)?;
                 }
                 self.emit(Event::Offers(manager.offers(&state).await?));
+                ensure!(errors.is_empty(), "{}", errors.join(" · "));
                 Ok(String::new())
             }
             Command::Search(q) => {

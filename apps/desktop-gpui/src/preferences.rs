@@ -47,47 +47,9 @@ impl Point {
         ));
         let view = col().gap_5().child(readers);
         if self.ui.add_device {
-            let query = self.device_query.read(cx).value();
-            let mut known = device_profiles::builtin();
-            known.retain(|p| {
-                query.trim().is_empty()
-                    || device_profiles::match_rank(&query, &format!("{} {}", p.maker, p.name))
-                        .is_some()
-            });
-            known.sort_by_key(|d| device_profiles::match_rank(&query, &d.name));
-            let mut list = col().gap_1();
-            for d in known {
-                let id = d.id.clone();
-                list = list.child(
-                    row()
-                        .id(SharedString::from(format!("device-{}", id)))
-                        .p_2()
-                        .rounded_lg()
-                        .cursor_pointer()
-                        .hover(|e| e.bg(rgb(THIRD)))
-                        .child(div().flex_1().truncate().child(d.name.clone()))
-                        .child(d.size_label())
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if !s.settings.custom_devices.iter().any(|p| p.id == id) {
-                                s.settings.custom_devices.push(d.clone())
-                            }
-                            s.settings.device = id.clone();
-                            s.ui.add_device = false;
-                            s.save();
-                            cx.notify()
-                        })),
-                );
-            }
             return view
                 .child(label("Add a reader"))
-                .child(Input::new(&self.device_query).cleanable(true))
-                .child(
-                    div()
-                        .id("matches")
-                        .max_h(px(255.))
-                        .overflow_y_scroll()
-                        .child(list),
-                )
+                .child(self.reader_adder(cx))
                 .child("Custom dimensions")
                 .child(
                     row().flex_wrap().children(
