@@ -781,6 +781,15 @@ fn export_preview_navigation_and_comparison(cx: &mut TestAppContext) {
     click(cx, "preview-previous");
     ready(cx);
     cx.update(|_, cx| assert_eq!(view.read(cx).ui.page, 0));
+    click(cx, "preview-overview");
+    click(cx, "thumb-2");
+    ready(cx);
+    cx.update(|_, cx| assert_eq!(view.read(cx).ui.page, 1));
+    click(cx, "preview-zoom");
+    click(cx, "page-jump");
+    cx.simulate_keystrokes("ctrl-a 1 enter");
+    ready(cx);
+    cx.update(|_, cx| assert_eq!(view.read(cx).ui.page, 0));
     click(cx, "dock-Library");
     cx.update(|_, cx| {
         let s = view.read(cx);

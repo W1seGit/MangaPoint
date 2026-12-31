@@ -240,6 +240,7 @@ impl Render for Point {
             return self.onboarding(w, h, window, cx);
         }
         self.tick(window);
+        self.free_editor_images(cx);
         self.schedule_sprite(cx);
         self.sync_editor(window, cx);
         let idle = self.page == Search && self.finder.submitted.is_empty();
@@ -276,6 +277,11 @@ impl Render for Point {
             .text_color(rgb(INK))
             .text_size(px(14.5))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                if s.page == Export && e.keystroke.key == "escape" && s.close_overview() {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if s.review.active() {
                     if e.keystroke.key == "escape" {
                         s.close_import();
@@ -368,6 +374,7 @@ impl Render for Point {
         if self.page == Export && !self.plan.adding {
             self.sync_destination(window, cx);
             self.ensure_preview(cx);
+            self.sync_page_editor(w, h, window, cx);
             return root
                 .child(
                     body.px_0()
@@ -376,7 +383,8 @@ impl Render for Point {
                         .child(self.export_view(w, h, cx)),
                 )
                 .child(self.dock(w, cx))
-                .children(notices);
+                .children(notices)
+                .children(self.editor_overview(cx));
         }
         if self.page == Library || self.page == Export {
             body = body

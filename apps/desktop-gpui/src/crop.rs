@@ -22,7 +22,7 @@ impl Point {
         available: f32,
         cx: &Context<Self>,
     ) -> Div {
-        let width = available.min(490. * ratio);
+        let width = available;
         let height = width / ratio;
         let [l, t, r, b] = self.crop.as_array();
         let mut editor = div()
@@ -31,7 +31,25 @@ impl Point {
             .w(px(width))
             .h(px(height))
             .child(img(image).size_full())
-            .child(div().absolute().inset_0().bg(rgba(0x00000044)))
+            .children(
+                [
+                    (0., 0., l, 1.),
+                    (1. - r, 0., r, 1.),
+                    (l, 0., 1. - l - r, t),
+                    (l, 1. - b, 1. - l - r, b),
+                ]
+                .into_iter()
+                .filter(|(_, _, w, h)| *w > 0. && *h > 0.)
+                .map(|(x, y, w, h)| {
+                    div()
+                        .absolute()
+                        .left(px(x * width))
+                        .top(px(y * height))
+                        .w(px(w * width))
+                        .h(px(h * height))
+                        .bg(rgba(0x00000077))
+                }),
+            )
             .child(
                 div()
                     .absolute()

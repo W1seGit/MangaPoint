@@ -2,10 +2,13 @@
 //! catalog worker so dragging a crop never queues stale work behind a download.
 use super::*;
 use scene::*;
+#[path = "editor.rs"]
+mod editor;
 
 #[derive(Default)]
 pub(super) struct Ui {
     pub page: usize,
+    editor: editor::Editor,
     pub chapter: usize,
     cache: preview::Cache,
     count: usize,
@@ -121,6 +124,7 @@ impl Point {
         self.ui.generation = 0;
     }
     pub fn reset_preview(&mut self) {
+        self.ui.editor.clear();
         self.source = None;
         self.ui.count = 0;
         self.ui.crop_key = None;
@@ -129,6 +133,7 @@ impl Point {
         self.refresh_crop();
     }
     pub fn refresh_crop(&mut self) {
+        self.ui.editor.remove_page(self.ui.page);
         self.ui.generation = self.ui.cache.invalidate();
         self.ui.preview_job = None;
         self.ui.preview_error = None;
@@ -140,7 +145,8 @@ impl Point {
         }
         if forward {
             if self.ui.page + 1 < self.ui.count {
-                self.ui.page += 1
+                self.jump_preview(self.ui.page + 1);
+                return;
             } else if self.ui.chapter + 1 < self.export_keys.len() {
                 self.ui.chapter += 1;
                 self.ui.page = 0
@@ -148,7 +154,8 @@ impl Point {
                 return;
             }
         } else if self.ui.page > 0 {
-            self.ui.page -= 1
+            self.jump_preview(self.ui.page - 1);
+            return;
         } else if self.ui.chapter > 0 {
             self.ui.chapter -= 1;
             self.ui.page = usize::MAX
@@ -165,7 +172,8 @@ impl Point {
         self.save_edits();
     }
     pub fn ensure_preview(&mut self, cx: &Context<Self>) {
-        if self.ui.preview_job.is_some()
+        if self.ui.editor.ready()
+            || self.ui.preview_job.is_some()
             || self.preview.is_some()
             || self.drag.is_some()
             || self.ui.preview_error.is_some()
@@ -196,7 +204,7 @@ impl Point {
             compare: self.ui.compare && self.source.is_none(),
         };
         let cache = self.ui.cache.clone();
-        let delay = if self.ui.crop_key.is_some() { 35 } else { 65 };
+        let delay = if self.ui.crop_key.is_some() { 35 } else { 0 };
         self.ui.preview_job = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(delay))
@@ -217,6 +225,12 @@ impl Point {
                     return;
                 }
                 match result {
+                    Ok(frame) if frame.sheet.is_some() => {
+                        s.ui.count = frame.count;
+                        s.ui.page = frame.index;
+                        s.ui.dimensions = Some((frame.output.width, frame.output.height));
+                        s.start_editor(frame, key);
+                    }
                     Ok(frame) => {
                         s.ui.count = frame.count;
                         s.ui.page = frame.index;
@@ -574,12 +588,7 @@ impl Point {
         let side = (w * 0.215).clamp(280., 360.);
         let middle = if narrow { w } else { w - side * 2. };
         let original = device_profiles::is_original(&self.settings.device);
-        let pair = !original && self.ui.compare && middle >= 520.;
-        let available = if pair {
-            middle / 2. - 32.
-        } else {
-            middle - 48.
-        };
+        let available = middle - 48.;
         let reader = self.settings.device_profile();
         let mut frame = col().gap_0().size_full().text_size(px(14.));
         if narrow {
@@ -640,11 +649,13 @@ impl Point {
                     }),
             );
         }
-        if !narrow || self.ui.tab == 0 {
+        if (!narrow || self.ui.tab == 0) && !original {
+            panes = panes.child(self.editor_pane(middle, narrow, cx));
+        } else if !narrow || self.ui.tab == 0 {
             let title = chapter_at(&book.chapters, &self.export_keys, self.ui.chapter)
                 .map(|c| c.name.clone())
                 .unwrap_or_default();
-            let mut tools = wrap()
+            let tools = wrap()
                 .p_3()
                 .justify_center()
                 .child(div().max_w(px(240.)).truncate().child(title))
@@ -660,41 +671,8 @@ impl Point {
                 .child(
                     button(cx, "›", false, |s, _| s.move_preview(true))
                         .debug_selector(|| "preview-next".into()),
-                )
-                .when(!original, |el| {
-                    el.child(
-                        button(cx, "Compare", self.ui.compare, |s, _| {
-                            s.ui.compare ^= true;
-                            if s.ui.compare && s.source.is_none() {
-                                s.refresh_crop()
-                            }
-                        })
-                        .debug_selector(|| "preview-compare".into()),
-                    )
-                });
-            if self.ui.compare && narrow && self.ui.crop_key.is_some() {
-                tools = tools.child(button(cx, "Apply crop", true, |s, _| {
-                    s.apply_crop(Some(s.crop))
-                }));
-            }
-            let mut images = div()
-                .flex()
-                .justify_center()
-                .items_center()
-                .gap_4()
-                .w_full()
-                .when(!pair, |el| el.flex_col());
-            if self.ui.compare
-                && let Some((image, ratio)) = self.source.clone()
-            {
-                images = images.child(
-                    col()
-                        .items_center()
-                        .w(px(available))
-                        .child("Source · drag edges to crop")
-                        .child(self.crop_editor(image, ratio, available, cx)),
                 );
-            }
+            let images = col().items_center().w_full();
             let (width, height) = self.ui.dimensions.unwrap_or((reader.width, reader.height));
             let mut output = col()
                 .items_center()

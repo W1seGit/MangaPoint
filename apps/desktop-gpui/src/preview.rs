@@ -26,7 +26,20 @@ pub struct Cache {
     prepared: Arc<Mutex<Option<PreparedChapter>>>,
     revision: Arc<AtomicU64>,
 }
+/// Immutable plan shared by the visible rows and their navigator. Rendering a
+/// neighbor never stamps the chapter again or takes the preparation lock.
+pub struct Sheet {
+    prepared: Arc<converter::Prepared>,
+    plan: converter::plan::ChapterPlan,
+    opts: ProcessOptions,
+    color: bool,
+    chapter: String,
+    crops: CropOverrides,
+}
+
 pub struct Frame {
+    pub sheet: Option<Arc<Sheet>>,
+    pub thumb: Option<PreviewImage>,
     pub index: usize,
     pub count: usize,
     pub key: String,
@@ -76,6 +89,8 @@ impl Cache {
                 std::fs::read(&files[index])?
             };
             return Ok(Frame {
+                sheet: None,
+                thumb: None,
                 index,
                 count,
                 key: String::new(),
@@ -131,37 +146,96 @@ impl Cache {
         };
         ensure!(!cancelled(), "Preview cancelled");
         let plan = converter::plan::plan(&prepared, &opts);
-        let count = plan.pages.len();
+        let color = opts.color && !sample;
+        let sheet = Arc::new(Sheet {
+            prepared,
+            plan,
+            opts,
+            color,
+            chapter,
+            crops,
+        });
+        drop(cache);
+        sheet.draw(page, compare, draft)
+    }
+}
+
+impl Sheet {
+    pub fn thumbnail(&self, index: usize) -> Result<PreviewImage> {
+        let planned = self.plan.pages.get(index).context("No page to preview")?;
+        let key = pipeline::crop_page_key(planned);
+        let crop = self
+            .crops
+            .effective(&self.chapter, &key)
+            .unwrap_or_default()
+            .as_array();
+        Ok(if self.color {
+            let pixels =
+                converter::plan::render_page_color(&self.prepared, planned, &self.opts, crop);
+            pipeline::preview::color_to_thumbnail(&pixels)
+        } else {
+            let pixels =
+                converter::plan::render_page_cropped(&self.prepared, planned, &self.opts, crop);
+            pipeline::preview::levels_to_thumbnail(&pixels)
+        })
+    }
+    pub fn overlap(&self, i: usize) -> Option<u32> {
+        if !self.plan.strip {
+            return None;
+        }
+        let current = self.plan.pages.get(i)?;
+        let next = self.plan.pages.get(i + 1)?;
+        Some((current.unit_top + current.unit_height).saturating_sub(next.unit_top))
+    }
+    pub fn draw(
+        self: &Arc<Self>,
+        page: usize,
+        compare: bool,
+        draft: Option<CropRect>,
+    ) -> Result<Frame> {
+        let count = self.plan.pages.len();
         let index = page.min(count.saturating_sub(1));
-        let planned = plan.pages.get(index).context("No preview available")?;
+        let planned = self.plan.pages.get(index).context("No preview available")?;
         let key = pipeline::crop_page_key(planned);
         let crop = draft
-            .or_else(|| crops.effective(&chapter, &key))
+            .or_else(|| self.crops.effective(&self.chapter, &key))
             .unwrap_or_default();
-        let (output, source) = if opts.color && !sample {
-            if compare {
-                let draw = pipeline::draw_color_page(
-                    &prepared,
-                    planned,
-                    &opts,
-                    crop.as_array(),
-                    true,
-                    false,
-                    true,
-                );
-                (draw.converted.context("Missing color preview")?, draw.piece)
-            } else {
-                let image =
-                    converter::plan::render_page_color(&prepared, planned, &opts, crop.as_array());
-                (pipeline::color_to_preview(&image), None)
-            }
-        } else {
+        let (output, source, thumb) = if self.color {
+            let draw = pipeline::draw_color_page(
+                &self.prepared,
+                planned,
+                &self.opts,
+                crop.as_array(),
+                true,
+                false,
+                compare,
+            );
             (
-                pipeline::render_planned_with_crop(&prepared, planned, &opts, Some(crop)),
-                compare.then(|| pipeline::render_source_preview(&prepared, planned, &opts)),
+                draw.converted.context("Missing color preview")?,
+                draw.piece,
+                draw.thumbnail,
+            )
+        } else {
+            let pixels = converter::plan::render_page_cropped(
+                &self.prepared,
+                planned,
+                &self.opts,
+                crop.as_array(),
+            );
+            let output = pipeline::preview::levels_to_previews(std::slice::from_ref(&pixels))
+                .pop()
+                .context("Missing reader preview")?;
+            let source = compare
+                .then(|| pipeline::render_source_preview(&self.prepared, planned, &self.opts));
+            (
+                output,
+                source,
+                pipeline::preview::levels_to_thumbnail(&pixels),
             )
         };
         Ok(Frame {
+            sheet: Some(self.clone()),
+            thumb: Some(thumb),
             index,
             count,
             key,
@@ -207,6 +281,11 @@ mod tests {
         assert!(cache.prepared.lock().unwrap().is_none());
         let first = cache.render(&files, request(0, opts.clone()))?;
         assert_eq!(first.count, 2);
+        let sheet = first.sheet.as_ref().unwrap();
+        assert_eq!(sheet.thumbnail(0)?, first.thumb.clone().unwrap());
+        let neighbor = sheet.draw(1, true, None)?;
+        assert_eq!(neighbor.thumb.unwrap(), sheet.thumbnail(1)?);
+        assert_ne!(neighbor.key, first.key);
         assert!(first.output.bytes.starts_with(b"\x89PNG"));
         let cached = || {
             cache
