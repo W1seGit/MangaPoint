@@ -19,7 +19,7 @@ On a fresh profile, setup walks through engine installation, optional sources an
 - In Settings → Your reader, add a known reader or type a custom name. Edit the dimensions in inches and the screen density, supported formats, firmware and transfer methods. Save commits those changes to the selected reader.
 - Export opens sample pages if you have no series selected. From Series, click Add to assemble a batch. Select chapters for each series, choose a preset and an output format, and group files by series, chapter or every N chapters. Completed exports appear in Tasks. At widths below 1080 logical pixels, switch between Preview, Edit and Send to using the tabs at the top.
 - In the Chapters panel, click a row to preview it. Its checkbox controls inclusion in the export. A range such as `1-12, 15, 20-` selects the matching chapters.
-- For e-reader output, scroll the preview or use the page field, thumbnail rail and Overview. Preview and export use the same converter plan. Compare shows the source beside the reader result. Use Edit → Crop → Manual to apply a crop to a page, chapter or series. Page overrides take precedence. The advanced controls include strip overlap, trim sensitivity, border padding and fixed edge cuts.
+- For e-reader output, scroll the preview or use the page field, thumbnail rail and Overview. Preview and export use the same converter plan. Compare starts on and shows the source beside the reader result. Use Edit → Crop → Manual to apply a crop to a page, chapter or series. Page overrides take precedence. The advanced controls include strip overlap, trim sensitivity, border padding and fixed edge cuts.
 - Choose Phone or tablet in Send to for a CBZ or PDF of the saved pages. This bypasses e-ink conversion. The preview shows the source images, and your conversion settings stay available when you switch back to an e-reader.
 - The fonts are decompressed versions of the Inter and Pixelify Sans subsets under [crates/ui/assets/fonts](../../crates/ui/assets/fonts). Retain both OFL licenses when packaging.
 
@@ -53,6 +53,18 @@ python3 apps/desktop-gpui/headless.py 840x900
 The runner needs Python 3, Sway, grim, GNU timeout and a render device supported by the compositor and GPUI. It looks for Sway on PATH, then under `~/.cache/mangapoint-gpui/headless/usr`. It runs the Rust tests and builds the debug binary. It launches a private headless Wayland compositor with its own runtime directory and temporary MangaPoint profile. If setup fails, it stops without falling back to the user's display.
 
 It checks the screen sequence, scans a sample, accepts the import review, opens the reader and waits for an export preview. The printed capture directory contains nine PNGs and the compositor log. Review images for visual discrepancies. The walkthrough does not click every control or measure physical display smoothness.
+
+### Compare both Linux desktop applications
+
+```sh
+python3 apps/desktop-gpui/headless.py --compare
+```
+
+This needs the [original desktop build dependencies](../../README.md) as well as the tools above. The original binary links to libxdo. If you already have a local copy, the runner also checks `~/.cache/mangapoint-gpui/headless/libxdo/` for the linker name and its versioned library. The GPUI executable does not use libxdo.
+
+The comparison starts each real binary on the private 1440 × 900 output. Each gets its own temporary profile at reader selection. A test-only Wayland client receives a connected socket from the runner through standard input. It clicks Finish and the Library, Tasks, Settings and Export buttons. The runner samples each active dock button to check navigation and saves six PNGs per app. The test stops if the compositor, virtual pointer or expected selection is missing. It never connects to the session display.
+
+Compare the `dioxus-*.png` and `native-*.png` files in the printed directory. Allow for the original GTK title bar when comparing content positions. These fresh profiles have no catalog engine installed. The old app waits for the engine on Search while GPUI allows a query and offers source setup. The active-tab check does not assert pixel equality or animation timing.
 
 ## Remaining migration work
 

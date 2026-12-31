@@ -5552,6 +5552,8 @@ dependencies = [
  "sources",
  "tempfile",
  "tokio",
+ "wayland-client",
+ "wayland-protocols-wlr",
  "web-engine",
 ]
 
