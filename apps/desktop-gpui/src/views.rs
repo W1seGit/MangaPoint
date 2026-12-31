@@ -1,7 +1,7 @@
 use super::*;
 use scene::*;
 impl Point {
-    fn library(&self, export: bool, cx: &Context<Self>) -> Div {
+    fn library(&self, export: bool, width: f32, cx: &Context<Self>) -> Div {
         let content = col().gap(px(8.)).child(self.library_header(export, cx));
         if self.db.series.is_empty() {
             let enter = ease((self.time() - 0.04) / 0.38, [0.2, 0.8, 0.2, 1.]);
@@ -25,10 +25,10 @@ impl Point {
         let indices = self.shelf.indices.clone().unwrap_or_default();
         let content = content.child(self.library_filters(cx));
         if indices.is_empty() {
-            return content.child("No matching books");
+            return content.child(self.empty_filter(cx));
         }
-        let cols = (((self.library_width + 22.) / 212.) as usize).max(1);
-        let width = (self.library_width - 22. * (cols - 1) as f32) / cols as f32;
+        let cols = (((width + 22.) / 212.) as usize).max(1);
+        let width = (width - 22. * (cols - 1) as f32) / cols as f32;
         content.size_full().child(
             uniform_list(
                 "books",
@@ -37,7 +37,7 @@ impl Point {
                     let files = service::files(&service::paths(), &s.settings);
                     range
                         .map(|line| {
-                            let mut cards = row().gap(px(22.)).pt(px(8.)).pb(px(18.));
+                            let mut cards = row().gap(px(22.)).pt(px(8.)).pb(px(18.)).px(px(12.));
                             for (column, &i) in indices
                                 [line * cols..((line + 1) * cols).min(indices.len())]
                                 .iter()
@@ -56,6 +56,8 @@ impl Point {
                 }),
             )
             .track_scroll(&self.shelf.scroll)
+            .mx(px(-12.))
+            .min_h_0()
             .flex_1(),
         )
     }
@@ -82,7 +84,14 @@ impl Point {
         };
         let open = id.clone();
         let height = width * 337. / 238.;
-        let zoom = self.cover_zoom(i);
+        let selected = !export && self.shelf.selected.contains(&id);
+        let zoom = if self.shelf.menu_open(&id)
+            && self.settings.animations == library::Animations::Clean
+        {
+            1.04
+        } else {
+            self.cover_zoom(i)
+        };
         let counter = |icon: &'static [u8], value: String, light: bool| {
             let (bg, fg) = if light { (INK, THIRD) } else { (SUB, INK) };
             row()
@@ -94,8 +103,16 @@ impl Point {
                 .text_color(rgb(fg))
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(svg().data(icon).size(px(13.)).text_color(rgb(fg)))
+                .when(!light, |r| {
+                    r.rounded_l_full()
+                        .child(svg().data(icon).size(px(10.5)).text_color(rgb(fg)))
+                })
+                .when(!light && exported == 0, |r| r.rounded_r_full())
                 .child(value)
+                .when(light, |r| {
+                    r.rounded_r_full()
+                        .child(svg().data(icon).size(px(10.5)).text_color(rgb(fg)))
+                })
         };
         col()
             .id(SharedString::from(id.clone()))
@@ -104,8 +121,17 @@ impl Point {
             .cursor_pointer()
             .w(px(width))
             .rounded(px(25.))
-            .overflow_hidden()
             .bg(rgb(THIRD))
+            .when(selected, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset(px(-6.))
+                        .border(px(3.))
+                        .border_color(rgb(INK))
+                        .rounded(px(31.)),
+                )
+            })
             .child(
                 div().px(px(10.)).pt(px(9.)).pb(px(8.)).child(
                     row()
@@ -140,9 +166,10 @@ impl Point {
                             .top(px(height * (1. - zoom) / 2.))
                             .w(px(width * zoom))
                             .h(px(height * zoom))
-                            .object_fit(ObjectFit::Cover),
+                            .object_fit(ObjectFit::Cover)
+                            .rounded_t(px(25.)),
                     )
-                    .when(!export, |el| el.child(self.poster_controls(i, cx)))
+                    .when(!export, |el| el.child(self.poster_controls(i, width, cx)))
                     .when_some(
                         resume.as_ref().and_then(|r| r.fraction),
                         |cover, fraction| {
@@ -161,14 +188,17 @@ impl Point {
             )
             .child(
                 col()
-                    .p_3()
-                    .gap_2()
+                    .px(px(12.))
+                    .pt(px(12.))
+                    .pb(px(14.))
+                    .gap(px(10.))
                     .child(
                         div()
                             .truncate()
                             .text_center()
                             .text_color(rgb(INK))
                             .text_size(px(18.))
+                            .line_height(px(21.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(b.title.clone()),
                     )
@@ -177,6 +207,8 @@ impl Point {
                             cx.stop_propagation();
                             if export {
                                 s.add_series(open.clone());
+                            } else if s.shelf.selecting() {
+                                s.shelf.toggle(&open);
                             } else if let Some(choice) = &resume {
                                 s.send(
                                     Command::Read(open.clone(), choice.chapter.clone()),
@@ -187,7 +219,9 @@ impl Point {
                             }
                         })
                         .occlude()
-                        .h(px(35.))
+                        .debug_selector(move || format!("poster-action-{i}"))
+                        .font_weight(FontWeight::MEDIUM)
+                        .h(px(38.))
                         .px_1()
                         .truncate()
                         .whitespace_nowrap()
@@ -198,7 +232,7 @@ impl Point {
             .on_click(cx.listener(move |s, _, _, cx| {
                 if export {
                     s.add_series(id.clone())
-                } else if !s.shelf.selected.is_empty() {
+                } else if s.shelf.selecting() {
                     s.shelf.toggle(&id)
                 } else {
                     s.select(id.clone())
@@ -244,6 +278,9 @@ impl Point {
         if self.setup.active() {
             self.schedule_sprite(cx);
             return self.onboarding(w, h, window, cx);
+        }
+        if self.page == Library || (self.page == Export && self.plan.adding) {
+            self.project_library(cx);
         }
         self.tick(window);
         self.free_editor_images(cx);
@@ -372,7 +409,7 @@ impl Point {
             window.toggle_fullscreen();
         }
         self.strip.release(cx);
-        if self.page == Library || (self.page == Export && self.plan.adding) || self.page == Book {
+        if self.page == Book {
             self.project_library(cx);
         }
         if idle
@@ -414,14 +451,43 @@ impl Point {
                 .children(self.preset_prompt(cx));
         }
         if self.page == Library || self.page == Export {
+            let inner = (w - 72.).min(1560.);
+            let cols = (((inner + 22.) / 212.) as usize).max(1);
+            let row_height = (inner + 22.) / cols as f32 - 22.;
+            let n = self
+                .shelf
+                .indices
+                .as_ref()
+                .map_or(0, |v| v.len().div_ceil(cols));
+            let reserve = if w <= 1100. && self.shelf.selecting() {
+                150.
+            } else {
+                122.
+            };
+            let overflow = 175. + (row_height * 337. / 238. + 164.) * n as f32 + reserve > h;
+            let gutter = if overflow && n > 0 { 12. } else { 0. };
+            let margin = ((w - gutter - 1560.) * 0.5).max(36.);
             body = body
+                .pl(px(margin))
+                .pr(px(margin + gutter))
+                .pb(px(reserve))
                 .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
                     if !s.busy && !paths.paths().is_empty() {
                         s.scan_import(paths.paths().to_vec());
                         cx.notify()
                     }
                 }))
-                .child(self.library(self.page == Export, cx));
+                .child(self.library(self.page == Export, w - gutter - 2. * margin, cx));
+            if gutter > 0. {
+                let max = self.shelf.scroll.0.borrow().base_handle.max_offset().y;
+                root = root.child(
+                    div().absolute().inset_0().child(styled_scrollbar(
+                        gpui_component::scroll::Scrollbar::vertical(&self.shelf.scroll)
+                            .id("library-scroll")
+                            .scroll_size(gpui::size(px(w), px(h) + max)),
+                    )),
+                );
+            }
         } else if self.page == Planner {
             body = body
                 .p_0()
@@ -473,7 +539,7 @@ impl Point {
             }
         } else {
             let content = match self.page {
-                Library => self.library(false, cx),
+                Library => self.library(false, self.library_width, cx),
 
                 Sources => self.settings_view(cx),
                 Settings => self.settings_view(cx),
@@ -502,10 +568,9 @@ impl Point {
                 r.child(self.planner_actions(w, cx))
             })
             .children(self.reader_prompt(cx))
-            .when(
-                self.page == Library && !self.shelf.selected.is_empty(),
-                |root| root.child(self.selected_bar(cx)),
-            )
+            .when(self.page == Library, |root| {
+                root.children(self.selected_bar(w, cx))
+            })
             .children(self.shelf_dialog(cx))
             .children(self.task_dialog(cx))
             .children(self.folder_dialog(cx))

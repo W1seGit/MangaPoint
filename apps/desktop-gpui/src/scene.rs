@@ -197,7 +197,13 @@ impl Point {
             None
         } else if self.setup.active() {
             Some(self.setup.next_frame(ms))
-        } else if self.page == Library && self.db.series.is_empty() {
+        } else if self.page == Library
+            && self
+                .shelf
+                .indices
+                .as_ref()
+                .is_some_and(|rows| rows.is_empty())
+        {
             Some(3000 - ms % 3000)
         } else if self.page == Search && self.finder.submitted.is_empty() {
             Some(if ms < 3000 {

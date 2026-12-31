@@ -190,7 +190,7 @@ impl Point {
         }
         let has_selection = match self.page {
             Book | Chapters => !self.picked.is_empty(),
-            Library => !self.shelf.selected.is_empty(),
+            Library => self.shelf.selecting(),
             Planner => true,
             _ => false,
         };
@@ -370,11 +370,20 @@ impl Point {
             (t - 0.14 - 0.035 * order.min(15) as f32) / 0.36,
             [0.2, 0.8, 0.2, 1.],
         );
-        let lift = self
-            .motion
-            .cards
-            .get(&index)
-            .map_or(0., |v| v.sample(0.32, [0.34, 1.45, 0.64, 1.]));
+        let lift = if !search
+            && self
+                .db
+                .series
+                .get(index)
+                .is_some_and(|b| self.shelf.menu_open(&b.id))
+        {
+            1.
+        } else {
+            self.motion
+                .cards
+                .get(&index)
+                .map_or(0., |v| v.sample(0.32, [0.34, 1.45, 0.64, 1.]))
+        };
         el.relative()
             .top(px((1. - p) * 12. - lift * if search { 6. } else { 7. }))
             .opacity(p)

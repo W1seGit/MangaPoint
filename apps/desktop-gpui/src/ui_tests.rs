@@ -933,6 +933,153 @@ fn planner_rejects_late_catalog_results_from_a_cancelled_session(cx: &mut TestAp
     assert!(cx.debug_bounds("plan-0-chapter-table").is_some());
     assert!(cx.debug_bounds("plan-error-0").is_none());
 }
+fn hover_poster(cx: &mut VisualTestContext, i: usize) {
+    let at = cx
+        .debug_bounds(["poster-0", "poster-1"][i])
+        .unwrap()
+        .center();
+    cx.update(|w, cx| w.simulate_mouse_move(at, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn library_selection_only_operates_on_visible_titles_and_preserves_imports(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let (tx, rx) = async_channel::unbounded();
+    let saved = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.tx = tx;
+            let id = s.db.add_saved("Later", vec![], &s.settings.conversion, 5);
+            s.go(Page::Library);
+            cx.notify();
+            id
+        })
+    });
+    cx.run_until_parked();
+    let card = cx.debug_bounds("poster-1").unwrap();
+    assert_eq!(card.top(), px(183.));
+    assert!((card.size.height - px(435.)).abs() <= px(2.));
+    assert_eq!(
+        cx.debug_bounds("library-sort").unwrap().size,
+        gpui::size(px(161.), px(45.))
+    );
+    hover_poster(cx, 1);
+    click(cx, "check-1");
+    let bar = cx.debug_bounds("library-actions").unwrap();
+    assert_eq!(bar.left(), px(0.));
+    assert_eq!(bar.bottom(), px(900.));
+    assert_eq!(bar.size.height, px(76.));
+    click(cx, "select-all-series");
+    assert!(cx.debug_bounds("export-selection").is_some());
+    click(cx, "shelf-3");
+    assert!(cx.debug_bounds("export-selection").is_none());
+    assert!(cx.debug_bounds("download-selection").is_some());
+    click(cx, "poster-action-1");
+    assert!(cx.debug_bounds("library-actions").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Library);
+    hover_poster(cx, 1);
+    click(cx, "check-1");
+    cx.simulate_resize(gpui::size(px(840.), px(610.)));
+    cx.run_until_parked();
+    let bar = cx.debug_bounds("library-actions").unwrap();
+    assert_eq!(bar.left(), px(12.));
+    assert_eq!(bar.right(), px(828.));
+    assert_eq!(bar.bottom(), px(522.));
+    click(cx, "library-selection-menu");
+    assert!(cx.debug_bounds("delete-selection-downloads").is_none());
+    click(cx, "remove-selection");
+    click(cx, "confirm-library-delete");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|(c, _)| matches!(c,super::Command::Delete(ids,false) if ids==[saved.clone()]))
+    );
+}
+
+#[gpui::test]
+fn library_empty_filters_and_information_sheet(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.exports.add(library::ExportRecord {
+                series_id: s.book.clone(),
+                format: "xtch".into(),
+                chapters: 1,
+                files: vec![library::ExportedFileRecord {
+                    path: "/tmp/test.xtch".into(),
+                    bytes: 4,
+                }],
+                ..Default::default()
+            });
+            s.go(Page::Library);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "shelf-3");
+    assert!(cx.debug_bounds("library-empty-saved").is_some());
+    click(cx, "shelf-0");
+    click(cx, "library-filter");
+    cx.simulate_keystrokes("z z z");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("library-empty-filter").is_some());
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.run_until_parked();
+    hover_poster(cx, 0);
+    click(cx, "more-0");
+    click(cx, "library-Information");
+    assert_eq!(cx.debug_bounds("modal-panel").unwrap().size.width, px(460.));
+    assert!(cx.debug_bounds("info-export-file-0").is_some());
+    cx.simulate_click(gpui::point(px(30.), px(30.)), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("modal-panel").is_none());
+}
+
+#[gpui::test]
+fn library_scroll_keeps_tools_pinned_and_last_row_accessible(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            for n in 0..120 {
+                s.db.add_saved(&format!("Book {n}"), vec![], &s.settings.conversion, n);
+            }
+            s.go(Page::Library);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let tools = cx.debug_bounds("library-filter").unwrap();
+    let first = cx.debug_bounds("poster-119").unwrap();
+    assert_eq!(first.left(), px(36.));
+    assert!(cx.debug_bounds("poster-0").is_none());
+    let start = gpui::point(px(1434.), px(10.));
+    let end = gpui::point(px(1434.), px(899.));
+    use gpui::MouseButton::Left;
+    cx.update(|w, cx| w.simulate_mouse_move(start, cx));
+    cx.simulate_mouse_down(start, Left, Default::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(end, Left, Default::default());
+    cx.simulate_mouse_up(end, Left, Default::default());
+    cx.run_until_parked();
+    let last = cx
+        .debug_bounds("poster-0")
+        .expect("last title via scrollbar");
+    assert!(last.bottom() < cx.debug_bounds("dock-Library").unwrap().top());
+    assert_eq!(cx.debug_bounds("library-filter").unwrap(), tools);
+    click(cx, "library-filter");
+    cx.simulate_keystrokes("1 1 9");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("poster-119").is_some());
+    assert_eq!(cx.debug_bounds("poster-119").unwrap().top(), first.top());
+}
+
 #[gpui::test]
 fn library_views_menus_and_selection(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
@@ -975,9 +1122,13 @@ fn library_views_menus_and_selection(cx: &mut TestAppContext) {
     hover(cx);
     click(cx, "check-0");
     assert_eq!(cx.update(|_, cx| view.read(cx).shelf.selected.len()), 1);
+    click(cx, "library-selection-menu");
     click(cx, "remove-selection");
     click(cx, "keep-selection");
     assert_eq!(cx.update(|_, cx| view.read(cx).db.series.len()), 2);
+    assert!(cx.debug_bounds("library-actions").is_none());
+    hover(cx);
+    click(cx, "check-0");
     click(cx, "export-selection");
     assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Export);
 }

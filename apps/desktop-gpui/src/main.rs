@@ -207,7 +207,7 @@ impl Point {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter your library"));
         cx.subscribe(&filter, |s, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                s.shelf.invalidate();
+                s.shelf.refilter();
                 cx.notify()
             }
         })

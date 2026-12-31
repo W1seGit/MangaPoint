@@ -14,10 +14,21 @@ enum Menu {
     Import,
     Sort,
     Book(String),
+    Selection,
 }
 enum Dialog {
     Info(String),
     Delete(Vec<String>, bool),
+    Bulk(Vec<String>, bool),
+}
+
+#[derive(Default)]
+struct Selection {
+    ids: Vec<String>,
+    downloadable: Vec<String>,
+    with_pages: Vec<String>,
+    removable_downloads: Vec<String>,
+    bytes: u64,
 }
 
 #[derive(Default)]
@@ -27,6 +38,7 @@ pub struct Shelf {
     menu: Option<Menu>,
     dialog: Option<Dialog>,
     pub selected: BTreeSet<String>,
+    chosen: Option<Arc<Selection>>,
     pub indices: Option<Arc<Vec<usize>>>,
     counts: HashMap<String, usize>,
     summary: String,
@@ -38,6 +50,7 @@ impl Shelf {
         self.dialog = Some(Dialog::Delete(vec![id.to_owned()], false));
     }
     pub fn invalidate(&mut self) {
+        self.chosen = None;
         self.indices = None
     }
     pub fn reset(&mut self) {
@@ -46,7 +59,7 @@ impl Shelf {
         self.dialog = None;
         self.selected.clear()
     }
-    fn refilter(&mut self) {
+    pub fn refilter(&mut self) {
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.invalidate()
     }
@@ -60,36 +73,94 @@ impl Shelf {
         if self.selected.is_empty() {
             return false;
         }
+        self.chosen = None;
         self.selected.clear();
         true
     }
+    pub fn menu_open(&self, id: &str) -> bool {
+        matches!(&self.menu,Some(Menu::Book(open)) if open==id)
+    }
+    pub fn selecting(&self) -> bool {
+        self.chosen.as_ref().is_some_and(|v| !v.ids.is_empty())
+    }
+    // Filtering hides a selection but never includes invisible books in an action.
+    // Project in display order so exports and batch downloads preserve that order.
+    fn project_selection(&mut self, db: &LibraryDb) {
+        if self.chosen.is_some() || self.selected.is_empty() {
+            return;
+        }
+        let mut chosen = Selection::default();
+        if let Some(indices) = &self.indices {
+            for book in indices
+                .iter()
+                .filter_map(|&i| db.series.get(i))
+                .filter(|b| self.selected.contains(&b.id))
+            {
+                chosen.ids.push(book.id.clone());
+                chosen.bytes += book.bytes();
+                if !book.chapters.is_empty() {
+                    chosen.with_pages.push(book.id.clone());
+                }
+                if !book.is_imported() {
+                    chosen.downloadable.push(book.id.clone());
+                    if !book.chapters.is_empty() {
+                        chosen.removable_downloads.push(book.id.clone());
+                    }
+                }
+            }
+        }
+        self.chosen = Some(Arc::new(chosen));
+    }
     pub fn toggle(&mut self, id: &str) {
+        self.chosen = None;
         if !self.selected.remove(id) {
             self.selected.insert(id.into());
         }
     }
 }
-fn popup(body: Div, width: f32, cx: &Context<Point>) -> impl IntoElement {
-    deferred(
-        anchored().snap_to_window_with_margin(px(12.)).child(
-            body.id("library-popup")
-                .occlude()
-                .w(px(width))
-                .bg(rgb(DARK))
-                .rounded(px(15.))
-                .p_1()
-                .gap_1()
-                .border_1()
-                .border_color(rgb(THIRD))
-                .shadow_lg()
-                .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-                    s.shelf.menu = None;
-                    cx.notify()
-                })),
-        ),
-    )
-    .with_priority(2)
+#[path = "shelf_actions.rs"]
+mod actions;
+#[path = "shelf_dialogs.rs"]
+mod dialogs;
+
+impl Point {
+    fn library_popup(
+        &self,
+        body: Div,
+        width: f32,
+        up: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let menu = menu_surface()
+            .w(px(width))
+            .debug_selector(|| "library-popup".into())
+            .child(body.gap(px(2.)))
+            .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                s.shelf.menu = None;
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        let anchor = if up {
+            Anchor::BottomRight
+        } else {
+            Anchor::TopRight
+        };
+        deferred(
+            anchored()
+                .anchor(anchor)
+                .offset(point(px(0.), px(if up { -10. } else { 0. })))
+                .snap_to_window_with_margin(px(12.))
+                .child(menu_in(
+                    menu.relative(),
+                    "library-menu-open",
+                    0.,
+                    self.settings.animations,
+                )),
+        )
+        .with_priority(2)
+    }
 }
+
 fn item(
     name: &'static str,
     glyph: &'static str,
@@ -100,13 +171,28 @@ fn item(
         .id(name)
         .debug_selector(move || format!("library-{name}"))
         .w_full()
-        .h(px(36.))
-        .px_2()
-        .rounded_lg()
+        .min_h(px(35.))
+        .px(px(12.))
+        .py(px(9.))
+        .gap(px(10.))
+        .rounded(px(13.))
         .cursor_pointer()
-        .hover(|el| el.bg(rgb(SUB)))
-        .when(!glyph.is_empty(), |r| r.child(icon(glyph, INK, 15.)))
-        .child(name)
+        .hover(|el| el.bg(rgb(THIRD)))
+        .when(!glyph.is_empty(), |r| {
+            r.child(
+                icon(
+                    glyph,
+                    if matches!(name, "Delete downloads" | "Remove from library") {
+                        0xf08585
+                    } else {
+                        INK
+                    },
+                    15.,
+                )
+                .flex_none(),
+            )
+        })
+        .child(div().line_height(px(17.)).flex_1().min_w_0().child(name))
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
             s.shelf.menu = None;
@@ -118,6 +204,7 @@ fn item(
 impl Point {
     pub fn project_library(&mut self, cx: &App) {
         if self.shelf.indices.is_some() {
+            self.shelf.project_selection(&self.db);
             return;
         }
         let mut records: HashMap<&str, (HashSet<&str>, usize)> = HashMap::new();
@@ -169,15 +256,77 @@ impl Point {
             text
         };
         self.shelf.selected.retain(|id| self.db.find(id).is_some());
-        self.shelf.indices = Some(Arc::new(order))
+        self.shelf.indices = Some(Arc::new(order));
+        self.shelf.project_selection(&self.db);
     }
 
+    pub fn empty_filter(&self, cx: &Context<Self>) -> Div {
+        let filtered = !self.filter.read(cx).value().trim().is_empty();
+        let (id, title, note) = if filtered {
+            (
+                "filter",
+                "Nothing matches",
+                "No series in this view has that in its name. Try fewer letters.",
+            )
+        } else if self.shelf.view == LibraryView::Exported {
+            (
+                "exported",
+                "Nothing exported yet",
+                "Series you export for your reader show up here.",
+            )
+        } else if self.shelf.view == LibraryView::Saved {
+            (
+                "saved",
+                "Nothing saved for later",
+                "Everything in your library is already downloaded. Add a series from Search without downloading it and it waits here.",
+            )
+        } else {
+            (
+                "downloaded",
+                "Nothing downloaded yet",
+                "Open a series and download chapters. They will be listed here.",
+            )
+        };
+        col()
+            .debug_selector(move || format!("library-empty-{id}"))
+            .items_center()
+            .text_center()
+            .gap_0()
+            .pt(px(if filtered { 22. } else { 48. }))
+            .pb(px(36.))
+            .when(filtered, |e| {
+                e.child(illustrations::resting(self.sprite_time()))
+            })
+            .when(!filtered, |e| {
+                e.child(illustrations::shelf(self.sprite_time()))
+            })
+            .child(
+                div()
+                    .mt(px(8.))
+                    .mb(px(4.))
+                    .font_family(PIXEL)
+                    .text_size(px(15.95))
+                    .line_height(px(19.))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .max_w(px(380.))
+                    .line_height(px(21.))
+                    .text_color(rgb(0x817f7f))
+                    .child(note),
+            )
+    }
     pub fn library_header(&self, export: bool, cx: &Context<Self>) -> Div {
-        let mut import = div().relative().child(
+        let mut import = div().mt(px(4.)).relative().child(
             button_base(cx, "import-library", false, |s, _| {
                 s.shelf.menu = Some(Menu::Import)
             })
             .debug_selector(|| "import-library".into())
+            .px(px(18.))
+            .h(px(38.))
+            .text_size(px(13.775))
+            .font_weight(FontWeight::MEDIUM)
             .gap_2()
             .child(icon("file-up", INK, 16.))
             .child("Import"),
@@ -203,21 +352,28 @@ impl Point {
                     .absolute()
                     .top_full()
                     .right_0()
-                    .child(popup(menu, 252., cx)),
+                    .child(self.library_popup(menu, 252., false, cx)),
             )
         }
         row()
             .flex_wrap()
             .flex_none()
-            .items_center()
+            .min_h(px(68.))
+            .gap(px(10.))
+            .items_start()
             .child(
                 col()
                     .flex_1()
-                    .gap_0()
-                    .child(label(if export { "Add series" } else { "Library" }))
+                    .gap(px(4.))
+                    .child(
+                        label(if export { "Add series" } else { "Library" })
+                            .text_size(px(27.55))
+                            .line_height(px(35.)),
+                    )
                     .child(
                         div()
                             .text_color(rgb(0x817f7f))
+                            .line_height(px(21.))
                             .child(self.shelf.summary.clone()),
                     ),
             )
@@ -231,6 +387,11 @@ impl Point {
                     s.send(Command::OpenLibraryFolder, "Opening…")
                 })
                 .gap_2()
+                .h(px(38.))
+                .mt(px(4.))
+                .px(px(18.))
+                .text_size(px(13.775))
+                .font_weight(FontWeight::MEDIUM)
                 .child(icon("folder-open", INK, 16.))
                 .child("Open folder"),
             )
@@ -249,20 +410,23 @@ impl Point {
                     s.shelf.refilter()
                 })
                 .debug_selector(move || format!("shelf-{i}"))
-                .h(px(29.))
-                .px_4()
-                .text_size(px(14.)),
+                .h(px(27.))
+                .px(px(16.))
+                .when(view == self.shelf.view, |el| {
+                    el.font_weight(FontWeight::SEMIBOLD)
+                })
+                .text_size(px(14.5)),
             )
         }
         let mut sort = div().relative().child(
-            button_base(cx, "library-sort", false, |s, _| {
-                s.shelf.menu = Some(Menu::Sort)
-            })
-            .debug_selector(|| "library-sort".into())
-            .gap(px(7.))
-            .h(px(35.))
-            .child(self.shelf.sort.label())
-            .child(icon("chevron-down", INK, 14.)),
+            row().id("library-sort")
+                .on_click(cx.listener(|s,_,_,cx|{s.shelf.menu=Some(Menu::Sort);cx.notify();}))
+                .debug_selector(|| "library-sort".into())
+                .w(px(161.)).h(px(45.)).gap(px(5.))
+                .pl(px(18.)).pr(px(6.)).rounded(px(13.))
+                .bg(rgb(0x343434)).border_1().border_color(rgb(0x555555)).cursor_pointer()
+                .child(div().flex_1().min_w_0().truncate().child(self.shelf.sort.label()))
+                .child(svg().size(px(12.)).data(br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path fill="white" d="M1 4h10l-5 5Z"/></svg>"#).text_color(rgb(0xeeeeee))),
         );
         if self.shelf.menu == Some(Menu::Sort) {
             let menu = col().children(LibrarySort::ALL.into_iter().map(|sort| {
@@ -282,14 +446,14 @@ impl Point {
                     .absolute()
                     .top_full()
                     .right_0()
-                    .child(popup(menu, 204., cx)),
+                    .child(self.library_popup(menu, 204., false, cx)),
             )
         }
         row()
             .flex_wrap()
             .flex_none()
             .gap(px(10.))
-            .mb(px(13.))
+            .mb(px(18.))
             .child(views)
             .child(div().flex_1())
             .child(
@@ -299,8 +463,8 @@ impl Point {
                         div()
                             .w(px(240.))
                             .h(px(35.))
-                            .rounded_full()
-                            .px_3()
+                            .rounded(px(13.))
+                            .px(px(6.))
                             .bg(rgb(SUB))
                             .debug_selector(|| "library-filter".into())
                             .child(
@@ -321,7 +485,7 @@ impl Point {
             self.open_chapters(book.title.clone(), book.sources.clone(), false)
         }
     }
-    fn card_menu(&self, book: &service::Book, cx: &Context<Self>) -> Div {
+    fn card_menu(&self, book: &service::Book, width: f32, cx: &Context<Self>) -> Div {
         let open = book.id.clone();
         let info = open.clone();
         let export = open.clone();
@@ -354,27 +518,57 @@ impl Point {
                 )
             })
             .child(
-                item("Remove", "trash", cx, move |s, _| {
+                item("Remove from library", "x", cx, move |s, _| {
                     s.shelf.dialog = Some(Dialog::Delete(vec![remove.clone()], false))
                 })
                 .text_color(rgb(0xf08585)),
             );
         div()
             .absolute()
-            .top(px(46.))
-            .left(px(8.))
-            .child(popup(menu, 206., cx))
+            .top(px(48.))
+            .right(px(8.))
+            .child(self.library_popup(menu, (width - 16.).min(210.), false, cx))
     }
 
-    pub fn poster_controls(&self, i: usize, cx: &Context<Self>) -> Div {
+    pub fn poster_controls(&self, i: usize, width: f32, cx: &Context<Self>) -> Div {
         let b = &self.db.series[i];
         let id = b.id.clone();
         let more = id.clone();
         let checked = self.shelf.selected.contains(&id);
-        let open = self.shelf.menu == Some(Menu::Book(id.clone()));
-        let alpha = self.card_hover(i);
+        let open = self.shelf.menu_open(&id);
+        let alpha = if open { 1. } else { self.card_hover(i) };
         let mut controls = div().absolute().inset_0();
-        if alpha > 0. || !self.shelf.selected.is_empty() {
+        if self.queue.series_has_work(&b.id) {
+            controls = controls.child(
+                row()
+                    .absolute()
+                    .right(px(10.))
+                    .top(px(10.))
+                    .py(px(4.))
+                    .px(px(6.))
+                    .rounded_full()
+                    .bg(rgb(INK))
+                    .child(icon("download", DARK, 12.)),
+            );
+        }
+        let shade = if self.shelf.selecting() { 1. } else { alpha };
+        if shade > 0. {
+            controls =
+                controls.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(shade)
+                        .shadow(vec![BoxShadow {
+                            inset: true,
+                            color: rgba(0x0a0807c7).into(),
+                            offset: Default::default(),
+                            blur_radius: px(19.),
+                            spread_radius: px(16.),
+                        }]),
+                );
+        }
+        if alpha > 0. || self.shelf.selecting() {
             controls = controls.child(
                 row()
                     .id(("check", i))
@@ -382,18 +576,14 @@ impl Point {
                     .absolute()
                     .top_2()
                     .left_2()
-                    .opacity(if self.shelf.selected.is_empty() {
-                        alpha
-                    } else {
-                        1.
-                    })
+                    .opacity(if !self.shelf.selecting() { alpha } else { 1. })
                     .size(px(32.))
                     .justify_center()
                     .rounded(px(10.))
                     .border_2()
                     .border_color(rgb(INK))
                     .bg(rgba(0x161210bb))
-                    .when(checked, |r| r.bg(rgb(INK)).child(icon("check", DARK, 18.)))
+                    .when(checked, |r| r.bg(rgb(INK)).child(icon("check", DARK, 14.)))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
                         s.shelf.toggle(&id);
@@ -413,9 +603,9 @@ impl Point {
                     .size(px(32.))
                     .justify_center()
                     .rounded_full()
-                    .bg(rgba(0x161210cc))
+                    .bg(rgba(if open { 0x161210ff } else { 0x161210cc }))
                     .hover(|r| r.bg(rgb(DARK)))
-                    .child(icon("ellipsis", INK, 19.))
+                    .child(icon("ellipsis", INK, 16.))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
                         s.shelf.menu = Some(Menu::Book(more.clone()));
@@ -424,260 +614,8 @@ impl Point {
             )
         }
         if open {
-            controls = controls.child(self.card_menu(b, cx))
+            controls = controls.child(self.card_menu(b, width, cx))
         }
         controls
-    }
-
-    pub fn selected_bar(&self, cx: &Context<Self>) -> Div {
-        let picked = &self.shelf.selected;
-        let mut bar = row()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .rounded(px(24.))
-            .bg(rgb(DARK))
-            .shadow_lg()
-            .child(format!("{} selected", picked.len()))
-            .child(
-                button(cx, "Clear", false, |s, _| s.shelf.selected.clear())
-                    .debug_selector(|| "clear-selection".into()),
-            );
-        let visible = self.shelf.indices.clone().unwrap_or_default();
-        let all = visible
-            .iter()
-            .all(|&i| picked.contains(&self.db.series[i].id));
-        bar = bar.child(
-            button_base(cx, "select-all-series", false, move |s, _| {
-                if all {
-                    s.shelf.selected.clear();
-                } else {
-                    s.shelf.selected = visible
-                        .iter()
-                        .filter_map(|&i| s.db.series.get(i))
-                        .map(|b| b.id.clone())
-                        .collect();
-                }
-            })
-            .debug_selector(|| "select-all-series".into())
-            .child(if all { "Select none" } else { "Select all" }),
-        );
-        let ids = self
-            .shelf
-            .indices
-            .as_ref()
-            .into_iter()
-            .flat_map(|indices| indices.iter())
-            .filter_map(|&i| self.db.series.get(i))
-            .filter(|b| picked.contains(&b.id) && !b.is_imported())
-            .map(|b| b.id.clone())
-            .collect::<Vec<_>>();
-        if !ids.is_empty() {
-            bar = bar.child(
-                button(cx, "Download…", true, move |s, _| {
-                    s.open_download_plan(ids.clone())
-                })
-                .debug_selector(|| "download-selection".into()),
-            );
-        }
-        let downloadable = picked
-            .iter()
-            .any(|id| self.db.find(id).is_some_and(|b| !b.chapters.is_empty()));
-        if downloadable {
-            bar = bar.child(
-                button(cx, "Export…", true, |s, _| {
-                    let mut ids = s
-                        .shelf
-                        .selected
-                        .iter()
-                        .filter(|id| s.db.find(id).is_some_and(|b| !b.chapters.is_empty()))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .into_iter();
-                    if let Some(first) = ids.next() {
-                        s.export_only(first);
-                        for id in ids {
-                            s.add_series(id)
-                        }
-                    }
-                })
-                .debug_selector(|| "export-selection".into()),
-            )
-        }
-        if picked.iter().any(|id| {
-            self.db
-                .find(id)
-                .is_some_and(|b| !b.is_imported() && !b.chapters.is_empty())
-        }) {
-            bar = bar.child(button(cx, "Delete downloads", false, |s, _| {
-                let ids = s
-                    .shelf
-                    .selected
-                    .iter()
-                    .filter(|id| {
-                        s.db.find(id)
-                            .is_some_and(|b| !b.is_imported() && !b.chapters.is_empty())
-                    })
-                    .cloned()
-                    .collect();
-                s.shelf.dialog = Some(Dialog::Delete(ids, true))
-            }))
-        }
-        bar = bar.child(
-            button(cx, "Remove", false, |s, _| {
-                s.shelf.dialog = Some(Dialog::Delete(
-                    s.shelf.selected.iter().cloned().collect(),
-                    false,
-                ))
-            })
-            .debug_selector(|| "remove-selection".into())
-            .text_color(rgb(0xf08585)),
-        );
-        row()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(px(88.))
-            .justify_center()
-            .child(bar.occlude())
-    }
-
-    pub fn shelf_dialog(&self, cx: &Context<Self>) -> Option<Div> {
-        let dialog = self.shelf.dialog.as_ref()?;
-        let mut body = col()
-            .id("sheet")
-            .occlude()
-            .max_h(relative(0.8))
-            .overflow_y_scroll()
-            .w(px(500.))
-            .max_w(relative(0.92))
-            .p_6()
-            .bg(rgb(BG))
-            .rounded(px(25.))
-            .shadow_lg();
-        match dialog {
-            Dialog::Info(id) => {
-                let book = self.db.find(id)?;
-                let n = book.chapters.len();
-                body = body.child(label(book.title.clone()));
-                if let Some(total) = book.chapter_total {
-                    body = body.child(format!("Chapters in the series    {total}"))
-                }
-                body = body
-                    .child(format!(
-                        "Downloaded    {} · {}",
-                        quantity(n, "chapter"),
-                        wording::human_bytes(book.bytes())
-                    ))
-                    .child(format!(
-                        "Exported    {} of {n}",
-                        self.shelf.exported(id).min(n)
-                    ));
-                for record in self
-                    .exports
-                    .records
-                    .iter()
-                    .rev()
-                    .filter(|r| r.series_id == *id)
-                {
-                    let row = row()
-                        .child(format!(
-                            "{} · {}",
-                            record.format.to_uppercase(),
-                            wording::ago(service::now(), record.at)
-                        ))
-                        .child(div().flex_1().truncate().child(record.target.clone()));
-                    body = body.child(row)
-                }
-                body = body.child(
-                    button(cx, "Done", true, |s, _| s.shelf.dialog = None)
-                        .debug_selector(|| "shelf-done".into()),
-                )
-            }
-            Dialog::Delete(ids, downloads) => {
-                let title = if ids.len() == 1 {
-                    self.db.find(&ids[0])?.title.clone()
-                } else {
-                    format!("{} series", ids.len())
-                };
-                let heading = if *downloads {
-                    format!("Delete downloads of {title}?")
-                } else {
-                    format!("Remove {title} from your library?")
-                };
-                let size = wording::human_bytes(
-                    ids.iter()
-                        .filter_map(|id| self.db.find(id))
-                        .map(|b| b.bytes())
-                        .sum(),
-                );
-                let note = if *downloads {
-                    "The series will stay in your library."
-                } else {
-                    "The series will be removed from your library."
-                };
-                let detail = if !downloads && let [id] = ids.as_slice() {
-                    let count = self.db.find(id)?.chapters.len();
-                    if count == 0 {
-                        format!(
-                            "{title} will be taken off your list. Nothing is stored on this computer for it."
-                        )
-                    } else {
-                        format!(
-                            "{title} and its {count} downloaded chapters ({size}) will be deleted from this computer. Files you already exported are kept. To keep it in the library, delete just the chapters from the list."
-                        )
-                    }
-                } else {
-                    format!(
-                        "The downloaded chapters ({size}) will be deleted from this computer. {note} Files you already exported are kept."
-                    )
-                };
-                let action = if *downloads {
-                    "Delete downloads"
-                } else {
-                    "Remove"
-                };
-                return Some(
-                    self.confirmation(
-                        heading,
-                        detail,
-                        modal_actions()
-                            .child(modal_button(
-                                cx,
-                                "keep-selection",
-                                "Keep",
-                                Tone::Normal,
-                                |s, _| s.shelf.dialog = None,
-                            ))
-                            .child(modal_button(
-                                cx,
-                                "confirm-library-delete",
-                                action,
-                                Tone::Danger,
-                                |s, _| {
-                                    if (!s.busy || s.downloading)
-                                        && let Some(Dialog::Delete(ids, downloads)) =
-                                            s.shelf.dialog.take()
-                                    {
-                                        s.shelf.selected.clear();
-                                        s.send(Command::Delete(ids, downloads), "Deleting…");
-                                    }
-                                },
-                            )),
-                    ),
-                );
-            }
-        }
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000099))
-                .child(body),
-        )
     }
 }

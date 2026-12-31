@@ -59,6 +59,15 @@ mod drawing {
         };
         rows_markup(rows, 0, rows.len())
     }
+    pub fn resting(nod: bool) -> String {
+        let s = rest();
+        if nod {
+            s.replace(r#"class="m-head""#, r#"transform="translate(0 1)""#)
+        } else {
+            s
+        }
+    }
+
     pub fn case(nod: bool) -> String {
         let s = shelf();
         if nod {
@@ -221,6 +230,19 @@ pub fn browsing(ms: u64, width: f32) -> Div {
         .child(img(asset.clone()).size_full())
         .child(bottom_fade())
 }
+pub fn resting(ms: u64) -> Div {
+    static ART: [OnceLock<Arc<Image>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let nod = ms / 3000 % 2 == 1;
+    let art = ART[nod as usize].get_or_init(|| layer(64, 66, drawing::resting(nod)));
+    div()
+        .relative()
+        .flex_none()
+        .w(px(120.))
+        .h(px(123.75))
+        .child(img(art.clone()).size_full())
+        .child(bottom_fade())
+}
+
 pub fn shelf(ms: u64) -> Img {
     static ASSETS: [OnceLock<Arc<Image>>; 2] = [const { OnceLock::new() }; 2];
     let i = (ms / 3000 % 2) as usize;
