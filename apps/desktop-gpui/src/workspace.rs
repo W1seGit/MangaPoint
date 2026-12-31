@@ -167,7 +167,6 @@ impl Point {
     }
     pub fn reset_preview(&mut self) {
         self.ui.editor.clear();
-        self.source = None;
         self.ui.count = 0;
         self.ui.crop_key = None;
         self.ui.dimensions = None;
@@ -246,7 +245,6 @@ impl Point {
             page: self.ui.page,
             crops: self.edits.crops.clone(),
             draft: self.ui.crop_key.is_some().then_some(self.crop),
-            compare: self.ui.compare && self.source.is_none(),
         };
         let cache = self.ui.cache.clone();
         let delay = if self.ui.crop_key.is_some() { 35 } else { 0 };
@@ -287,10 +285,6 @@ impl Point {
                                 .scope_for(&key, &frame.key)
                                 .unwrap_or_default();
                             s.ui.crop_key = Some((key, frame.key));
-                        }
-                        if let Some(source) = frame.source {
-                            let ratio = source.width as f32 / source.height as f32;
-                            s.source = Some((image_from_preview(source), ratio));
                         }
                         s.ui.dimensions = Some((frame.output.width, frame.output.height));
                         s.preview = Some(image_from_preview(frame.output));

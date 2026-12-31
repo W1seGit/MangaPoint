@@ -57,7 +57,7 @@ fn parameters(c: &ConversionSettings) -> [Parameter; 9] {
 pub(super) struct Controls {
     fields: Vec<Entity<SliderState>>,
     open: [bool; 4],
-    manual: bool,
+    pub(super) manual: bool,
 }
 
 impl Point {
@@ -303,9 +303,9 @@ impl Point {
                     button(cx, "Manual", manual, |s, _| {
                         s.ui.controls.manual = true;
                         s.ui.compare = true;
-
                         s.ui.tab = 0;
                     })
+                    .debug_selector(|| "crop-manual".into())
                     .px_2()
                     .text_size(px(12.)),
                 ),

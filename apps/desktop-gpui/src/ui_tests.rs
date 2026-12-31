@@ -888,6 +888,32 @@ fn empty_export_uses_sample_without_writing_to_library(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn split_pages_share_artwork_until_manual_crop(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let window = cx.windows()[0];
+    cx.simulate_window_resize(window, gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(160));
+    cx.run_until_parked();
+    click(cx, "thumb-3");
+    let art = cx.debug_bounds("source-art-3").unwrap();
+    assert!(art.size.width > art.size.height);
+    assert!(cx.debug_bounds("source-mark-3").is_some());
+    assert!(cx.debug_bounds("source-mark-4").is_some());
+    assert!(cx.debug_bounds("source-art-4").is_none());
+    assert!(cx.debug_bounds("preview-crop").is_none());
+    click(cx, "thumb-4");
+    assert_eq!(cx.debug_bounds("source-art-3").unwrap().size, art.size);
+    click(cx, "edit-Crop");
+    click(cx, "crop-manual");
+    let piece = cx.debug_bounds("preview-crop").unwrap();
+    assert!(piece.size.width < piece.size.height);
+    assert!(cx.debug_bounds("source-mark-4").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).ui.page), 3);
+}
+
+#[gpui::test]
 fn multi_series_selection_survives_panel_switches(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     let window = cx.windows()[0];
@@ -1058,12 +1084,13 @@ fn export_preview_navigation_and_comparison(cx: &mut TestAppContext) {
     click(cx, "preview-next");
     ready(cx);
     cx.update(|_, cx| assert_eq!(view.read(cx).ui.page, 1));
-    cx.update(|_, cx| assert!(view.read(cx).source.is_some()));
+    assert!(cx.debug_bounds("source-art-1").is_some());
     click(cx, "preview-compare");
     ready(cx);
+    assert!(cx.debug_bounds("source-art-1").is_none());
     click(cx, "preview-compare");
     ready(cx);
-    cx.update(|_, cx| assert!(view.read(cx).source.is_some()));
+    assert!(cx.debug_bounds("source-art-1").is_some());
     click(cx, "preview-previous");
     ready(cx);
     cx.update(|_, cx| assert_eq!(view.read(cx).ui.page, 0));
@@ -1079,7 +1106,7 @@ fn export_preview_navigation_and_comparison(cx: &mut TestAppContext) {
     click(cx, "dock-Library");
     cx.update(|_, cx| {
         let s = view.read(cx);
-        assert!(s.preview.is_none() && s.source.is_none());
+        assert!(s.preview.is_none());
     });
 }
 

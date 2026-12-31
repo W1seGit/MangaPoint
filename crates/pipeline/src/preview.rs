@@ -725,7 +725,7 @@ pub fn color_to_thumbnail(img: &ColorImage) -> PreviewImage {
 }
 
 /// A source picture in colour, shrunk the way the gray ones are.
-fn shrunk_color(raw: ColorImage) -> PreviewImage {
+pub fn shrunk_color(raw: ColorImage) -> PreviewImage {
     let scale = (ORIGINAL_MAX_WIDTH as f64 / raw.width as f64)
         .min(ORIGINAL_MAX_HEIGHT as f64 / raw.height as f64)
         .min(1.0);

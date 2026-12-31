@@ -15,6 +15,74 @@ use std::{
     },
 };
 
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path="../../../crates/ui/src/logic/preview.rs"]
+pub mod rules;
+use converter::plan::{Part, Source, SourceRegion};
+use rules::{PageSlot, SlotPart};
+
+/// Whole images are shared across adjacent pages, while a crop is always
+/// measured against the selected piece, including rotated and zoomed pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd)]
+pub enum Art {
+    Original(usize),
+    Piece(usize),
+}
+pub struct Row {
+    pub group: std::ops::Range<usize>,
+    pub note: Option<String>,
+    pub seam: Option<rules::Seam>,
+    partial: bool,
+}
+impl Row {
+    pub fn art(&self, index: usize, editing: bool) -> Art {
+        if editing && self.partial {
+            Art::Piece(index)
+        } else {
+            Art::Original(self.group.start)
+        }
+    }
+}
+
+fn layout(plan: &converter::plan::ChapterPlan, screen_height: u32) -> Vec<Row> {
+    let slots: Vec<_> = plan
+        .pages
+        .iter()
+        .map(|page| match page.source {
+            Source::Strip { top, height } => PageSlot {
+                part: SlotPart::Strip,
+                image: None,
+                top,
+                height,
+            },
+            Source::Image { index, part } => PageSlot {
+                image: Some(index),
+                part: match part {
+                    Part::Whole | Part::Rotated => SlotPart::Whole,
+                    Part::Half(0) => SlotPart::Left,
+                    Part::Half(_) => SlotPart::Right,
+                    Part::Tile { .. } => SlotPart::Piece,
+                },
+                ..Default::default()
+            },
+        })
+        .collect();
+    let mut seams = rules::seams(&slots, screen_height);
+    let mut rows = Vec::with_capacity(slots.len());
+    for (start, end) in rules::groups(&slots) {
+        for i in start..end {
+            rows.push(Row {
+                group: start..end,
+                note: rules::part_note(&slots[i], i - start, end - start),
+                seam: seams[i].take(),
+                partial: matches!(plan.pages[i].source, Source::Image { part, .. } if part != Part::Whole),
+            });
+        }
+    }
+    rows
+}
+
 struct PreparedChapter {
     fingerprint: String,
     shape: ProcessOptions,
@@ -31,6 +99,7 @@ pub struct Cache {
 pub struct Sheet {
     prepared: Arc<converter::Prepared>,
     plan: converter::plan::ChapterPlan,
+    pub rows: Vec<Row>,
     opts: ProcessOptions,
     color: bool,
     chapter: String,
@@ -44,7 +113,7 @@ pub struct Frame {
     pub count: usize,
     pub key: String,
     pub crop: CropRect,
-    pub source: Option<PreviewImage>,
+    pub region: Option<SourceRegion>,
     pub output: PreviewImage,
 }
 pub struct Request {
@@ -54,7 +123,6 @@ pub struct Request {
     pub page: usize,
     pub crops: CropOverrides,
     pub draft: Option<CropRect>,
-    pub compare: bool,
     pub sample: bool,
     pub original: bool,
 }
@@ -79,7 +147,6 @@ impl Cache {
             page,
             crops,
             draft,
-            compare,
             sample,
             original,
         } = request;
@@ -101,7 +168,7 @@ impl Cache {
                 count,
                 key: String::new(),
                 crop: Default::default(),
-                source: None,
+                region: None,
                 output: pipeline::preview::saved_image(bytes)?,
             });
         }
@@ -156,6 +223,7 @@ impl Cache {
         let color = opts.color && !sample;
         let sheet = Arc::new(Sheet {
             prepared,
+            rows: layout(&plan, opts.height),
             plan,
             opts,
             color,
@@ -163,7 +231,7 @@ impl Cache {
             crops,
         });
         drop(cache);
-        sheet.draw(page, compare, draft)
+        sheet.draw(page, draft)
     }
 }
 
@@ -186,20 +254,25 @@ impl Sheet {
             pipeline::preview::levels_to_thumbnail(&pixels)
         })
     }
-    pub fn overlap(&self, i: usize) -> Option<u32> {
-        if !self.plan.strip {
-            return None;
-        }
-        let current = self.plan.pages.get(i)?;
-        let next = self.plan.pages.get(i + 1)?;
-        Some((current.unit_top + current.unit_height).saturating_sub(next.unit_top))
+    pub fn artwork(&self, art: Art) -> Result<PreviewImage> {
+        let (index, piece) = match art {
+            Art::Original(i) => (i, false),
+            Art::Piece(i) => (i, true),
+        };
+        let page = self.plan.pages.get(index).context("No source to preview")?;
+        let prepared = &self.prepared;
+        Ok(match (self.color, piece) {
+            (true, true) => {
+                pipeline::preview::shrunk_color(converter::plan::page_source_color(prepared, page))
+            }
+            (true, false) => {
+                pipeline::preview::shrunk_color(converter::plan::whole_source_color(prepared, page))
+            }
+            (false, true) => pipeline::render_source_preview(prepared, page, &self.opts),
+            (false, false) => pipeline::preview::render_source_whole(prepared, page, &self.opts).0,
+        })
     }
-    pub fn draw(
-        self: &Arc<Self>,
-        page: usize,
-        compare: bool,
-        draft: Option<CropRect>,
-    ) -> Result<Frame> {
+    pub fn draw(self: &Arc<Self>, page: usize, draft: Option<CropRect>) -> Result<Frame> {
         let count = self.plan.pages.len();
         let index = page.min(count.saturating_sub(1));
         let planned = self.plan.pages.get(index).context("No preview available")?;
@@ -207,7 +280,7 @@ impl Sheet {
         let crop = draft
             .or_else(|| self.crops.effective(&self.chapter, &key))
             .unwrap_or_default();
-        let (output, source, thumb) = if self.color {
+        let (output, thumb) = if self.color {
             let draw = pipeline::draw_color_page(
                 &self.prepared,
                 planned,
@@ -215,11 +288,10 @@ impl Sheet {
                 crop.as_array(),
                 true,
                 false,
-                compare,
+                false,
             );
             (
                 draw.converted.context("Missing color preview")?,
-                draw.piece,
                 draw.thumbnail,
             )
         } else {
@@ -232,13 +304,7 @@ impl Sheet {
             let output = pipeline::preview::levels_to_previews(std::slice::from_ref(&pixels))
                 .pop()
                 .context("Missing reader preview")?;
-            let source = compare
-                .then(|| pipeline::render_source_preview(&self.prepared, planned, &self.opts));
-            (
-                output,
-                source,
-                pipeline::preview::levels_to_thumbnail(&pixels),
-            )
+            (output, pipeline::preview::levels_to_thumbnail(&pixels))
         };
         Ok(Frame {
             sheet: Some(self.clone()),
@@ -247,7 +313,7 @@ impl Sheet {
             count,
             key,
             crop,
-            source,
+            region: converter::plan::source_region(&self.prepared, planned, &self.opts),
             output,
         })
     }
@@ -276,7 +342,6 @@ mod tests {
             page: index,
             crops: Default::default(),
             draft: None,
-            compare: true,
             sample: false,
             original: false,
         };
@@ -290,9 +355,15 @@ mod tests {
         assert_eq!(first.count, 2);
         let sheet = first.sheet.as_ref().unwrap();
         assert_eq!(sheet.thumbnail(0)?, first.thumb.clone().unwrap());
-        let neighbor = sheet.draw(1, true, None)?;
+        let neighbor = sheet.draw(1, None)?;
         assert_eq!(neighbor.thumb.unwrap(), sheet.thumbnail(1)?);
         assert_ne!(neighbor.key, first.key);
+        assert_eq!(sheet.rows[0].group, 0..2);
+        assert_eq!(sheet.rows[1].art(1, false), Art::Original(0));
+        assert_eq!(sheet.rows[1].art(1, true), Art::Piece(1));
+        assert_ne!(sheet.rows[0].note, sheet.rows[1].note);
+        assert_ne!(first.region.unwrap().page, neighbor.region.unwrap().page);
+        assert!(sheet.artwork(Art::Original(0))?.width > sheet.artwork(Art::Piece(1))?.width);
         assert!(first.output.bytes.starts_with(b"\x89PNG"));
         let cached = || {
             cache
@@ -324,7 +395,10 @@ mod tests {
         opts.color = true;
         let color = cache.render(&files, request(0, opts.clone()))?;
         assert_eq!(color.output.mime, "image/jpeg");
-        assert_eq!(color.source.unwrap().mime, "image/jpeg");
+        let sheet = color.sheet.unwrap();
+        for art in [Art::Original(0), Art::Piece(0)] {
+            assert_eq!(sheet.artwork(art)?.mime, "image/jpeg");
+        }
         cache.invalidate();
         assert!(cache.render(&files, request(0, opts)).is_err());
         Ok(())
