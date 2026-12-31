@@ -117,7 +117,7 @@ fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
         })
         .when(i == 2, |el| {
             el.child(
-                button_base(cx, "add-series", false, |s, _| s.plan.adding = true)
+                button_base(cx, "add-series", false, |s, _| s.open_picker())
                     .debug_selector(|| "add-series".into())
                     .gap_1()
                     .h(px(26.))

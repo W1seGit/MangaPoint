@@ -1,8 +1,8 @@
 use super::*;
 use scene::*;
 impl Point {
-    fn library(&self, export: bool, width: f32, cx: &Context<Self>) -> Div {
-        let content = col().gap(px(8.)).child(self.library_header(export, cx));
+    fn library(&self, width: f32, cx: &Context<Self>) -> Div {
+        let content = col().gap(px(8.)).child(self.library_header(cx));
         if self.shelf.empty() {
             let enter = ease((self.time() - 0.04) / 0.38, [0.2, 0.8, 0.2, 1.]);
             let empty=col().items_center().gap_0().pt(px(70.)).pb(px(36.)).text_center()
@@ -48,7 +48,7 @@ impl Point {
                                 }
                                 let slot = line * cols + column;
                                 let pose = s.shelf.pose(i, slot, cols);
-                                let card = s.book_card(i, width, pose.scale, &files, export, cx);
+                                let card = s.book_card(i, width, pose.scale, &files, cx);
                                 let card = s.card_motion(i, slot, card, cx);
                                 if pose.scale == 1. && pose.x == 0. && pose.y == 0. && !pose.leaving
                                 {
@@ -114,7 +114,6 @@ impl Point {
         width: f32,
         scale: f32,
         files: &library::LibraryFiles,
-        export: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let width = width * scale;
@@ -124,16 +123,12 @@ impl Point {
         let exported = self.shelf.exported(&id).min(b.chapters.len());
         let count = b.chapters.len();
         let resume = reading_progress::read_button(b, read);
-        let action = if export {
-            "Export".to_owned()
-        } else {
-            resume
-                .as_ref()
-                .map_or_else(|| "Download".to_owned(), |b| b.label.clone())
-        };
+        let action = resume
+            .as_ref()
+            .map_or_else(|| "Download".to_owned(), |b| b.label.clone());
         let open = id.clone();
         let height = width * 337. / 238.;
-        let selected = !export && self.shelf.selected.contains(&id);
+        let selected = self.shelf.selected.contains(&id);
         let zoom = if self.shelf.menu_open(&id)
             && self.settings.animations == library::Animations::Clean
         {
@@ -224,7 +219,7 @@ impl Point {
                             .object_fit(ObjectFit::Cover)
                             .rounded_t(px(25. * scale)),
                     )
-                    .when(!export, |el| el.child(self.poster_controls(i, width, cx)))
+                    .child(self.poster_controls(i, width, cx))
                     .when_some(
                         resume.as_ref().and_then(|r| r.fraction),
                         |cover, fraction| {
@@ -260,9 +255,7 @@ impl Point {
                     .child(
                         button(cx, action, true, move |s, cx| {
                             cx.stop_propagation();
-                            if export {
-                                s.add_series(open.clone());
-                            } else if s.shelf.selecting() {
+                            if s.shelf.selecting() {
                                 s.shelf.toggle(&open);
                             } else if let Some(choice) = &resume {
                                 s.send(
@@ -285,9 +278,7 @@ impl Point {
                     ),
             )
             .on_click(cx.listener(move |s, _, _, cx| {
-                if export {
-                    s.add_series(id.clone())
-                } else if s.shelf.selecting() {
+                if s.shelf.selecting() {
                     s.shelf.toggle(&id)
                 } else {
                     s.select(id.clone())
@@ -334,7 +325,7 @@ impl Point {
             self.schedule_sprite(cx);
             return self.onboarding(w, h, window, cx);
         }
-        if self.page == Library || (self.page == Export && self.plan.adding) {
+        if self.page == Library {
             self.project_library(cx);
             self.shelf.advance(window);
         }
@@ -392,6 +383,14 @@ impl Point {
                     s.delivery.changed = None;
                     cx.stop_propagation();
                     cx.notify();
+                    return;
+                }
+                if s.page == Export && s.picking_series() {
+                    if e.keystroke.key == "escape" {
+                        s.close_picker();
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
                     return;
                 }
                 if s.page == Export
@@ -490,7 +489,7 @@ impl Point {
             .px(px(36.))
             .pt(px(28.))
             .pb(px(96.));
-        if self.page == Export && !self.plan.adding {
+        if self.page == Export {
             self.sync_destination(window, cx);
             self.sync_preset_name(window, cx);
             self.ensure_preview(cx);
@@ -506,9 +505,10 @@ impl Point {
                 )
                 .child(self.dock(w, cx))
                 .children(self.editor_overview(cx))
-                .children(self.preset_prompt(cx));
+                .children(self.preset_prompt(cx))
+                .children(self.export_picker(h, window, cx));
         }
-        if self.page == Library || self.page == Export {
+        if self.page == Library {
             let inner = (w - 72.).min(1560.);
             let cols = (((inner + 22.) / 212.) as usize).max(1);
             let row_height = (inner + 22.) / cols as f32 - 22.;
@@ -535,7 +535,7 @@ impl Point {
                         cx.notify()
                     }
                 }))
-                .child(self.library(self.page == Export, w - gutter - 2. * margin, cx));
+                .child(self.library(w - gutter - 2. * margin, cx));
             if gutter > 0. {
                 let max = self.shelf.scroll.0.borrow().base_handle.max_offset().y;
                 root = root.child(
@@ -597,7 +597,7 @@ impl Point {
             }
         } else {
             let content = match self.page {
-                Library => self.library(false, self.library_width, cx),
+                Library => self.library(self.library_width, cx),
 
                 Sources => self.settings_view(cx),
                 Settings => self.settings_view(cx),

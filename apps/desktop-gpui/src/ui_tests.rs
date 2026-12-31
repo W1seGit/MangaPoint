@@ -2374,7 +2374,7 @@ fn export_uses_the_visible_location_without_a_second_dialog(cx: &mut TestAppCont
             s.tx = tx;
             sample(s, dir.path());
             s.settings.export.output_dir = Some(dir.path().join("output"));
-            s.go(Page::Export);
+            s.export_only(s.book.clone());
             s.ui.destination = Some(library::ExportMethod::Usb);
             s.start_export(cx);
             assert_eq!(s.page, Page::Export);
@@ -2653,7 +2653,7 @@ fn conversion_groups_change_the_output_and_survive_a_panel_switch(cx: &mut TestA
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
             sample(s, dir.path());
-            s.go(Page::Export);
+            s.export_only(s.book.clone());
             cx.notify()
         })
     });
@@ -2690,7 +2690,7 @@ fn export_preview_navigation_and_comparison(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
             sample(s, dir.path());
-            s.go(Page::Export);
+            s.export_only(s.book.clone());
             cx.notify();
         })
     });
@@ -3520,4 +3520,100 @@ fn legacy_library_waits_for_the_engine_then_requests_missing_information(cx: &mu
         std::iter::from_fn(|| rx.try_recv().ok())
             .any(|(command, _)| matches!(command, super::Command::RefreshLibrary(None)))
     );
+}
+#[gpui::test]
+fn dock_export_opens_sample_until_an_explicit_choice_and_reconciles_deletions(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let id = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, temp.path());
+            let id = s.book.clone();
+            s.go(Page::Library);
+            cx.notify();
+            id
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "dock-Export");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            assert!(s.export_book().unwrap().is_sample());
+            assert!(s.export_batch(cx).is_none());
+            s.go(Page::Library);
+            s.export_only(id.clone());
+            assert_eq!(s.export_book().unwrap().id, id);
+            assert_eq!(s.export_keys.len(), 1);
+            let mut updated = s.db.clone();
+            updated.series[0].chapters.insert(
+                0,
+                library::DownloadedChapter {
+                    key: "new".into(),
+                    name: "Prologue".into(),
+                    number: Some(0.),
+                    pages: 1,
+                    ..Default::default()
+                },
+            );
+            s.handle(super::Event::Library(updated.clone()), cx);
+            assert_eq!(s.ui.chapter, 1, "keep the chapter being previewed");
+            assert_eq!(s.export_keys.len(), 2, "include the new download");
+            updated.series[0].chapters.clear();
+            s.handle(super::Event::Library(updated), cx);
+            assert!(s.export_book().unwrap().is_sample());
+            assert!(s.export_batch(cx).is_none());
+        })
+    });
+}
+
+#[gpui::test]
+fn add_export_series_uses_a_modal_without_leaving_the_editor(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let book = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, temp.path());
+            let book = s.book.clone();
+            s.db.series.push(library::DownloadedSeries {
+                id: "saved-only".into(),
+                ..Default::default()
+            });
+            s.go(Page::Export);
+            cx.notify();
+            book
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "add-series");
+    let panel = cx.debug_bounds("modal-panel").expect("opens over export");
+    assert_eq!(panel.size.width, px(460.));
+    assert!(cx.debug_bounds("plan-item-0").is_some());
+    assert!(cx.debug_bounds("available-1").is_none());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("modal-panel").is_none());
+    click(cx, "add-series");
+    click(cx, "dock-Library");
+    assert!(cx.debug_bounds("modal-panel").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Export);
+    click(cx, "add-series");
+    click(cx, "available-0");
+    assert!(cx.debug_bounds("modal-panel").is_none());
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Export);
+        assert_eq!(s.book, book);
+    });
+    click(cx, "add-series");
+    assert!(cx.debug_bounds("available-0").is_none());
+    assert!(cx.debug_bounds("no-available-series").is_some());
+    click(cx, "done-adding");
+    assert!(cx.debug_bounds("modal-panel").is_none());
+    click(cx, "remove-series-0");
+    click(cx, "add-series");
+    assert!(cx.debug_bounds("available-0").is_some());
+    click(cx, "close-adding");
+    assert!(cx.debug_bounds("modal-panel").is_none());
 }

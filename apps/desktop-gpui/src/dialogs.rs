@@ -63,6 +63,10 @@ impl Point {
     }
 
     pub fn modal(&self, width: f32, body: Div) -> Div {
+        self.modal_with_exit(width, body, None)
+    }
+
+    pub fn modal_with_exit(&self, width: f32, body: Div, exit: Option<f32>) -> Div {
         let scrim = div().absolute().inset_0().bg(rgba(0x161210c7));
         let panel = body
             .relative()
@@ -86,6 +90,17 @@ impl Point {
             .text_color(rgb(INK));
         if self.settings.animations != library::Animations::Clean {
             return host.child(scrim).child(panel);
+        }
+        if let Some(progress) = exit {
+            let t = ease(progress, [0.42, 0., 1., 1.]);
+            return host.child(scrim.opacity(1. - t)).child(
+                panel
+                    .opacity(1. - t)
+                    .top(px(14. * t))
+                    .w(px(width * (1. - 0.02 * t)))
+                    .px(px(24. - width * 0.01 * t))
+                    .py(px(24. * (1. - 0.02 * t))),
+            );
         }
         host.child(scrim.with_animation(
             "modal-fade",

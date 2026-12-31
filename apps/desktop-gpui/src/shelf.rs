@@ -299,10 +299,7 @@ impl Point {
             &stats.exported,
             &|id| self.db.reading.get(id).map_or(0, |p| p.last_read_at),
         );
-        order.retain(|&i| {
-            !self.db.series[i].is_sample()
-                && (self.page != Export || !self.db.series[i].chapters.is_empty())
-        });
+        order.retain(|&i| !self.db.series[i].is_sample());
         let order = Arc::new(order);
         self.shelf.reflow = self
             .shelf
@@ -371,7 +368,7 @@ impl Point {
                     .child(note),
             )
     }
-    pub fn library_header(&self, export: bool, cx: &Context<Self>) -> Div {
+    pub fn library_header(&self, cx: &Context<Self>) -> Div {
         let mut import = div().mt(px(4.)).relative().child(
             button_base(cx, "import-library", false, |s, _| {
                 s.shelf.menu = Some(Menu::Import)
@@ -419,11 +416,7 @@ impl Point {
                 col()
                     .flex_1()
                     .gap(px(4.))
-                    .child(
-                        label(if export { "Add series" } else { "Library" })
-                            .text_size(px(27.55))
-                            .line_height(px(35.)),
-                    )
+                    .child(label("Library").text_size(px(27.55)).line_height(px(35.)))
                     .child(
                         div().text_color(rgb(0x817f7f)).line_height(px(21.)).child(
                             self.shelf
@@ -434,11 +427,6 @@ impl Point {
                         ),
                     ),
             )
-            .when(export, |r| {
-                r.child(button(cx, "Back to export", false, |s, _| {
-                    s.plan.adding = false
-                }))
-            })
             .child(
                 button_base(cx, "open-folder", false, |s, _| {
                     s.send(Command::OpenLibraryFolder, "Opening…")
@@ -458,9 +446,6 @@ impl Point {
     pub fn library_filters(&self, cx: &Context<Self>) -> Div {
         let mut views = row().flex_wrap().gap(px(10.));
         for (i, view) in LibraryView::ALL.into_iter().enumerate() {
-            if self.page == Export && view == LibraryView::Saved {
-                continue;
-            }
             views = views.child(
                 button(cx, view.label(), view == self.shelf.view, move |s, _| {
                     s.shelf.view = view;

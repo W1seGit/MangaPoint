@@ -466,8 +466,9 @@ impl Point {
                 }
                 self.refresh_saved_chapters();
                 self.planner.refresh(&self.db, &self.queue);
-                if self.page == Export && self.export_book().is_none() {
-                    self.open_plan()
+                self.reconcile_plan(&old);
+                if self.picking_series() {
+                    self.refresh_picker();
                 }
             }
             Event::Exports(db) => {
@@ -653,9 +654,6 @@ impl Point {
         if page != self.page && self.guard_editor(devices::Leave::Page(page)) {
             return;
         }
-        if page == Export && self.page != Export {
-            self.open_plan();
-        }
         if self.page == Export && page != Export {
             self.end_resize();
             self.stop_drive_scan();
@@ -696,6 +694,9 @@ impl Point {
         if self.page == Reader && page != Reader {
             self.flush_reader();
             self.strip.close();
+        }
+        if page == Export && self.page != Export {
+            self.open_plan();
         }
         // Export and Reader have their own active book. Restore the open table
         // only after their edits and reading position have been saved.

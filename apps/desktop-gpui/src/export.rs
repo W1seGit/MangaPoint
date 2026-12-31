@@ -11,11 +11,13 @@ use service::Book;
 #[path="../../desktop/src/logic/export.rs"]
 mod logic;
 
+mod picker;
+
 #[derive(Default)]
 pub struct Plan {
     items: Vec<Item>,
     active: usize,
-    pub adding: bool,
+    picker: Option<picker::Picker>,
     pub folded: [bool; 5],
     pub grouping: usize,
     pub as_pdf: bool,
@@ -35,6 +37,41 @@ pub struct Batch {
     pub grouping: Grouping,
     pub original: Option<pipeline::OriginalFormat>,
 }
+fn series_cover(book: &Book, settings: &library::Settings) -> Img {
+    (if book.info.as_ref().is_some_and(|i| i.has_cover) {
+        illustrations::cover(service::files(&service::paths(), settings).cover_path(&book.id))
+    } else {
+        illustrations::placeholder()
+    })
+    .flex_none()
+    .w(px(34.))
+    .h(px(51.))
+    .rounded(px(4.))
+    .object_fit(ObjectFit::Cover)
+}
+fn series_text(title: &str, detail: String) -> Div {
+    col()
+        .min_w_0()
+        .flex_1()
+        .gap_0()
+        .child(
+            div()
+                .truncate()
+                .text_size(px(14.5))
+                .line_height(px(18.))
+                .font_weight(FontWeight::BOLD)
+                .child(title.to_owned()),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_color(rgb(0x817f7f))
+                .text_size(px(12.47))
+                .line_height(px(15.))
+                .child(detail),
+        )
+}
+
 impl Point {
     pub fn export_book(&self) -> Option<&Book> {
         if self.book.is_empty() {
@@ -51,49 +88,103 @@ impl Point {
             item.page = self.ui.page;
             item.chapter = self.ui.chapter;
         }
-        self.plan.adding = false;
+        self.plan.picker = None;
     }
+    // Dock navigation restores a pending plan, never the last book that
+    // happened to be open in the reader or library.
     pub fn open_plan(&mut self) {
-        let active = self.plan.items.get(self.plan.active).map(|i| i.id.clone());
-        self.plan
-            .items
-            .retain(|i| self.db.find(&i.id).is_some_and(|b| !b.chapters.is_empty()));
-        self.plan.active = self
-            .plan
-            .items
-            .iter()
-            .position(|i| Some(&i.id) == active.as_ref())
-            .unwrap_or(0);
-        if self.plan.items.is_empty()
-            && !self.book.is_empty()
-            && self
-                .db
-                .find(&self.book)
-                .is_some_and(|b| !b.chapters.is_empty())
-        {
-            self.add_series(self.book.clone());
+        self.activate_series(self.plan.active)
+    }
+
+    pub fn reconcile_plan(&mut self, old: &LibraryDb) {
+        if self.plan.items.is_empty() {
+            return;
+        }
+        let showing = self.page == Export;
+        let active = self.plan.items[self.plan.active].id.clone();
+        let mut repaint = false;
+        let mut current = self.plan.active;
+        self.plan.items.retain_mut(|item| {
+            let Some(book) = self.db.find(&item.id).filter(|b| !b.chapters.is_empty()) else {
+                return false;
+            };
+            let Some(before) = old.find(&item.id) else {
+                return true;
+            };
+            if before.chapters == book.chapters {
+                return true;
+            }
+            if showing && item.id == active {
+                item.keys.clone_from(&self.export_keys);
+                item.chapter = self.ui.chapter;
+                item.page = self.ui.page;
+                repaint = true;
+            }
+            // Keep explicit exclusions. New downloads are included by default.
+            let old_keys = before
+                .chapters
+                .iter()
+                .map(|c| c.key.as_str())
+                .collect::<std::collections::HashSet<_>>();
+            item.keys = book
+                .chapters
+                .iter()
+                .filter(|c| !old_keys.contains(c.key.as_str()) || item.keys.contains(&c.key))
+                .map(|c| c.key.clone())
+                .collect();
+            let selected = before.chapters.get(item.chapter);
+            if let Some(i) = book
+                .chapters
+                .iter()
+                .position(|c| selected.is_some_and(|prev| prev.key == c.key))
+            {
+                item.chapter = i;
+            } else {
+                item.chapter = 0;
+                item.page = 0;
+            }
+            true
+        });
+        if let Some(index) = self.plan.items.iter().position(|i| i.id == active) {
+            current = index;
         } else {
-            self.activate_series(self.plan.active)
+            current = current.min(self.plan.items.len().saturating_sub(1));
+            repaint = true;
+        }
+        self.plan.active = current;
+        if showing && repaint {
+            self.activate_series(current)
         }
     }
     pub fn export_only(&mut self, id: String) {
-        self.plan.items.clear();
-        self.book = id;
-        self.go(Export)
-    }
-    pub fn add_series(&mut self, id: String) {
-        self.plan.adding = false;
-        if let Some(index) = self.plan.items.iter().position(|i| i.id == id) {
-            self.park_export();
-            self.activate_series(index);
-            return;
-        }
-        let Some(book) = self.db.find(&id) else {
+        let Some(item) = self.plan_item(id) else {
+            self.warn("Download some chapters first, then export them.");
             return;
         };
-        if book.chapters.is_empty() {
+        self.plan.items = vec![item];
+        self.plan.active = 0;
+        if self.page == Export {
+            self.open_plan()
+        } else {
+            self.go(Export)
+        }
+    }
+    pub fn add_series(&mut self, id: String) {
+        if self.plan.items.iter().any(|item| item.id == id) {
             return;
         }
+        if let Some(item) = self.plan_item(id) {
+            self.plan.items.push(item);
+            if self.plan.items.len() == 1 {
+                self.activate_series(0);
+            }
+        }
+    }
+    fn plan_item(&self, id: String) -> Option<Item> {
+        let book = self
+            .db
+            .find(&id)
+            .filter(|b| !b.is_sample() && !b.chapters.is_empty())?;
         let past = self.exports.exported_keys(&id);
         let mut keys: BTreeSet<_> = book
             .chapters
@@ -109,16 +200,13 @@ impl Point {
             .iter()
             .position(|c| keys.contains(&c.key))
             .unwrap_or(0);
-        self.plan.items.push(Item {
+        Some(Item {
             id,
             keys,
             enabled: true,
             chapter,
             page: 0,
-        });
-        if self.plan.items.len() == 1 {
-            self.activate_series(0)
-        }
+        })
     }
     fn activate_series(&mut self, index: usize) {
         self.first_preview();
@@ -316,36 +404,11 @@ impl Point {
                     .when(active, |el| el.bg(rgb(THIRD)))
                     .hover(|el| el.bg(rgb(SUB)))
                     .child(toggle)
-                    .child(
-                        (if book.is_sample() {
-                            illustrations::placeholder()
-                        } else {
-                            illustrations::cover(
-                                service::files(&service::paths(), &self.settings)
-                                    .cover_path(&book.id),
-                            )
-                        })
-                        .w(px(34.))
-                        .h(px(50.))
-                        .rounded(px(5.))
-                        .object_fit(ObjectFit::Cover),
-                    )
-                    .child(
-                        col()
-                            .min_w_0()
-                            .flex_1()
-                            .gap_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(rgb(LIGHT))
-                                    .child(book.title.clone()),
-                            )
-                            .child(div().text_xs().child(format!(
-                                "{selected} of {}",
-                                quantity(book.chapters.len(), "chapter")
-                            ))),
-                    )
+                    .child(series_cover(book, &self.settings))
+                    .child(series_text(
+                        &book.title,
+                        format!("{selected} of {} chapters", book.chapters.len()),
+                    ))
                     .child(
                         button_base(cx, "remove-series", false, move |s, cx| {
                             cx.stop_propagation();
