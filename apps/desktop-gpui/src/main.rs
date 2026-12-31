@@ -94,7 +94,7 @@ struct Point {
     device_query: Entity<InputState>,
     shelf: shelf::Shelf,
     library_width: f32,
-    queue: service::Queue,
+    queue: queue::DownloadQueue,
     speeds: library::SpeedDb,
     progress: transfers::Progress,
     tasks_view: tasks::TasksView,
@@ -341,7 +341,7 @@ impl Point {
             shelf: Default::default(),
             library_width: 900.,
             range,
-            queue: vec![],
+            queue: Default::default(),
             speeds: Default::default(),
             progress: Default::default(),
             tasks_view: Default::default(),
@@ -433,7 +433,27 @@ impl Point {
                 self.starting_catalog = false;
                 self.status = msg;
             }
-            Event::DownloadProgress(event) => self.progress.note(event),
+            Event::DownloadProgress(event) => {
+                if let Some(batch) = self
+                    .queue
+                    .batches
+                    .iter_mut()
+                    .find(|b| b.status == queue::BatchStatus::Running)
+                {
+                    batch.progress.apply(&event);
+                    if let pipeline::JobEvent::ChapterSkipped {
+                        chapter_index,
+                        name,
+                        reason,
+                    } = &event
+                        && let Some(key) = batch.plan.get(*chapter_index)
+                    {
+                        batch.failed.push(key.clone());
+                        batch.skipped.push(format!("{name} · {reason}"));
+                    }
+                }
+                self.progress.note(event);
+            }
             Event::ExportStarted(id, title, total) => {
                 self.status = format!("Exporting {title}");
                 self.progress.begin(total);
@@ -441,8 +461,9 @@ impl Point {
             }
             Event::ExportProgress(event) => self.progress.note_export(event, &mut self.status),
             Event::SavedChapter(key) => {
-                transfers::acknowledge(&mut self.queue, &key);
-                self.progress.done += 1;
+                if self.progress.saved.insert(key) {
+                    self.progress.done += 1;
+                }
             }
             Event::Installed(ready) => {
                 self.installed = ready;
@@ -484,6 +505,9 @@ impl Point {
                 self.refresh_search_sources();
             }
             Event::InstalledSources(sources, health) => {
+                if self.starting_catalog && !self.setup.active() {
+                    self.start_next();
+                }
                 self.starting_catalog = false;
                 self.finder.sources = sources;
                 self.finder.health = health;
@@ -546,12 +570,9 @@ impl Point {
                 self.busy = false;
                 self.cancellable = false;
                 self.review.finish(&result);
-                let next = self.downloading && result.is_ok() && !self.flag.is_cancelled();
                 if self.downloading {
-                    self.save_queue();
-                }
-                self.downloading = false;
-                if next && !self.queue.is_empty() {
+                    self.downloading = false;
+                    self.finish_download(result);
                     self.start_next();
                     return;
                 }
@@ -561,23 +582,6 @@ impl Point {
                     self.history.truncate(60);
                 }
             }
-        }
-    }
-    fn save_queue(&mut self) {
-        let _ = self
-            .tx
-            .try_send((Command::SaveQueue(self.queue.clone()), CancelFlag::new()));
-    }
-    fn start_next(&mut self) {
-        if !self.busy
-            && let Some((title, requests)) = self.queue.first()
-        {
-            self.progress.begin(requests.len());
-            self.send(
-                Command::Download(title.clone(), requests.clone()),
-                "Starting download…",
-            );
-            self.downloading = self.busy;
         }
     }
     fn go(&mut self, page: Page) {
@@ -836,3 +840,14 @@ fn main() {
     let _ = quit.try_send((Command::Quit, CancelFlag::new()));
     let _ = worker.join();
 }
+
+// These modules are the desktop app's data and scheduling rules. They carry
+// no renderer dependencies. Keep the same queue.json in either application.
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path="../../desktop/src/logic/progress.rs"]
+mod logic;
+#[rustfmt::skip]
+#[allow(dead_code,clippy::collapsible_if)]
+#[path="../../desktop/src/queue/mod.rs"]
+mod queue;

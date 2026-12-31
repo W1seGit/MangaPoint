@@ -13,8 +13,7 @@ use std::{
 
 pub type Book = library::DownloadedSeries;
 
-pub type Batch = (String, Vec<ChapterRequest>);
-pub type Queue = Vec<Batch>;
+use super::queue::{DownloadQueue, SavedQueue};
 /// Only update fields owned by the editor. The worker may have added chapters
 /// or changed a bookmark while a preview was open.
 #[derive(Default, Clone)]
@@ -45,7 +44,7 @@ impl Edits {
 pub enum Command {
     SaveSeries(Vec<(String, Edits)>),
     SavePresets(library::PresetsDb),
-    SaveQueue(Queue),
+    SaveQueue(SavedQueue),
     Cover(String),
     Scan(Vec<PathBuf>, Option<String>),
     Import(Vec<Reviewed>, Option<String>, bool),
@@ -61,7 +60,7 @@ pub enum Command {
     Details(String, Box<library::SeriesInfo>, Option<Vec<u8>>),
     Chapters(catalog_search::Lookup),
     ChapterTotal(String, usize, Vec<library::SavedSource>),
-    Download(String, Vec<ChapterRequest>),
+    Download(String, Vec<ChapterRequest>, Option<library::PageQuality>),
     StoreChapter(String, library::DownloadedChapter),
     DownloadFinished(Result<String>),
     ReadDuringDownload(String, String),
@@ -82,7 +81,7 @@ pub enum Event {
     Presets(library::PresetsDb),
     Installed(bool),
     EngineProgress(Option<u8>),
-    Queue(Queue),
+    Queue(DownloadQueue),
     Speeds(library::SpeedDb),
     SavedChapter(String),
     DownloadProgress(pipeline::JobEvent),
@@ -135,6 +134,50 @@ pub fn paths() -> AppPaths {
             .unwrap_or_else(|| AppPaths::default_root().with_file_name("mangapoint-gpui")),
     )
 }
+fn load_queue(paths: &AppPaths, db: &LibraryDb) -> DownloadQueue {
+    let mut queue = if paths.queue_file().exists() {
+        DownloadQueue::from_saved(JsonFile::new(paths.queue_file()).load())
+    } else {
+        // Migrate the first native builds on the next queue save. The original
+        // file stays intact, and queue.json takes precedence even when empty.
+        let old = JsonFile::<Vec<(String, Vec<ChapterRequest>)>>::new(
+            paths.root.join("native-queue.json"),
+        )
+        .load();
+        let mut queue = DownloadQueue::default();
+        for (title, requests) in old {
+            queue.add(super::transfers::batch(
+                title,
+                requests,
+                pipeline::SourceChoice::Adaptive,
+            ));
+        }
+        queue
+    };
+    // A crash can occur between a library write and the next queue snapshot.
+    // Replacement jobs intentionally refer to chapters already on disk.
+    for batch in &mut queue.batches {
+        if batch.status.is_active()
+            && !batch.replace
+            && let Some(book) = db.find(&batch.series_id)
+        {
+            let saved: std::collections::HashSet<_> =
+                book.chapters.iter().map(|c| c.key.as_str()).collect();
+            let mut index = 0;
+            batch.requests.retain(|_| {
+                let keep = !saved.contains(batch.plan[index].as_str());
+                index += 1;
+                keep
+            });
+            batch.plan.retain(|key| !saved.contains(key.as_str()));
+        }
+    }
+    queue
+        .batches
+        .retain(|b| !b.status.is_active() || !b.plan.is_empty());
+    queue
+}
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -187,15 +230,7 @@ pub fn run(
     service.emit(Event::Presets(
         JsonFile::new(service.paths.presets_file()).load(),
     ));
-    let mut queue = JsonFile::<Queue>::new(service.paths.root.join("native-queue.json")).load();
-    // A crash can leave a completed chapter in the last persisted queue.
-    for (title, jobs) in &mut queue {
-        if let Some(book) = service.db.find(&library::series_id(title)) {
-            jobs.retain(|job| book.chapter(&super::transfers::request_key(job)).is_none());
-        }
-    }
-    queue.retain(|(_, jobs)| !jobs.is_empty());
-    service.emit(Event::Queue(queue));
+    service.emit(Event::Queue(load_queue(&service.paths, &service.db)));
     service.emit(Event::Speeds(
         JsonFile::new(service.paths.speeds_file()).load(),
     ));
@@ -599,7 +634,7 @@ impl Service {
                 Ok(String::new())
             }
             Command::SaveQueue(queue) => {
-                JsonFile::new(self.paths.root.join("native-queue.json")).save(&queue)?;
+                JsonFile::new(self.paths.queue_file()).save(&queue)?;
                 Ok(String::new())
             }
             Command::Cover(url) => {
@@ -942,20 +977,24 @@ impl Service {
                 }
                 Ok(String::new())
             }
-            Command::Download(title, requests) => {
+            Command::Download(title, requests, quality) => {
                 let client = self.client().await?;
                 let id = library::series_id(&title);
                 ensure!(
                     !self.db.find(&id).is_some_and(Book::is_imported),
                     "That title belongs to an imported book"
                 );
+                let mut settings = self.settings.clone();
+                if let Some(quality) = quality {
+                    settings.page_quality = quality;
+                }
                 let mut job = super::transfers::Transfer {
                     speed_file: self.paths.speeds_file(),
                     client,
                     files,
                     title,
                     requests,
-                    settings: self.settings.clone(),
+                    settings,
                     events: self.events.clone(),
                     worker: self
                         .worker
@@ -1136,6 +1175,47 @@ mod tests {
         assert_eq!(std::fs::read_to_string(files.page_path(&id, "b", 0))?, "b");
         rt.block_on(s.execute(Command::DeleteChapters(id.clone(), vec!["b".into()]), &flag))?;
         assert!(s.db.find(&id).unwrap().chapters.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn queue_restore_migrates_and_recovers_without_redownloading_saved_chapters() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let paths = AppPaths::new(temp.path());
+        let mut db = LibraryDb::default();
+        let jobs: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|key| ChapterRequest {
+                name: key.into(),
+                key: Some(key.into()),
+                number: None,
+                options: vec![],
+            })
+            .collect();
+        JsonFile::new(paths.root.join("native-queue.json"))
+            .save(&vec![("Example".to_string(), jobs)])?;
+        let mut queue = load_queue(&paths, &db);
+        assert_eq!(queue.batches[0].plan, ["a", "b"]);
+        queue.start(1);
+        JsonFile::new(paths.queue_file()).save(&queue.to_saved())?;
+        db.record_chapter(
+            "Example",
+            &Default::default(),
+            library::DownloadedChapter {
+                key: "b".into(),
+                ..Default::default()
+            },
+            0,
+        );
+        let recovered = load_queue(&paths, &db);
+        assert_eq!(recovered.next_to_start(), Some(1));
+        assert_eq!(recovered.batches[0].plan, ["a"]);
+        assert_eq!(recovered.batches[0].requests.len(), 1);
+        queue.batches[0].replace = true;
+        JsonFile::new(paths.queue_file()).save(&queue.to_saved())?;
+        assert_eq!(load_queue(&paths, &db).batches[0].plan, ["a", "b"]);
+        JsonFile::new(paths.queue_file()).save(&SavedQueue::default())?;
+        assert!(load_queue(&paths, &db).batches.is_empty());
         Ok(())
     }
 

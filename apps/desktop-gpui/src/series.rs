@@ -234,10 +234,10 @@ impl Point {
     fn pending_chapters(&self) -> Selection<'_> {
         let queued: std::collections::HashSet<_> = self
             .queue
+            .batches
             .iter()
-            .filter(|(title, _)| title == &self.title)
-            .flat_map(|(_, requests)| requests)
-            .filter_map(|r| r.key.as_deref())
+            .filter(|b| b.status.is_active() && b.title == self.title)
+            .flat_map(|b| b.plan.iter().map(String::as_str))
             .collect();
         let mut selected = Selection::default();
         for &i in &self.picked {
@@ -478,7 +478,13 @@ impl Point {
             self.chapter_sources.clone(),
             Some(self.chapters.len()),
         );
-        self.queue.push((self.title.clone(), requests));
+        let mut batch = transfers::batch(self.title.clone(), requests, self.series.choice.clone());
+        batch.source_names = self
+            .chapter_sources
+            .iter()
+            .map(|s| (s.source_id.clone(), s.source_name.clone()))
+            .collect();
+        self.queue.add(batch);
         self.picked.clear();
         self.save_queue();
         self.go(Tasks);
@@ -866,12 +872,18 @@ impl Point {
                     .child(icon("book-open", INK, 13.))
                     .child("Read"),
                 )
-        } else if self
-            .queue
-            .iter()
-            .any(|(t, b)| *t == self.title && b.iter().any(|r| r.key == self.chapters[i].key))
-        {
-            status = status.child("Queued")
+        } else if let Some(state) = self.chapters[i].key.as_ref().and_then(|key| {
+            self.queue
+                .chapter_state(&library::series_id(&self.title), key)
+        }) {
+            status = status.child(match state {
+                crate::queue::QueuedChapter::Failed => "Failed".to_string(),
+                crate::queue::QueuedChapter::Waiting => "Queued".to_string(),
+                crate::queue::QueuedChapter::Downloading {
+                    pages_done,
+                    pages_total,
+                } => format!("{pages_done}/{pages_total}"),
+            })
         }
         let sources = row()
             .gap_1()

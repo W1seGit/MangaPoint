@@ -19,12 +19,14 @@ notify-rust = "4"
 web-engine = { path = "../../crates/web-engine", default-features = false, features = ["core"] }
 tokio = {version = "1", features = ["rt-multi-thread", "time", "sync", "net"]}
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
 async-channel = "2"
 futures-util = "0.3"
 device-profiles = { path = "../../crates/device-profiles" }
 converter = { path = "../../crates/converter" }
 
 [dev-dependencies]
+serde_json = "1"
 catalog = { path = "../../crates/catalog", features = ["fake"] }
 tempfile = "3"
 gpui = { version = "=0.3.0", features = ["test-support"] }

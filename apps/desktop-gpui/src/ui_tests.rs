@@ -495,7 +495,11 @@ fn online_series(s: &mut Point, cx: &mut gpui::Context<Point>) {
         0,
     );
     s.refresh_saved_chapters();
-    s.queue = vec![(title, vec![requests[4].clone()])];
+    s.queue.add(super::transfers::batch(
+        title,
+        vec![requests[4].clone()],
+        Default::default(),
+    ));
     s.chapters = requests;
     s.series.merged = merged;
     s.sort_chapters(cx);
@@ -598,8 +602,8 @@ fn one_source_shows_unavailable_and_excludes_queued_and_saved(cx: &mut TestAppCo
     cx.update(|_, cx| {
         let s = view.read(cx);
         assert_eq!(s.page, Page::Tasks);
-        assert_eq!(s.queue.len(), 2);
-        let pending = &s.queue[1].1;
+        assert_eq!(s.queue.batches.len(), 2);
+        let pending = &s.queue.batches[1].requests;
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].number, Some(2.));
         assert_eq!(pending[0].options.len(), 1);
@@ -696,6 +700,73 @@ fn series_sort_range_filter_and_export(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn failed_chapters_can_be_retried_after_an_out_of_order_save(cx: &mut TestAppContext) {
+    use super::{Command, Event};
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            s.go(Page::Tasks);
+            let requests = ["first", "second"]
+                .into_iter()
+                .map(|name| pipeline::ChapterRequest {
+                    name: name.into(),
+                    key: Some(name.into()),
+                    number: None,
+                    options: vec![],
+                })
+                .collect();
+            s.queue.add(super::transfers::batch(
+                "Series".into(),
+                requests,
+                Default::default(),
+            ));
+            s.start_next();
+            s.handle(Event::SavedChapter("second".into()), cx);
+            s.handle(
+                Event::DownloadProgress(pipeline::JobEvent::ChapterSkipped {
+                    chapter_index: 0,
+                    name: "first".into(),
+                    reason: "offline".into(),
+                }),
+                cx,
+            );
+            s.handle(Event::Finished(Ok("1 downloaded, 1 failed".into())), cx);
+            assert_eq!(s.queue.batches[0].failed, ["first"]);
+            assert!(!s.downloading);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "failed-details-1");
+    click(cx, "retry-failed-1");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(s.downloading);
+        assert_eq!(s.queue.running().unwrap().plan, ["first"]);
+        assert!(s.queue.batches[0].failed.is_empty());
+    });
+    let sent: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|(job, _)| match job {
+            Command::Download(_, requests, _) => Some(requests.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [2, 1]);
+    click(cx, "pause-batch");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(Event::Finished(Err(anyhow::anyhow!("cancelled"))), cx);
+            assert!(!s.downloading);
+            assert!(s.queue.running().is_none());
+            assert_eq!(s.queue.batches[1].status, super::queue::BatchStatus::Paused);
+            assert_eq!(s.queue.batches[1].plan, ["first"]);
+        })
+    });
+}
+
+#[gpui::test]
 fn download_preferences_and_live_progress(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     click(cx, "dock-Settings");
@@ -718,7 +789,7 @@ fn download_preferences_and_live_progress(cx: &mut TestAppContext) {
             s.go(Page::Tasks);
             s.busy = true;
             s.downloading = true;
-            s.queue.push((
+            s.queue.add(super::transfers::batch(
                 "Live".into(),
                 vec![pipeline::ChapterRequest {
                     name: "First".into(),
@@ -726,7 +797,10 @@ fn download_preferences_and_live_progress(cx: &mut TestAppContext) {
                     number: Some(1.),
                     options: vec![],
                 }],
+                Default::default(),
             ));
+            s.queue.start(1);
+            s.queue.batches[0].cancel = s.flag.clone();
             s.progress.begin(1);
             s.progress.note(pipeline::JobEvent::ChapterStarted {
                 index: 0,
@@ -743,16 +817,27 @@ fn download_preferences_and_live_progress(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
-    click(cx, "pause-batch");
-    assert!(cx.update(|_, cx| view.read(cx).flag.is_paused()));
+    // Queue pause lets the current download finish. Pausing the batch
+    // itself cancels in-flight requests, then parks unsaved chapters.
     click(cx, "pause-all");
-    assert!(!cx.update(|_, cx| view.read(cx).flag.is_paused()));
+    assert!(cx.update(|_, cx| view.read(cx).queue.paused));
+    assert!(!cx.update(|_, cx| view.read(cx).flag.is_cancelled()));
+    click(cx, "pause-all");
+    assert!(!cx.update(|_, cx| view.read(cx).queue.paused));
+    click(cx, "pause-batch");
+    assert!(cx.update(|_, cx| view.read(cx).queue.running().unwrap().pausing));
     click(cx, "cancel-all");
     click(cx, "keep-tasks");
-    assert!(!cx.update(|_, cx| view.read(cx).queue.is_empty()));
+    assert!(cx.update(|_, cx| view.read(cx).queue.has_work()));
     click(cx, "cancel-all");
     click(cx, "confirm-tasks");
-    assert!(cx.update(|_, cx| view.read(cx).queue.is_empty() && view.read(cx).flag.is_cancelled()));
+    assert!(cx.update(|_, cx| {
+        view.read(cx)
+            .queue
+            .running()
+            .is_some_and(|b| b.progress.stopping)
+            && view.read(cx).flag.is_cancelled()
+    }));
 }
 
 fn open_sample(s: &mut Point) {

@@ -11,6 +11,7 @@ pub struct Progress {
     pub writing: bool,
     pub total: usize,
     pub done: usize,
+    pub saved: std::collections::HashSet<String>,
     pub active: BTreeMap<usize, (String, usize, usize)>,
     pub pages: usize,
     pub started: Option<Instant>,
@@ -202,19 +203,20 @@ impl<C: catalog::Catalog> Transfer<C> {
             }
         };
         let (result, ()) = futures_util::future::join(task, monitor).await;
-        let result = result.map_err(anyhow::Error::from).and_then(|out| {
-            if let Some(skip) = out.skipped.first() {
-                anyhow::bail!(
-                    "{} · {}. Retry or remove it from Tasks.",
-                    skip.name,
-                    skip.reason
+        let result = result.map_err(anyhow::Error::from).map(|out| {
+            if !out.skipped.is_empty() {
+                return format!(
+                    "{} · {} downloaded, {} failed",
+                    self.title,
+                    quantity(out.chapters.len(), "chapter"),
+                    out.skipped.len()
                 );
             }
-            Ok(format!(
+            format!(
                 "{} · {} downloaded",
                 self.title,
                 quantity(out.chapters.len(), "chapter")
-            ))
+            )
         });
         let _ = self
             .worker
@@ -222,15 +224,119 @@ impl<C: catalog::Catalog> Transfer<C> {
     }
 }
 
-/// Parallel downloads can finish in any order. A failed chapter stays queued.
-pub fn acknowledge(queue: &mut service::Queue, key: &str) {
-    if let Some((_, requests)) = queue.first_mut() {
-        requests.retain(|r| request_key(r) != key);
-        if requests.is_empty() {
-            queue.remove(0);
+pub fn batch(
+    title: String,
+    mut requests: Vec<ChapterRequest>,
+    choice: pipeline::SourceChoice,
+) -> crate::queue::Batch {
+    // Adaptive ordering can change the first source. Fix the key before it does.
+    let plan = requests
+        .iter_mut()
+        .map(|r| {
+            let key = request_key(r);
+            r.key = Some(key.clone());
+            key
+        })
+        .collect();
+    crate::queue::Batch::new(
+        library::series_id(&title),
+        title,
+        requests,
+        plan,
+        choice,
+        Default::default(),
+        service::now(),
+    )
+}
+
+impl Point {
+    pub fn save_queue(&self) {
+        let _ = self
+            .tx
+            .try_send((Command::SaveQueue(self.queue.to_saved()), CancelFlag::new()));
+    }
+    pub fn waiting_count(&self) -> usize {
+        self.queue
+            .batches
+            .iter()
+            .filter(|b| b.status.is_active())
+            .count()
+    }
+    pub fn start_next(&mut self) {
+        if self.busy {
+            return;
+        }
+        let Some(id) = self.queue.next_to_start() else {
+            return;
+        };
+        let Some(b) = self.queue.get(id) else { return };
+        // Keep positions stable for the progress and retry events even if an
+        // older queue names a source no longer available for a chapter.
+        let mut requests = b.requests.clone();
+        for (request, key) in requests.iter_mut().zip(&b.plan) {
+            request.key = Some(key.clone());
+            if let pipeline::SourceChoice::Only(id) = &b.choice {
+                request.options.retain(|o| &o.source_id == id);
+            }
+        }
+        self.progress.begin(requests.len());
+        self.send(
+            Command::Download(b.title.clone(), requests, b.quality),
+            "Starting download…",
+        );
+        if self.busy {
+            self.downloading = true;
+            self.queue.start(id);
+            if let Some(b) = self.queue.get_mut(id) {
+                b.cancel = self.flag.clone();
+            }
+            self.save_queue();
         }
     }
+    pub fn finish_download(&mut self, result: anyhow::Result<String>) {
+        use crate::queue::BatchStatus;
+        let Some(b) = self.queue.running() else {
+            return;
+        };
+        let id = b.id;
+        if b.pausing && self.progress.saved.len() < b.plan.len() {
+            self.queue.park(id, &self.progress.saved);
+            self.status.clear();
+            self.save_queue();
+            return;
+        }
+        let mut skipped = b.skipped.clone();
+        let mut failed = b.failed.clone();
+        let (status, summary) = if self.flag.is_cancelled() && b.progress.stopping && !b.pausing {
+            (BatchStatus::Cancelled, "Download cancelled".into())
+        } else {
+            match result {
+                Ok(summary) => (BatchStatus::Done, summary),
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    for (key, request) in b.plan.iter().zip(&b.requests) {
+                        if !self.progress.saved.contains(key) && !failed.contains(key) {
+                            failed.push(key.clone());
+                            skipped.push(format!("{} · {msg}", request.name));
+                        }
+                    }
+                    (BatchStatus::Failed(msg.clone()), msg)
+                }
+            }
+        };
+        self.status = summary.clone();
+        self.queue.finish(id, status, summary, skipped, failed);
+        self.queue.set_stats(
+            id,
+            crate::queue::BatchStats {
+                secs: self.progress.started.map_or(0, |t| t.elapsed().as_secs()),
+                pages: self.progress.pages,
+            },
+        );
+        self.save_queue();
+    }
 }
+
 pub fn request_key(r: &ChapterRequest) -> String {
     r.key.clone().unwrap_or_else(|| {
         library::chapter_key(r.number, r.options.first().map_or(0, |c| c.chapter_id))
@@ -239,7 +345,7 @@ pub fn request_key(r: &ChapterRequest) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Transfer, acknowledge};
+    use super::Transfer;
     use crate::{Command, Event};
     use catalog::fake::FakeCatalog;
     use pipeline::{CancelFlag, ChapterRef, ChapterRequest};
@@ -319,16 +425,8 @@ mod tests {
                 }
             })
             .collect::<Vec<_>>();
-        let mut queue = vec![("Book".into(), requests.clone())];
-        acknowledge(&mut queue, "c2");
-        assert_eq!(
-            queue[0]
-                .1
-                .iter()
-                .map(|r| r.key.as_deref().unwrap())
-                .collect::<Vec<_>>(),
-            vec!["c1", "c3"]
-        );
+        let mut pending: std::collections::HashSet<_> =
+            requests.iter().map(super::request_key).collect();
         let (worker, saved) = async_channel::unbounded();
         let (events, progress) = async_channel::unbounded();
         let mut job = Transfer {
@@ -350,7 +448,7 @@ mod tests {
         while let Ok((job, _)) = saved.try_recv() {
             match job {
                 Command::StoreChapter(_, chapter) => {
-                    acknowledge(&mut queue, &chapter.key);
+                    assert!(pending.remove(&chapter.key));
                     count += 1;
                 }
                 Command::DownloadFinished(result) => {
@@ -361,7 +459,7 @@ mod tests {
         }
         assert!(job.client.max_in_flight() > 1);
         assert_eq!(count, 3);
-        assert!(queue.is_empty());
+        assert!(pending.is_empty());
         assert!(
             std::iter::from_fn(|| progress.try_recv().ok()).any(|v| matches!(
                 v,

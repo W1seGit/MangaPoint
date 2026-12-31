@@ -187,6 +187,7 @@ impl Point {
         if self.page == Reader {
             return;
         }
+        let waiting = self.waiting_count();
         let m = &mut self.motion;
         let age = m
             .mounted
@@ -194,7 +195,7 @@ impl Point {
             .elapsed()
             .as_secs_f32();
         let full = self.settings.animations == library::Animations::Clean;
-        if self.queue.is_empty() {
+        if waiting == 0 {
             m.badge = None;
         } else {
             m.badge.get_or_insert_with(Instant::now);
@@ -372,7 +373,7 @@ impl Point {
                 },
             )
         } else if self.downloading {
-            let (title, _) = self.queue.first()?;
+            let title = &self.queue.running()?.title;
             (library::series_id(title), title, "Downloading")
         } else {
             return None;
@@ -613,7 +614,7 @@ impl Point {
                             ),
                     );
                 }
-                if page == Tasks && !self.queue.is_empty() {
+                if page == Tasks && self.waiting_count() > 0 {
                     let (ink, paper) = if on { (INK, DARK) } else { (DARK, INK) };
                     let pop = if full {
                         self.motion
@@ -641,7 +642,7 @@ impl Point {
                             .text_size(px(11. * k))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_center()
-                            .child(self.queue.len().to_string()),
+                            .child(self.waiting_count().to_string()),
                     );
                 }
                 dock = dock.child(self.interactive(item, i, cx).on_click(cx.listener(

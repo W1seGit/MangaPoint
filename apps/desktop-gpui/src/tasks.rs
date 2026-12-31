@@ -1,4 +1,5 @@
 use super::*;
+use crate::queue::BatchStatus;
 use illustrations::icon;
 use scene::*;
 use wording::{ago, human_bytes};
@@ -7,6 +8,7 @@ use wording::{ago, human_bytes};
 pub struct TasksView {
     expanded: Option<String>,
     confirm: Option<Confirm>,
+    failures: Option<u64>,
 }
 enum Confirm {
     Cancel,
@@ -57,7 +59,7 @@ impl Point {
             .child(if paused { "Resume" } else { "Pause" })
     }
     pub fn tasks_empty(&self) -> bool {
-        self.queue.is_empty()
+        self.queue.batches.is_empty()
             && self.history.is_empty()
             && self.exports.records.is_empty()
             && !self.downloading
@@ -77,11 +79,7 @@ impl Point {
             .child(words)
     }
     pub fn tasks(&self, cx: &Context<Self>) -> Div {
-        let pending = self
-            .queue
-            .iter()
-            .map(|(_, items)| items.len())
-            .sum::<usize>();
+        let pending = self.queue.counts().2;
         let files = service::files(&service::paths(), &self.settings);
         let head = row()
             .mt_6()
@@ -94,11 +92,21 @@ impl Point {
                 )
             })
             .child(div().flex_1())
-            .when(self.downloading, |r| {
-                r.child(self.pause_button("pause-all", cx))
-            })
-            .when(!self.busy && !self.queue.is_empty(), |r| {
-                r.child(button(cx, "Resume downloads", true, |s, _| s.start_next()))
+            .when(pending > 0, |r| {
+                let paused = self.queue.paused;
+                r.child(
+                    button_base(cx, "pause-all", false, |s, _| {
+                        s.queue.paused ^= true;
+                        s.save_queue();
+                        if !s.queue.paused {
+                            s.start_next()
+                        }
+                    })
+                    .gap_2()
+                    .debug_selector(|| "pause-all".into())
+                    .child(icon(if paused { "play" } else { "pause" }, INK, 15.))
+                    .child(if paused { "Resume" } else { "Pause" }),
+                )
             })
             .when(pending > 0, |r| {
                 r.child(
@@ -123,8 +131,12 @@ impl Point {
             return body.child(self.empty_tasks(cx));
         }
         body = body.child(head);
-        for (i, (title, items)) in self.queue.iter().enumerate() {
-            let running = i == 0 && self.downloading;
+        for batch in self.queue.batches.iter().filter(|b| b.status.is_active()) {
+            let title = &batch.title;
+            let items = &batch.requests;
+            let i = batch.id;
+            let running = batch.status == BatchStatus::Running;
+            let waiting = batch.status == BatchStatus::Waiting;
             let mut details = col().gap_1().flex_1().min_w_0().child(
                 div()
                     .truncate()
@@ -180,29 +192,60 @@ impl Point {
             }
             body = body.child(
                 row()
-                    .id(("queue", i))
+                    .id(("queue", i as usize))
                     .items_start()
                     .gap_4()
                     .py_2()
                     .child(cover(files.cover_path(&library::series_id(title)), 72.))
                     .child(details)
-                    .when(running, |r| r.child(self.pause_button("pause-batch", cx)))
-                    .when(i > usize::from(self.downloading), |r| {
-                        r.child(button(cx, "Move up", false, move |s, _| {
-                            s.queue.swap(i, i - 1);
+                    .when(running, |r| {
+                        let stopping = batch.progress.stopping;
+                        r.child(
+                            button_base(cx, "pause-batch", false, move |s, _| {
+                                if !stopping && s.queue.pause(i) {
+                                    s.save_queue();
+                                }
+                            })
+                            .debug_selector(|| "pause-batch".into())
+                            .gap_2()
+                            .child(icon("pause", INK, 14.))
+                            .child(if stopping {
+                                "Pausing…"
+                            } else {
+                                "Pause"
+                            }),
+                        )
+                    })
+                    .when(!running, |r| {
+                        r.child(button(
+                            cx,
+                            if waiting { "Pause" } else { "Resume" },
+                            false,
+                            move |s, _| {
+                                if waiting {
+                                    s.queue.pause(i);
+                                } else {
+                                    s.queue.resume(i);
+                                }
+                                s.save_queue();
+                                s.start_next()
+                            },
+                        ))
+                    })
+                    .when(waiting, |r| {
+                        r.child(button(cx, "Next", false, move |s, _| {
+                            s.queue.prioritize(i);
                             s.save_queue()
                         }))
                     })
                     .child(
                         button_base(cx, format!("remove-{i}"), false, move |s, _| {
+                            s.queue.cancel(i);
                             if running {
-                                s.flag.cancel();
                                 s.flag.resume();
                                 s.status = "Cancelling…".into()
-                            } else if i < s.queue.len() {
-                                s.queue.remove(i);
-                                s.save_queue()
                             }
+                            s.save_queue()
                         })
                         .px_2()
                         .bg(rgb(BG))
@@ -379,6 +422,97 @@ impl Point {
             }
             body = body.child(entry);
         }
+        if self.queue.batches.iter().any(|b| !b.status.is_active()) {
+            body = body.child(
+                row()
+                    .mt_6()
+                    .justify_between()
+                    .child(heading("Finished downloads"))
+                    .child(button(cx, "Clear finished", false, |s, _| {
+                        s.queue.clear_finished();
+                        s.save_queue()
+                    })),
+            );
+        }
+        for batch in self
+            .queue
+            .batches
+            .iter()
+            .rev()
+            .filter(|b| !b.status.is_active())
+        {
+            let id = batch.id;
+            let mut info = col()
+                .gap_1()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .text_color(rgb(LIGHT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(batch.title.clone()),
+                )
+                .child(batch.summary.clone().unwrap_or_default());
+            if let Some(stats) = batch.stats {
+                info = info.child(div().text_xs().child(format!(
+                    "{} · {}",
+                    quantity(stats.pages, "page"),
+                    wording::human_duration(stats.secs)
+                )));
+            }
+            let expanded = self.tasks_view.failures == Some(id);
+            if expanded {
+                for reason in &batch.skipped {
+                    info = info.child(div().text_color(rgb(0xf08585)).child(reason.clone()));
+                }
+            }
+            body = body.child(
+                row()
+                    .id(("finished", id as usize))
+                    .py_2()
+                    .items_start()
+                    .gap_2()
+                    .child(cover(files.cover_path(&batch.series_id), 64.))
+                    .child(info)
+                    .when(!batch.skipped.is_empty(), |r| {
+                        r.child(
+                            button(
+                                cx,
+                                if expanded { "Hide details" } else { "Details" },
+                                false,
+                                move |s, _| {
+                                    s.tasks_view.failures = (!expanded).then_some(id);
+                                },
+                            )
+                            .debug_selector(move || format!("failed-details-{id}")),
+                        )
+                    })
+                    .when(!batch.failed.is_empty(), |r| {
+                        r.child(
+                            button(
+                                cx,
+                                format!("Try {} again", quantity(batch.failed.len(), "chapter")),
+                                true,
+                                move |s, _| {
+                                    s.queue.retry(id, service::now());
+                                    s.save_queue();
+                                    s.start_next()
+                                },
+                            )
+                            .debug_selector(move || format!("retry-failed-{id}")),
+                        )
+                    })
+                    .child(
+                        button_base(cx, "remove-download", false, move |s, _| {
+                            s.queue.remove(id);
+                            s.save_queue()
+                        })
+                        .px_2()
+                        .bg(rgb(BG))
+                        .child(icon("x", INK, 16.)),
+                    ),
+            );
+        }
         if !self.history.is_empty() {
             body = body.child(heading("Recent activity").mt_6());
             for entry in &self.history {
@@ -395,7 +529,7 @@ impl Point {
         let (title, note, action) = match self.tasks_view.confirm.as_ref()? {
             Confirm::Cancel => (
                 "Cancel all downloads?",
-                "Completed chapters will stay in your library.".into(),
+                "The download that is running stops, and the ones waiting are taken out of the queue. What was already downloaded is kept.".into(),
                 "Cancel all",
             ),
             Confirm::Delete(_, path) => ("Delete this file?", path.clone(), "Delete"),
@@ -432,7 +566,7 @@ impl Point {
                                                     s.flag.cancel();
                                                     s.flag.resume()
                                                 }
-                                                s.queue.clear();
+                                                s.queue.cancel_all();
                                                 s.save_queue();
                                             }
                                             Some(Confirm::Delete(id, path)) => s.send(
