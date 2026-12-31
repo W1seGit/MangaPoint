@@ -1,0 +1,530 @@
+//! A single owner serializes writes to the native profile. No catalog, conversion,
+//! or library I/O runs on the window thread.
+use anyhow::{Context, Result, ensure};
+use async_channel::{Receiver, Sender};
+use catalog::{RunningServer, ServerConfig, SuwayomiClient};
+use futures_util::StreamExt;
+use library::{AppPaths, JsonFile, LibraryDb, LibraryFiles, Settings, SourceState};
+use pipeline::{CancelFlag, ChapterRequest, import};
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub type Book = library::DownloadedSeries;
+pub type Hits = Vec<search::Cluster>;
+pub type Batch = (String, Vec<ChapterRequest>);
+pub type Queue = Vec<Batch>;
+pub enum Command {
+    SavePreset(String),
+    SaveQueue(Queue),
+    Cover(String),
+    Import(Vec<PathBuf>),
+    Sources(Option<(String, bool)>),
+    Search(String),
+    Chapters(search::Cluster),
+    Download(String, Vec<ChapterRequest>),
+    Export(Box<Book>, pipeline::ExportTarget, bool),
+
+    Read(String, String, usize),
+    Bookmark(String, String, usize, usize, library::ReaderPrefs),
+    Settings(Box<Settings>),
+    Delete(String),
+    Quit,
+}
+pub enum Event {
+    Presets(library::PresetsDb),
+    Installed(bool),
+    Queue(Queue),
+    SavedChapter,
+    Warning(String),
+    Cover(String, Vec<u8>),
+    Library(LibraryDb),
+    Offers(Vec<sources::Offer>),
+    Results(Hits),
+    Chapters(String, Vec<ChapterRequest>),
+    Pages(String, String, Vec<PathBuf>, usize),
+
+    Status(String),
+    Finished(Result<String>),
+}
+pub type Request = (Command, CancelFlag);
+pub fn paths() -> AppPaths {
+    AppPaths::new(
+        std::env::var_os("MANGAPOINT_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| AppPaths::default_root().with_file_name("mangapoint-gpui")),
+    )
+}
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+pub fn files(p: &AppPaths, s: &Settings) -> LibraryFiles {
+    LibraryFiles::new(s.library_dir.clone().unwrap_or_else(|| p.library_dir()))
+        .with_other_roots(std::iter::once(p.library_dir()).chain(s.library_dirs.iter().cloned()))
+}
+struct Service {
+    paths: AppPaths,
+    db: LibraryDb,
+    settings: Settings,
+    server: Option<RunningServer>,
+    events: Sender<Event>,
+}
+pub fn run(rx: Receiver<Request>, events: Sender<Event>) -> Result<()> {
+    let paths = paths();
+    std::fs::create_dir_all(&paths.root)?;
+    let lock = std::fs::File::create(paths.root.join("native.lock"))?;
+    lock.try_lock()
+        .context("This MangaPoint profile is already open")?;
+    let mut service = Service {
+        db: JsonFile::new(paths.library_file()).load(),
+        settings: JsonFile::new(paths.settings_file()).load(),
+        paths,
+        server: None,
+        events,
+    };
+    service.emit(Event::Library(service.db.clone()));
+    service.emit(Event::Installed(
+        catalog::provision::locate_install(&service.paths.suwayomi_dir()).is_ok(),
+    ));
+    service.emit(Event::Presets(
+        JsonFile::new(service.paths.presets_file()).load(),
+    ));
+    service.emit(Event::Queue(
+        JsonFile::new(service.paths.root.join("native-queue.json")).load(),
+    ));
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(async move {
+            while let Ok((job, cancel)) = rx.recv().await {
+                if matches!(job, Command::Quit) {
+                    break;
+                }
+                let quiet = matches!(
+                    job,
+                    Command::SaveQueue(..)
+                        | Command::Cover(..)
+                        | Command::Bookmark(..)
+                        | Command::Settings(..)
+                );
+                let result = service.execute(job, &cancel).await;
+                if !quiet {
+                    service.emit(Event::Finished(result))
+                } else if let Err(error) = result {
+                    service.emit(Event::Warning(error.to_string()))
+                }
+            }
+            if let Some(server) = service.server.take() {
+                let _ = server.stop().await;
+            }
+        });
+    Ok(())
+}
+impl Service {
+    fn emit(&self, event: Event) {
+        let _ = self.events.try_send(event);
+    }
+    fn status(&self, s: impl Into<String>) {
+        self.emit(Event::Status(s.into()))
+    }
+    fn save(&self) -> Result<()> {
+        JsonFile::new(self.paths.library_file()).save(&self.db)?;
+        self.emit(Event::Library(self.db.clone()));
+        Ok(())
+    }
+    async fn client(&mut self) -> Result<SuwayomiClient> {
+        if self.server.as_mut().is_some_and(|s| s.has_exited()) {
+            self.server = None;
+        }
+        if self.server.is_none() {
+            self.status("Starting Suwayomi…");
+            let install = catalog::provision(
+                &self.paths.suwayomi_dir(),
+                &catalog::release::current_asset()?,
+                |_| {},
+            )
+            .await?;
+            self.server = Some(
+                RunningServer::start(&ServerConfig {
+                    install,
+                    data_dir: self.paths.server_data_dir(),
+                    browser_support: self.settings.browser_support,
+                })
+                .await?,
+            );
+        }
+        Ok(self.server.as_ref().unwrap().client.clone())
+    }
+    fn import_books(&mut self, paths: Vec<PathBuf>, flag: &CancelFlag) -> Result<String> {
+        let scan = import::scan(&paths, flag);
+        let files = files(&self.paths, &self.settings);
+        let mut count = 0;
+        for mut book in scan.books {
+            ensure!(!flag.is_cancelled(), "Import cancelled");
+            let title = self.db.free_title(if book.meta.title.trim().is_empty() {
+                &book.label
+            } else {
+                &book.meta.title
+            });
+            self.status(format!("Importing {title}"));
+            let id = library::series_id(&title);
+            book.number_chapters(&[]);
+            let outcome = import::commit(
+                &book,
+                &files,
+                &import::CommitTarget {
+                    series_id: &id,
+                    existing: &[],
+                    first_id: self.db.next_import_chapter_id(),
+                    now: now(),
+                },
+                &mut |_, _| {},
+                flag,
+            )?;
+            ensure!(!outcome.chapters.is_empty(), "No readable pages");
+            self.db.add_imported(
+                &title,
+                &self.settings.conversion,
+                None,
+                book.source_names(),
+                outcome.chapters,
+                now(),
+            );
+            if let Some(cover) = &book.cover {
+                let _ = import::save_cover(&files.cover_path(&id), cover);
+            }
+            self.db
+                .note_imported_books(&id, import::book_fingerprints(&book));
+            self.save()?;
+            count += 1;
+        }
+        if let Some(f) = scan.failures.first() {
+            anyhow::bail!("Imported {count}. {} — {}", f.file, f.message)
+        }
+        ensure!(count > 0, "No books found");
+        Ok(format!(
+            "Imported {count} book{}",
+            if count == 1 { "" } else { "s" }
+        ))
+    }
+    async fn execute(&mut self, job: Command, flag: &CancelFlag) -> Result<String> {
+        let files = files(&self.paths, &self.settings);
+        match job {
+            Command::SavePreset(name) => {
+                let file = JsonFile::<library::PresetsDb>::new(self.paths.presets_file());
+                let mut presets = file.load();
+                presets.save_new(&name, self.settings.conversion.clone())?;
+                file.save(&presets)?;
+                self.emit(Event::Presets(presets));
+                Ok("Preset saved".into())
+            }
+            Command::SaveQueue(queue) => {
+                JsonFile::new(self.paths.root.join("native-queue.json")).save(&queue)?;
+                Ok(String::new())
+            }
+            Command::Cover(url) => {
+                if let Some(server) = &self.server {
+                    let client = server.client.clone();
+                    let events = self.events.clone();
+                    static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(5);
+                    tokio::spawn(async move {
+                        let Ok(_permit) = GATE.acquire().await else {
+                            return;
+                        };
+                        if let Ok(bytes) = client.get_bytes(&url).await
+                            && bytes.len() < 8 * 1024 * 1024
+                        {
+                            let _ = events.try_send(Event::Cover(url, bytes));
+                        }
+                    });
+                }
+                Ok(String::new())
+            }
+            Command::Import(paths) => self.import_books(paths, flag),
+            Command::Settings(s) => {
+                JsonFile::new(self.paths.settings_file()).save(&s)?;
+                self.settings = *s;
+                Ok(String::new())
+            }
+            Command::Bookmark(id, key, page, total, prefs) => {
+                self.db.with_reading(&id, |p| {
+                    p.prefs = prefs;
+                    p.record(&key, page, 0., total, now())
+                });
+                JsonFile::new(self.paths.library_file()).save(&self.db)?;
+                Ok(String::new())
+            }
+            Command::Read(id, key, page) => {
+                let pages = files.page_files(&id, &key);
+                ensure!(!pages.is_empty(), "No pages found on disk");
+                self.emit(Event::Pages(id, key, pages, page));
+                Ok(String::new())
+            }
+            Command::Delete(id) => {
+                ensure!(self.db.find(&id).is_some(), "Book no longer exists");
+                files.remove_series(&id)?;
+                self.db.remove_series(&id);
+                self.save()?;
+                Ok("Removed from library".into())
+            }
+            Command::Sources(change) => {
+                let client = self.client().await?;
+                let manager = sources::SourceManager::new(&client);
+                let file = JsonFile::<SourceState>::new(self.paths.sources_file());
+                let mut state = file.load();
+                manager.ensure_default_store(&mut state).await?;
+                file.save(&state)?;
+                if let Some((id, install)) = change {
+                    let source = sources::defaults::find(&id).context("Unknown source")?;
+                    if install {
+                        manager
+                            .answer(&mut state, &id, library::Choice::Install)
+                            .await?
+                    } else {
+                        manager.remove(&mut state, &source.pkg_name()).await?
+                    }
+                    file.save(&state)?;
+                }
+                self.emit(Event::Offers(manager.offers(&state).await?));
+                Ok(String::new())
+            }
+            Command::Search(q) => {
+                let client = self.client().await?;
+                let list = sources::SourceManager::new(&client).installed("en").await?;
+                ensure!(!list.is_empty(), "Install a source from Sources first");
+                let mut state = search::SearchState::new(&q, list.len());
+                let stream = search::search_stream(
+                    &client,
+                    list.into_iter().map(|s| s.source).collect(),
+                    q,
+                    Duration::from_secs(20),
+                    6,
+                );
+                futures_util::pin_mut!(stream);
+                let mut ok = false;
+                while let Some(event) = stream.next().await {
+                    ensure!(!flag.is_cancelled(), "Search cancelled");
+                    ok |= matches!(event, search::SearchEvent::Done { .. });
+                    state.apply(&event);
+                    self.emit(Event::Results(state.clusters()));
+                }
+                ensure!(ok, "No source responded successfully");
+                Ok(format!("{} results", state.clusters().len()))
+            }
+            Command::Chapters(hit) => {
+                let client = self.client().await?;
+                let ids: Vec<_> = hit.members.iter().map(|m| m.manga_id).collect();
+                let lists =
+                    search::fanout::fetch_chapter_lists(&client, &ids, Duration::from_secs(25), 5)
+                        .await;
+                let members: Vec<_> = lists.into_iter().map(Option::unwrap_or_default).collect();
+                let sources: Vec<_> = hit.members.into_iter().map(|m| m.source_id).collect();
+                let requests =
+                    pipeline::requests_from_merged(&search::merge_chapters(&members), &sources);
+                ensure!(!requests.is_empty(), "No chapters available");
+                self.emit(Event::Chapters(hit.title, requests));
+                Ok(String::new())
+            }
+            Command::Download(title, requests) => {
+                let client = self.client().await?;
+                let id = library::series_id(&title);
+                ensure!(
+                    !self.db.find(&id).is_some_and(Book::is_imported),
+                    "That title belongs to an imported book"
+                );
+                let mut done = 0;
+                for (i, r) in requests.iter().enumerate() {
+                    ensure!(!flag.is_cancelled(), "Download stopped");
+                    self.status(format!(
+                        "Downloading {} of {} · {}",
+                        i + 1,
+                        requests.len(),
+                        r.name
+                    ));
+                    flag.wait_while_paused().await;
+                    ensure!(!flag.is_cancelled(), "Download stopped");
+                    let out = pipeline::download_chapters(
+                        &client,
+                        &files,
+                        &id,
+                        std::slice::from_ref(r),
+                        self.settings.page_quality,
+                        self.settings.download_limits(),
+                        &Default::default(),
+                        None,
+                        flag,
+                    )
+                    .await?;
+                    for chapter in out.chapters {
+                        self.db
+                            .record_chapter(&title, &self.settings.conversion, chapter, now());
+                        done += 1;
+                    }
+                    let cover = files.cover_path(&id);
+                    if !cover.exists()
+                        && let Some(ch) = self.db.find(&id).and_then(|book| book.chapters.first())
+                        && let Ok(bytes) = std::fs::read(files.page_path(&id, &ch.key, 0))
+                    {
+                        let _ = import::save_cover(&cover, &bytes);
+                    }
+                    self.save()?;
+                    ensure!(
+                        out.skipped.is_empty(),
+                        "Chapter unavailable. Retry or remove it from Tasks."
+                    );
+                    self.emit(Event::SavedChapter);
+                }
+                Ok(format!("{title} · {done} chapter(s) downloaded"))
+            }
+            Command::Export(book, target, separate) => {
+                let keys = book.chapters.iter().map(|c| c.key.clone()).collect();
+                let mut job = pipeline::ExportJob::new(
+                    *book,
+                    keys,
+                    self.settings.device_profile(),
+                    target,
+                    self.paths.root.join("spool"),
+                );
+                if separate {
+                    job.grouping = pipeline::Grouping::PerChapter;
+                }
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let events = self.events.clone();
+                let monitor = tokio::spawn(async move {
+                    while let Some(event) = rx.recv().await {
+                        use pipeline::JobEvent::*;
+                        let text = match event {
+                            ChapterStarted { index, total, .. } => {
+                                format!("Converting chapter {} of {total}", index + 1)
+                            }
+                            Writing { file } => format!("Writing {file}"),
+                            Sent { done, total } => {
+                                format!("Sending {}%", done.saturating_mul(100) / total.max(1))
+                            }
+                            Flushing => "Flushing writes…".into(),
+                            _ => continue,
+                        };
+                        let _ = events.try_send(Event::Status(text));
+                    }
+                });
+                let outcome = pipeline::export_series(&files, &job, Some(tx), flag).await;
+                monitor.await?;
+                let out = outcome?;
+                Ok(format!(
+                    "Exported {} to {}",
+                    super::quantity(out.pages, "page"),
+                    super::quantity(out.files.len(), "file")
+                ))
+            }
+            Command::Quit => unreachable!(),
+        }
+    }
+}
+
+pub fn render_preview(
+    path: &std::path::Path,
+    s: &Settings,
+    crop: library::CropRect,
+) -> Result<(Vec<u8>, pipeline::PreviewImage)> {
+    let opts = pipeline::process_options(s);
+    let page = pipeline::decode_page(&std::fs::read(path)?)?;
+    let preview = pipeline::prepare_chapter(&[page], &opts);
+    let first = preview.plan.pages.first().context("No preview available")?;
+    let image = pipeline::render_planned_with_crop(&preview.prepared, first, &opts, Some(crop));
+    let source = pipeline::render_source_preview(&preview.prepared, first, &opts);
+    Ok((image.bytes, source))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn local_round_trip() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let paths = AppPaths::new(temp.path().join("profile"));
+        let folder = temp.path().join("Test Book");
+        std::fs::create_dir(&folder)?;
+        for n in 1..=2 {
+            std::fs::write(
+                folder.join(format!("{n}.jpg")),
+                include_bytes!("../../../docs/screenshots/library.jpg"),
+            )?;
+        }
+        let (events, rx) = async_channel::unbounded();
+        let mut s = Service {
+            paths,
+            db: Default::default(),
+            settings: Default::default(),
+            events,
+            server: None,
+        };
+        let flag = CancelFlag::new();
+        s.import_books(vec![folder], &flag)?;
+        let mut book = s.db.series[0].clone();
+        assert_eq!(book.page_count(), 2);
+        let id = book.id.clone();
+        let key = book.chapters[0].key.clone();
+        let rt = tokio::runtime::Runtime::new()?;
+        rt.block_on(async {
+            s.execute(Command::Read(id.clone(), key.clone(), 0), &flag)
+                .await?;
+            let pages = std::iter::from_fn(|| rx.try_recv().ok())
+                .find_map(|e| {
+                    if let Event::Pages(_, _, p, _) = e {
+                        Some(p)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            assert_eq!(pages.len(), 2);
+            s.execute(
+                Command::Bookmark(
+                    id.clone(),
+                    key,
+                    1,
+                    2,
+                    library::ReaderPrefs {
+                        zoom: Some(150),
+                        ..Default::default()
+                    },
+                ),
+                &flag,
+            )
+            .await?;
+            let persisted: LibraryDb = JsonFile::new(s.paths.library_file()).load();
+            assert_eq!(persisted.reading_of(&id).unwrap().page, 1);
+            assert_eq!(persisted.reading_of(&id).unwrap().prefs.zoom, Some(150));
+            let (data, source) = render_preview(&pages[0], &s.settings, Default::default())?;
+            assert!(data.starts_with(b"\x89PNG") && source.width > 0);
+            for output in library::OutputFormat::ALL {
+                book.settings.set_output(output);
+                let path = temp.path().join(output.extension());
+                std::fs::create_dir_all(&path)?;
+                s.execute(
+                    Command::Export(
+                        Box::new(book.clone()),
+                        pipeline::ExportTarget::Folder { path: path.clone() },
+                        false,
+                    ),
+                    &flag,
+                )
+                .await?;
+                let exported = std::fs::read_dir(path)?.next().unwrap()?.path();
+                assert!(exported.metadata()?.len() > 0);
+                assert_eq!(
+                    exported.extension().unwrap(),
+                    output.extension().trim_start_matches('.')
+                );
+            }
+            s.execute(Command::Delete(id), &flag).await?;
+            assert!(s.db.series.is_empty());
+            Ok(())
+        })
+    }
+}

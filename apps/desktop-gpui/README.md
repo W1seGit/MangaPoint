@@ -1,0 +1,52 @@
+# MangaPoint native desktop
+
+Run from the repository root with `cargo run --locked -p mangapoint-gpui`. The original desktop app remains available with `cargo run -p mangapoint`. The native binary uses GPUI 0.3 and the original Rust engine crates. It has no WebView dependency.
+
+On Linux the build enables both Wayland and X11. This build was tested on Wayland. GPUI's low-power frame interval is disabled for this window so active animations can follow the display. Thermal and inactive-window limits remain. For timing diagnostics use `MANGAPOINT_FRAME_LOG=1 cargo run --locked -p mangapoint-gpui`. The log measures render calls during the opening animation. It cannot count presented frames.
+
+## Data
+
+The native build has its own profile next to the original app's profile. On Linux it defaults to `~/.local/share/mangapoint-gpui` or the equivalent under XDG_DATA_HOME. MANGAPOINT_HOME overrides this directory. Use a fresh directory for experiments. Do not point both apps at one live profile. The native queue is stored separately in native-queue.json. Pending downloads can be resumed from Tasks.
+
+## Using this build
+
+- Open Library to import files or a directory. Click a card for its chapters. The reader remembers zoom and reading direction per book. Click either edge or use the arrow keys to turn pages. Home and End jump to the first and last page of a chapter. Use + and − to zoom, 0 to reset, H to toggle controls when allowed, F for fullscreen and Escape to close a panel or return to the book.
+- Sources offers the Suwayomi installation and built-in source extensions. Search queries installed English-language sources. Select individual chapters or enter a range such as `1-12, 15, 20-`.
+- In Settings → Your reader, search for a device or save custom dimensions. In Export select chapters, a preset and an output format. At widths below 1080 logical pixels, switch between Preview, Edit and Send to using the tabs at the top.
+- Preview updates after edits. Use the arrows to step through source pages in the selected chapters. Compare lets you drag the crop edges for the whole series. The preview shows the first planned output for a single source page in grayscale. Chapter-wide layout, split pages and color output can differ from the final file. Export can target a folder, a mounted drive or a reader WebDAV address.
+- The fonts are decompressed versions of the Inter and Pixelify Sans subsets under [crates/ui/assets/fonts](../../crates/ui/assets/fonts). Retain both OFL licenses when packaging.
+
+## Verification
+
+Run the normal suite from the workspace root.
+
+```sh
+cargo test --locked -p mangapoint-gpui
+```
+
+The debug suite includes GPUI interaction tests for dock navigation and label bounds, typing and submitting a search, and turning pages with the mouse and keyboard. GPUI routes simulated input to its in-process test windows. No display server, GPU, live profile, or source setup is needed for these tests. Use the filter `ui_tests` to run only the UI tests.
+
+### Optional offscreen screenshots on Linux
+
+```sh
+cargo test --locked -p mangapoint-gpui offscreen_screenshots -- --ignored --nocapture
+```
+
+This uses GPUI's headless wgpu renderer and the app's fonts. It needs a compatible graphics adapter and drivers. It saves nine screens at 840 × 900 and 1440 × 900 in a printed temporary directory. The test checks dimensions, nonblank output and preview readiness. Review the PNGs to assess appearance. These tests use a sample library and reduced motion.
+
+### Optional Linux integration walkthrough
+
+To exercise the real application process, compositor and import worker with a temporary profile, use the private Wayland display. The first command uses 1440 × 900 and the second uses 840 × 900.
+
+```sh
+python3 apps/desktop-gpui/headless.py
+python3 apps/desktop-gpui/headless.py 840x900
+```
+
+The runner needs Python 3, Sway, grim, GNU timeout and a render device supported by the compositor and GPUI. It looks for Sway on PATH, then under `~/.cache/mangapoint-gpui/headless/usr`. It runs the Rust tests and builds the debug binary. It launches a private headless Wayland compositor with its own runtime directory and temporary MangaPoint profile. If setup fails, it stops without falling back to the user's display.
+
+It checks the screen sequence, sample import, reader pages and export preview. The printed capture directory contains nine PNGs and the compositor log. Review images for visual discrepancies. The walkthrough does not click every control or measure physical display smoothness.
+
+## Remaining migration work
+
+See [the migration plan](../../docs/plans/gpui-desktop.md). The current build is for development. Layout and motion still differ on several screens. It lacks the original guided setup, full source management and ranking controls, advanced reader modes and gestures, per-page editing, multi-book planning, full task recovery, update and notification flows, and release packaging. The service serializes long-running jobs. Reading, searching and exporting concurrently still need work. Live extensions, reader delivery, cross-platform rendering and upgrade paths need testing.

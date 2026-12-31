@@ -1,0 +1,29 @@
+[package]
+name = "mangapoint-gpui"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+gpui-component = "=1.2.0"
+pipeline = { path = "../../crates/pipeline" }
+catalog = { path = "../../crates/catalog" }
+library = { path = "../../crates/library" }
+search = { path = "../../crates/search" }
+sources = { path = "../../crates/sources" }
+rfd = "0.17"
+tokio = {version = "1", features = ["rt-multi-thread", "time", "sync", "net"]}
+anyhow = "1"
+async-channel = "2"
+futures-util = "0.3"
+device-profiles = { path = "../../crates/device-profiles" }
+converter = { path = "../../crates/converter" }
+
+[dev-dependencies]
+tempfile = "3"
+gpui = { version = "=0.3.0", features = ["test-support"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_renderer_wgpu = { version = "=0.3.0", features = ["test-support"] }
