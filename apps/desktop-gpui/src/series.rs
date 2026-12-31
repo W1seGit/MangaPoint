@@ -451,8 +451,10 @@ impl Point {
             });
         if offered > 0 {
             actions = actions.child(labelled(
-                button_base(cx, "download-picked", true, |s, _| s.download_chapters())
-                    .debug_selector(|| "download-picked".into()),
+                button_base(cx, "download-picked", true, move |s, _| {
+                    s.ask_download(format!("{} of {}", quantity(offered, "chapter"), s.title))
+                })
+                .debug_selector(|| "download-picked".into()),
                 "download",
                 DARK,
                 format!("Add {offered} to downloads"),
@@ -514,12 +516,7 @@ impl Point {
                 })),
         ))
     }
-    pub fn download_chapters(&mut self) {
-        if self.settings.ask_download_folder && !self.ask_folder {
-            self.ask_folder = true;
-            return;
-        }
-        self.ask_folder = false;
+    pub fn queue_download(&mut self, quality: Option<library::PageQuality>) {
         let selection = self.pending_chapters();
         let missing = selection
             .single
@@ -542,6 +539,7 @@ impl Point {
             CancelFlag::new(),
         ));
         let mut batch = transfers::batch(self.title.clone(), requests, self.series.choice.clone());
+        batch.quality = quality;
         batch.source_names = self
             .chapter_sources
             .iter()

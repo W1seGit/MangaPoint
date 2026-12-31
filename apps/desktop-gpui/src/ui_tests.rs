@@ -1263,6 +1263,77 @@ fn running_export_chip_opens_tasks_and_tracks_pauses(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn download_dialog_applies_the_override_only_to_the_confirmed_batch(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            online_series(s, cx);
+            s.tx = tx;
+            s.settings.page_quality = library::PageQuality::Save;
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "download-picked");
+    let modal = cx.debug_bounds("modal-panel").unwrap();
+    assert_eq!(modal.size.width, px(460.));
+    let buttons = cx.debug_bounds("confirm-download").unwrap();
+    assert_eq!(modal.bottom() - buttons.bottom(), px(24.));
+    assert_eq!(buttons.size.height, px(38.));
+    assert!(modal.bottom() < cx.update(|w, _| w.viewport_size().height));
+    click(cx, "download-quality-original");
+    click(cx, "download-dont-ask");
+    cx.simulate_click(gpui::point(px(30.), px(30.)), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("modal-panel").is_none());
+    assert!(rx.is_empty());
+    assert!(cx.update(|_, cx| view.read(cx).settings.ask_download_folder));
+    assert_eq!(cx.update(|_, cx| view.read(cx).queue.batches.len()), 1);
+    click(cx, "download-picked");
+    click(cx, "download-quality-original");
+    click(cx, "download-dont-ask");
+    click(cx, "confirm-download");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(!s.settings.ask_download_folder);
+        assert_eq!(s.settings.page_quality, library::PageQuality::Save);
+        assert_eq!(s.queue.batches.len(), 2);
+        assert_eq!(s.queue.batches[1].quality, Some(library::PageQuality::Full));
+    });
+    let prefs = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|(cmd, _)| {
+            if let super::Command::Settings(st) = cmd {
+                Some(st)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(prefs.len(), 1);
+    assert!(!prefs[0].ask_download_folder);
+    assert_eq!(prefs[0].page_quality, library::PageQuality::Save);
+}
+
+#[gpui::test]
+fn choosing_default_quality_does_not_pin_a_saved_format(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| view.update(cx, online_series));
+    cx.run_until_parked();
+    click(cx, "download-picked");
+    click(cx, "download-quality-original");
+    click(cx, "download-quality-setting");
+    click(cx, "confirm-download");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(s.settings.ask_download_folder);
+        // Batches with the same quality and source join in the queue.
+        assert_eq!(s.queue.batches.len(), 1);
+        assert_eq!(s.queue.batches[0].requests.len(), 4);
+        assert_eq!(s.queue.batches[0].quality, None);
+    });
+}
+
+#[gpui::test]
 fn one_source_shows_unavailable_and_excludes_queued_and_saved(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     cx.update(|_, cx| view.update(cx, online_series));

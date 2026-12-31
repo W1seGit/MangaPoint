@@ -216,6 +216,18 @@ fn toggle(
     on: bool,
     action: impl Fn(&mut Point, bool) + 'static,
 ) -> Stateful<Div> {
+    switch(cx, id, on, move |s, value| {
+        action(s, value);
+        s.save();
+    })
+}
+
+pub fn switch(
+    cx: &Context<Point>,
+    id: &'static str,
+    on: bool,
+    action: impl Fn(&mut Point, bool) + 'static,
+) -> Stateful<Div> {
     row()
         .id(id)
         .debug_selector(move || id.into())
@@ -223,18 +235,19 @@ fn toggle(
         .h(px(26.))
         .w(px(46.))
         .rounded_full()
-        .px(px(3.))
+        .pl(px(if on { 22. } else { 2. }))
+        .flex_none()
+        .pt(px(2.))
+        .items_start()
         .bg(rgb(if on { INK } else { THIRD }))
-        .when(on, |el| el.justify_end())
         .child(
             div()
                 .size(px(20.))
                 .rounded_full()
-                .bg(rgb(if on { DARK } else { INK })),
+                .bg(rgb(if on { DARK } else { 0x817f7f })),
         )
         .on_click(cx.listener(move |s, _, _, cx| {
             action(s, !on);
-            s.save();
             cx.notify()
         }))
 }
@@ -480,47 +493,159 @@ impl Point {
                 }),
             ))
     }
-    pub fn folder_dialog(&self, cx: &Context<Self>) -> Option<Div> {
-        if !self.ask_folder {
-            return None;
+    pub fn ask_download(&mut self, summary: String) {
+        if !self.settings.ask_download_folder {
+            self.queue_download(None);
+            return;
         }
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000099))
-                .child(
-                    col()
-                        .w(px(530.))
-                        .max_w(relative(0.94))
-                        .p_6()
-                        .rounded(px(25.))
-                        .bg(rgb(BG))
-                        .child(label("Download chapters"))
-                        .child(self.storage_location(false, cx))
-                        .child(preference(
-                            "Ask each time",
-                            toggle(
-                                cx,
-                                "ask-next-time",
-                                self.settings.ask_download_folder,
-                                |s, v| s.settings.ask_download_folder = v,
-                            ),
-                        ))
-                        .child(
-                            row()
-                                .justify_end()
-                                .child(button(cx, "Cancel", false, |s, _| s.ask_folder = false))
-                                .child(
-                                    button(cx, "Download", true, |s, _| s.download_chapters())
-                                        .debug_selector(|| "confirm-download".into()),
-                                ),
-                        ),
-                ),
-        )
+        self.download_prompt = Some(DownloadPrompt {
+            summary,
+            original: false,
+            skip: false,
+        });
     }
+
+    fn confirm_download(&mut self) {
+        let Some(prompt) = self.download_prompt.take() else {
+            return;
+        };
+        if prompt.skip {
+            self.settings.ask_download_folder = false;
+            self.save();
+        }
+        self.queue_download(prompt.original.then_some(library::PageQuality::Full));
+    }
+
+    pub fn folder_dialog(&self, cx: &Context<Self>) -> Option<Div> {
+        let prompt = self.download_prompt.as_ref()?;
+        let path = service::files(&service::paths(), &self.settings)
+            .root()
+            .display()
+            .to_string();
+        let folder = row()
+            .h(px(52.))
+            .p(px(8.))
+            .pl(px(12.))
+            .gap(px(10.))
+            .border_1()
+            .border_color(rgb(0x5a4739))
+            .rounded(px(10.))
+            .bg(rgb(BG))
+            .child(illustrations::icon("folder-open", INK, 16.).flex_none())
+            .child(
+                div()
+                    .id("download-folder")
+                    .text_size(px(12.76))
+                    .truncate()
+                    .flex_1()
+                    .min_w_0()
+                    .child(path.clone())
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(path.clone()).build(w, cx)
+                    }),
+            )
+            .child(
+                button(cx, "Choose folder…", false, |s, cx| {
+                    s.pick_storage(false, cx)
+                })
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(13.05)),
+            );
+        let options = row()
+            .gap(px(3.))
+            .p(px(3.))
+            .bg(rgb(DARK))
+            .rounded_full()
+            .children(
+                [
+                    ("download-quality-setting", "Use my setting", false),
+                    ("download-quality-original", "Original", true),
+                ]
+                .into_iter()
+                .map(|(id, name, original)| {
+                    let on = prompt.original == original;
+                    div()
+                        .id(id)
+                        .debug_selector(move || id.into())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_1()
+                        .h(px(29.))
+                        .cursor_pointer()
+                        .rounded_full()
+                        .when(on, |b| {
+                            b.bg(rgb(INK))
+                                .text_color(rgb(DARK))
+                                .font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(!on, |b| {
+                            b.text_color(rgb(0x817f7f))
+                                .hover(|b| b.bg(rgb(THIRD)).text_color(rgb(INK)))
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(prompt) = &mut s.download_prompt {
+                                prompt.original = original;
+                                cx.notify()
+                            }
+                        }))
+                        .child(name)
+                }),
+            );
+        let note = if prompt.original {
+            "Pages are kept exactly as downloaded, in color. They take the most space. Good for reading on a phone or tablet."
+        } else {
+            "Pages are saved as your setting in Settings → Downloads says."
+        };
+        let muted = || {
+            div()
+                .text_size(px(12.47))
+                .text_color(rgb(0x817f7f))
+                .line_height(px(18.))
+        };
+        let actions = modal_actions()
+            .child(modal_button(
+                cx,
+                "cancel-download",
+                "Cancel",
+                Tone::Normal,
+                |s, _| s.download_prompt = None,
+            ))
+            .child(
+                button_base(cx, "confirm-download", true, |s, _| s.confirm_download())
+                    .debug_selector(|| "confirm-download".into())
+                    .gap(px(8.))
+                    .h(px(38.))
+                    .px(px(18.))
+                    .text_size(px(13.775))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(illustrations::icon("download", DARK, 16.))
+                    .child("Download"),
+            );
+        let body=col().gap_0()
+            .on_mouse_down_out(cx.listener(|s,_,_,cx| {
+                s.download_prompt=None;
+                cx.stop_propagation();
+                cx.notify()
+            }))
+            .child(dialogs::modal_title(format!("Download {}?",prompt.summary)))
+            .child(muted().mb(px(10.)).child("Choose where the downloaded pages are kept. Series you have already downloaded stay where they are; new ones go to this folder."))
+            .child(folder)
+            .child(muted().mt(px(14.)).mb(px(6.)).text_size(px(11.6)).line_height(px(14.)).child("Page quality"))
+            .child(options)
+            .child(muted().mt(px(6.)).child(note))
+            .child(row().mt(px(14.)).gap(px(8.))
+                .child(switch(cx,"download-dont-ask",prompt.skip,|s,skip| {
+                    if let Some(prompt)=&mut s.download_prompt { prompt.skip=skip; }
+                }))
+                .child(div().flex_1().min_w_0().line_height(px(17.)).child("Don't ask again. You can change it in Settings → Files.")))
+            .child(actions);
+        Some(self.modal(460., body))
+    }
+}
+
+pub struct DownloadPrompt {
+    summary: String,
+    original: bool,
+    skip: bool,
 }

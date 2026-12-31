@@ -338,9 +338,7 @@ impl Point {
                     return;
                 }
                 if matches!(s.page, Book | Chapters) && e.keystroke.key == "escape" {
-                    if s.ask_folder {
-                        s.ask_folder = false
-                    } else {
+                    if s.download_prompt.take().is_none() {
                         s.back_from_series();
                     }
                     cx.stop_propagation();

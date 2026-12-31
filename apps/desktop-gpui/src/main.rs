@@ -110,7 +110,7 @@ struct Point {
     delivery: delivery::Delivery,
     tasks_view: tasks::TasksView,
     limits: [Entity<InputState>; 2],
-    ask_folder: bool,
+    download_prompt: Option<preferences::DownloadPrompt>,
     downloading: bool,
     pending_deletions: Vec<Command>,
     range: Entity<InputState>,
@@ -365,7 +365,7 @@ impl Point {
             download_saved: Default::default(),
             tasks_view: Default::default(),
             limits: preferences::limit_inputs(&settings, window, cx),
-            ask_folder: false,
+            download_prompt: None,
             downloading: false,
             pending_deletions: Vec::new(),
             delivery: Default::default(),
@@ -646,7 +646,7 @@ impl Point {
             self.finder.dismiss();
         }
         if self.page != page {
-            self.ask_folder = false;
+            self.download_prompt = None;
             self.series.dismiss();
             self.tasks_view.leave();
             self.shelf.reset();
