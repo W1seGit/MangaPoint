@@ -8,22 +8,7 @@ fn wrap() -> Div {
 }
 impl Point {
     fn library(&self, export: bool, cx: &Context<Self>) -> Div {
-        let content = col().child(
-            wrap()
-                .child(label(if export { "Add series" } else { "Library" }))
-                .when(export, |el| {
-                    el.child(button(cx, "Back to export", false, |s, _| {
-                        s.plan.adding = false
-                    }))
-                })
-                .child(div().flex_1())
-                .child(button(cx, "Import files", true, |s, cx| {
-                    s.file_dialog(false, false, cx)
-                }))
-                .child(button(cx, "Import folder", false, |s, cx| {
-                    s.file_dialog(true, false, cx)
-                })),
-        );
+        let content = col().gap(px(8.)).child(self.library_header(export, cx));
         if self.db.series.is_empty() {
             let ms = if self.settings.animations == library::Animations::Clean {
                 self.started.elapsed().as_millis() as u64
@@ -36,61 +21,8 @@ impl Point {
                 .child(div().max_w(px(500.)).text_color(rgb(0x817f7f)).child("Find a series and add it to your library. You can download its chapters now or whenever you like."))
                 .child(row().id("empty-actions").child(button(cx,"Find a series",true,|s,_|s.go(Search))).child(button(cx,"Import files",false,|s,cx|s.file_dialog(false,false,cx))))));
         }
-        let term = self.filter.read(cx).value().to_lowercase();
-        let mut indices: Vec<_> = self
-            .db
-            .series
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| {
-                let matches = match self.shelf {
-                    1 => !b.is_imported() && !b.chapters.is_empty(),
-                    2 => b.is_imported(),
-                    3 => self.db.reading_of(&b.id).is_some(),
-                    _ => true,
-                };
-                matches && (term.is_empty() || b.title.to_lowercase().contains(&term))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if self.alphabetical {
-            indices.sort_by_cached_key(|i| self.db.series[*i].title.to_lowercase())
-        } else {
-            indices.sort_by_key(|i| std::cmp::Reverse(self.db.series[*i].added_at))
-        }
-        let mut filters = wrap().gap(px(10.)).mb(px(14.));
-        for (i, name) in ["All", "Downloaded", "Imported", "Reading"]
-            .into_iter()
-            .enumerate()
-        {
-            filters = filters.child(button(cx, name, self.shelf == i as u8, move |s, _| {
-                s.shelf = i as u8
-            }));
-        }
-        filters = filters
-            .child(div().flex_1())
-            .child(
-                div()
-                    .w(px(240.))
-                    .child(Input::new(&self.filter).cleanable(true)),
-            )
-            .child(button(
-                cx,
-                if self.alphabetical {
-                    "A–Z"
-                } else {
-                    "Recently added"
-                },
-                false,
-                |s, _| s.alphabetical ^= true,
-            ));
-        let content = content
-            .child(format!(
-                "{} · {:.1} MB on disk",
-                quantity(self.db.series.len(), "book"),
-                self.db.total_bytes() as f64 / 1048576.
-            ))
-            .child(filters);
+        let indices = self.shelf.indices.clone().unwrap_or_default();
+        let content = content.child(self.library_filters(cx));
         if indices.is_empty() {
             return content.child("No matching books");
         }
@@ -122,6 +54,7 @@ impl Point {
                         .collect()
                 }),
             )
+            .track_scroll(&self.shelf.scroll)
             .flex_1(),
         )
     }
@@ -136,14 +69,15 @@ impl Point {
         let b = &self.db.series[i];
         let id = b.id.clone();
         let read = self.db.reading_of(&id);
-        let progress = read.map_or(0, |p| p.chapters.values().filter(|c| c.read).count());
+        let exported = self.shelf.exported(&id).min(b.chapters.len());
+        let count = b.chapters.len();
         let resume = reading_progress::read_button(b, read);
         let action = if export {
             "Export".to_owned()
         } else {
             resume
                 .as_ref()
-                .map_or_else(|| "Read".to_owned(), |b| b.label.clone())
+                .map_or_else(|| "Download".to_owned(), |b| b.label.clone())
         };
         let open = id.clone();
         let height = width * 337. / 238.;
@@ -164,6 +98,7 @@ impl Point {
         };
         col()
             .id(SharedString::from(id.clone()))
+            .debug_selector(move || format!("poster-{i}"))
             .gap_0()
             .cursor_pointer()
             .w(px(width))
@@ -178,14 +113,16 @@ impl Point {
                         .overflow_hidden()
                         .child(counter(
                             include_bytes!("../../../crates/ui/assets/svg/download-small.svg"),
-                            b.chapters.len().to_string(),
+                            format!("{count}/{}", b.chapter_total.unwrap_or(count).max(count)),
                             false,
                         ))
-                        .child(counter(
-                            include_bytes!("../../../crates/ui/assets/svg/reading.svg"),
-                            format!("{progress}/{}", b.chapters.len()),
-                            true,
-                        )),
+                        .when(exported > 0, |r| {
+                            r.child(counter(
+                                include_bytes!("../../../crates/ui/assets/svg/export-small.svg"),
+                                format!("{exported}/{count}"),
+                                true,
+                            ))
+                        }),
                 ),
             )
             .child(
@@ -204,6 +141,7 @@ impl Point {
                             .h(px(height * zoom))
                             .object_fit(ObjectFit::Cover),
                     )
+                    .when(!export, |el| el.child(self.poster_controls(i, cx)))
                     .when_some(
                         resume.as_ref().and_then(|r| r.fraction),
                         |cover, fraction| {
@@ -243,8 +181,11 @@ impl Point {
                                     Command::Read(open.clone(), choice.chapter.clone()),
                                     "Opening…",
                                 )
+                            } else {
+                                s.library_chapters(&open)
                             }
                         })
+                        .occlude()
                         .h(px(35.))
                         .px_1()
                         .truncate()
@@ -256,6 +197,8 @@ impl Point {
             .on_click(cx.listener(move |s, _, _, cx| {
                 if export {
                     s.add_series(id.clone())
+                } else if !s.shelf.selected.is_empty() {
+                    s.shelf.toggle(&id)
                 } else {
                     s.select(id.clone())
                 }
@@ -349,7 +292,7 @@ impl Point {
                     |s, _| {
                         if s.confirm {
                             s.go(Library);
-                            s.send(Command::Delete(s.book.clone()), "Deleting…")
+                            s.send(Command::Delete(vec![s.book.clone()], false), "Deleting…")
                         } else {
                             s.confirm = true
                         }
@@ -720,6 +663,10 @@ impl Render for Point {
             .text_color(rgb(INK))
             .text_size(px(14.5))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                if s.page == Library && e.keystroke.key == "escape" && s.shelf.dismiss() {
+                    cx.stop_propagation();
+                    cx.notify()
+                }
                 if s.page == Search && e.keystroke.key == "escape" && s.escape_search(cx) {
                     cx.stop_propagation();
                 }
@@ -737,6 +684,9 @@ impl Render for Point {
                 .child(self.reader(w, h, window, cx));
         }
         self.strip.release(cx);
+        if self.page == Library || (self.page == Export && self.plan.adding) || self.page == Book {
+            self.project_library(cx);
+        }
         if idle
             || (self.page == Search
                 && self
@@ -792,7 +742,14 @@ impl Render for Point {
                 .children(notices);
         }
         if self.page == Library || self.page == Export {
-            body = body.child(self.library(self.page == Export, cx));
+            body = body
+                .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
+                    if !s.busy && !paths.paths().is_empty() {
+                        s.send(Command::Import(paths.paths().to_vec()), "Scanning files…");
+                        cx.notify()
+                    }
+                }))
+                .child(self.library(self.page == Export, cx));
         } else if self.page == Chapters {
             body = body
                 .child(self.chapters_view(cx))
@@ -825,5 +782,10 @@ impl Render for Point {
             .child(self.dock(w, cx))
             .children(self.reader_prompt(cx))
             .children(notices)
+            .when(
+                self.page == Library && !self.shelf.selected.is_empty(),
+                |root| root.child(self.selected_bar(cx)),
+            )
+            .children(self.shelf_dialog(cx))
     }
 }

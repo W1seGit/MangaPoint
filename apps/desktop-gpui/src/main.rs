@@ -34,6 +34,7 @@ mod reader;
 mod scene;
 mod service;
 mod setup;
+mod shelf;
 #[cfg(all(test, debug_assertions))]
 mod ui_tests;
 mod views;
@@ -81,8 +82,7 @@ struct Point {
     installed: bool,
     filter: Entity<InputState>,
     device_query: Entity<InputState>,
-    shelf: u8,
-    alphabetical: bool,
+    shelf: shelf::Shelf,
     library_width: f32,
     queue: service::Queue,
     downloading: bool,
@@ -144,8 +144,9 @@ impl Point {
         })
         .detach();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter your library"));
-        cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&filter, |s, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                s.shelf.invalidate();
                 cx.notify()
             }
         })
@@ -266,8 +267,7 @@ impl Point {
             installed: false,
             device_query,
             filter,
-            shelf: 0,
-            alphabetical: false,
+            shelf: Default::default(),
             library_width: 900.,
             range,
             queue: vec![],
@@ -325,13 +325,18 @@ impl Point {
                     *slot = Some(Arc::new(Image::from_bytes(fmt, bytes)));
                 }
             }
+            Event::LibraryFolder(path) => cx.open_with_system(&path),
             Event::Library(db) => {
+                self.shelf.invalidate();
                 self.db = db;
                 if self.page == Export && self.export_book().is_none() {
                     self.open_plan()
                 }
             }
-            Event::Exports(db) => self.exports = db,
+            Event::Exports(db) => {
+                self.exports = db;
+                self.shelf.invalidate()
+            }
             Event::Queue(q) => self.queue = q,
             Event::Warning(msg) => self.status = msg,
             Event::SavedChapter => {
@@ -435,6 +440,9 @@ impl Point {
             matches!(self.page, Settings | Sources) && matches!(page, Settings | Sources);
         if page != Search {
             self.finder.dismiss();
+        }
+        if self.page != page {
+            self.shelf.reset();
         }
         self.motion.change(self.page, page);
         self.focus_reader_on_entry = page == Reader && self.page != Reader;

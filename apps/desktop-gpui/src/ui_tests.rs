@@ -355,6 +355,55 @@ fn reader_size_validation(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn library_views_menus_and_selection(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, temp.path());
+            s.db.add_saved("Later", vec![], &s.settings.conversion, 0);
+            s.exports.add(library::ExportRecord {
+                series_id: s.book.clone(),
+                chapters: 1,
+                chapter_keys: vec!["chapter-1".into()],
+                ..Default::default()
+            });
+            s.go(Page::Library);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "shelf-3");
+    assert!(cx.debug_bounds("poster-1").is_some());
+    assert!(cx.debug_bounds("poster-0").is_none());
+    click(cx, "shelf-2");
+    assert!(cx.debug_bounds("poster-1").is_none());
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.shelf.exported(&s.book), 1)
+    });
+    click(cx, "library-sort");
+    click(cx, "library-Recently read");
+    let hover = |cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds("poster-0").unwrap().center();
+        cx.update(|w, cx| w.simulate_mouse_move(at, cx));
+        cx.run_until_parked()
+    };
+    hover(cx);
+    click(cx, "more-0");
+    click(cx, "library-Information");
+    click(cx, "shelf-done");
+    hover(cx);
+    click(cx, "check-0");
+    assert_eq!(cx.update(|_, cx| view.read(cx).shelf.selected.len()), 1);
+    click(cx, "remove-selection");
+    click(cx, "keep-selection");
+    assert_eq!(cx.update(|_, cx| view.read(cx).db.series.len()), 2);
+    click(cx, "export-selection");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Export);
+}
+
 fn open_sample(s: &mut Point) {
     let edges = super::service::page_edges(&s.pages);
     s.open_strip(s.book.clone(), s.chapter.clone(), s.pages.clone(), edges);

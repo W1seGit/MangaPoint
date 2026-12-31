@@ -64,7 +64,8 @@ pub enum Command {
     Bookmark(String, String, usize, f32, usize, library::ReaderPrefs),
     CheckWifi(String),
     Settings(Box<Settings>),
-    Delete(String),
+    OpenLibraryFolder,
+    Delete(Vec<String>, bool),
     Quit,
 }
 pub enum Event {
@@ -75,6 +76,7 @@ pub enum Event {
     SavedChapter,
     Warning(String),
     Cover(String, Vec<u8>),
+    LibraryFolder(PathBuf),
     Library(LibraryDb),
     Exports(library::ExportsDb),
     Offers(Vec<sources::Offer>),
@@ -386,12 +388,39 @@ impl Service {
                 self.emit(Event::Pages(id, key, pages, edges));
                 Ok(String::new())
             }
-            Command::Delete(id) => {
-                ensure!(self.db.find(&id).is_some(), "Book no longer exists");
-                files.remove_series(&id)?;
-                self.db.remove_series(&id);
-                self.save()?;
-                Ok("Removed from library".into())
+            Command::OpenLibraryFolder => {
+                std::fs::create_dir_all(files.root())?;
+                self.emit(Event::LibraryFolder(files.root().to_path_buf()));
+                Ok(String::new())
+            }
+            Command::Delete(ids, downloads_only) => {
+                for id in ids {
+                    let book = self.db.find(&id).context("Book no longer exists")?;
+                    if downloads_only {
+                        ensure!(
+                            !book.is_imported(),
+                            "Imported books have no source to download again"
+                        );
+                        let keys: Vec<_> = book.chapters.iter().map(|c| c.key.clone()).collect();
+                        for key in keys {
+                            if let Err(error) = files.remove_chapter(&id, &key) {
+                                self.save()?;
+                                return Err(error.into());
+                            }
+                            self.db.remove_chapter(&id, &key);
+                        }
+                    } else {
+                        files.remove_series(&id)?;
+                        self.db.remove_series(&id);
+                    }
+                    self.save()?;
+                }
+                Ok(if downloads_only {
+                    "Downloads deleted"
+                } else {
+                    "Removed from library"
+                }
+                .into())
             }
             Command::StartEngine => {
                 self.client().await?;
@@ -769,7 +798,8 @@ mod tests {
             assert!(entry.chapters.is_empty());
             assert_eq!(entry.sources.len(), 1);
             assert_eq!(entry.chapter_total, Some(11));
-            s.execute(Command::Delete(saved_id), &flag).await?;
+            s.execute(Command::Delete(vec![saved_id], false), &flag)
+                .await?;
             s.execute(Command::Read(id.clone(), key.clone()), &flag)
                 .await?;
             let pages = std::iter::from_fn(|| rx.try_recv().ok())
@@ -862,7 +892,7 @@ mod tests {
                 assert_eq!(exported.extension().unwrap(), format.extension());
                 assert!(exported.metadata()?.len() > 0);
             }
-            s.execute(Command::Delete(id), &flag).await?;
+            s.execute(Command::Delete(vec![id], false), &flag).await?;
             assert!(s.db.series.is_empty());
             let records: library::ExportsDb = JsonFile::new(s.paths.exports_file()).load();
             assert_eq!(records.records.len(), 6);

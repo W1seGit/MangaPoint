@@ -194,7 +194,19 @@ impl Point {
             window.request_animation_frame();
         }
     }
+    pub fn card_hover(&self, i: usize) -> f32 {
+        self.motion.cards.get(&i).map_or(0., |v| {
+            if self.settings.animations == library::Animations::Clean {
+                v.sample(0.12, FADE)
+            } else {
+                f32::from(v.over)
+            }
+        })
+    }
     pub fn cover_zoom(&self, i: usize) -> f32 {
+        if self.settings.animations != library::Animations::Clean {
+            return 1.;
+        }
         1. + 0.04
             * self
                 .motion
@@ -210,7 +222,10 @@ impl Point {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         if self.settings.animations != library::Animations::Clean {
-            return el;
+            return el.on_hover(cx.listener(move |s, over: &bool, _, cx| {
+                s.motion.cards.entry(index).or_default().set(*over);
+                cx.notify()
+            }));
         }
         let search = self.page == Search;
         let t = if search {

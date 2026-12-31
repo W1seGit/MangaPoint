@@ -284,7 +284,7 @@ mod tests {
                 }
             }
             assert_eq!(hits.len(), 1);
-            // Language is a ranking preference, not a source exclusion.
+            // Language affects ranking. Exclusions determine which sources are skipped.
             assert_eq!(hits[0].members.len(), 2);
             assert!(
                 !hits[0]
