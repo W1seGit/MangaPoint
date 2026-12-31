@@ -242,6 +242,93 @@ async fn recover(client: &impl Catalog, chapters: &[(String, i64)]) -> Vec<Saved
     sources
 }
 
+/// The library snapshot is collected by the worker before launching the requests.
+/// Keep source recovery and network waits outside the profile writer.
+pub struct PlanSource {
+    id: String,
+    sources: Vec<SavedSource>,
+    chapters: Vec<(String, i64)>,
+}
+
+impl PlanSource {
+    pub fn from_book(id: String, db: &library::LibraryDb) -> Self {
+        let book = db.find(&id).filter(|b| !b.is_imported());
+        let sources = book.map(|b| b.sources.clone()).unwrap_or_default();
+        let chapters = if sources.is_empty() {
+            book.into_iter()
+                .flat_map(|b| &b.chapters)
+                .map(|c| (c.source_id.clone(), c.chapter_id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            id,
+            sources,
+            chapters,
+        }
+    }
+}
+
+pub async fn load_plan(
+    generation: u64,
+    jobs: Vec<PlanSource>,
+    client: impl Catalog,
+    events: Sender<Event>,
+    worker: async_channel::WeakSender<super::service::Request>,
+    cancel: CancelFlag,
+) {
+    let requests = async {
+        let load = |job: PlanSource| {
+            let client = &client;
+            async move {
+                let recovered = job.sources.is_empty();
+                let sources = if recovered {
+                    recover(client, &job.chapters).await
+                } else {
+                    job.sources
+                };
+                let listing = if sources.is_empty() {
+                    Err(anyhow::anyhow!(
+                        "No source for this series could be found. Search for it once and add it to your library again."
+                    ))
+                } else {
+                    chapter_lists(client, sources).await
+                };
+                (job.id, recovered, listing)
+            }
+        };
+        // Each series already queries its sources in parallel.
+        let mut results = futures_util::stream::iter(jobs)
+            .map(load)
+            .buffer_unordered(4);
+        while let Some((id, recovered, listing)) = results.next().await {
+            if cancel.is_cancelled() {
+                break;
+            }
+            if let Ok(v) = &listing
+                && let Some(worker) = worker.upgrade()
+            {
+                let backfill = if recovered { v.sources.clone() } else { vec![] };
+                let _ = worker.try_send((
+                    super::service::Command::ChapterTotal(id.clone(), v.requests.len(), backfill),
+                    CancelFlag::new(),
+                ));
+            }
+            if events
+                .try_send(Event::PlanChapters(generation, id, listing))
+                .is_err()
+            {
+                break;
+            }
+        }
+    };
+    tokio::select! { biased;
+        _=cancel.cancelled()=>{},
+        _=requests=>{}
+    }
+}
+
 pub struct Lookup {
     pub generation: u64,
     pub title: String,
@@ -343,6 +430,58 @@ async fn load_cover(client: &impl Catalog, thumbnails: Vec<String>) -> Option<Ve
 mod tests {
     use super::*;
     use catalog::{MangaDetails, fake::FakeCatalog};
+
+    #[test]
+    fn planner_loads_independent_titles_after_a_source_failure_and_stops_on_cancel() {
+        let run = |cancelled: bool| {
+            let client = FakeCatalog::new();
+            let jobs = (1..=7)
+                .map(|i| {
+                    let id = format!("s{i}");
+                    client.add_manga(&id, i, "Book");
+                    client.set_chapters(i, vec![catalog::fake::chapter(i, i as f64, 100)]);
+                    PlanSource {
+                        id: id.clone(),
+                        sources: vec![SavedSource {
+                            source_id: id,
+                            manga_id: i,
+                            ..Default::default()
+                        }],
+                        chapters: vec![],
+                    }
+                })
+                .collect();
+            client.fail_source("s2", catalog::fake::Fault::Other);
+            let (tx, rx) = async_channel::unbounded();
+            let (work, commands) = async_channel::unbounded();
+            let flag = CancelFlag::new();
+            if cancelled {
+                flag.cancel();
+            }
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(load_plan(15, jobs, client, tx, work.downgrade(), flag));
+            (rx, commands)
+        };
+        let (events, commands) = run(false);
+        let mut seen = std::collections::HashSet::new();
+        while let Ok(event) = events.try_recv() {
+            let Event::PlanChapters(15, id, result) = event else {
+                panic!("unexpected event")
+            };
+            assert_eq!(result.is_err(), id == "s2");
+            if let Ok(listing) = result {
+                assert_eq!(listing.requests[0].options[0].source_id, id);
+            }
+            seen.insert(id);
+        }
+        assert_eq!(seen.len(), 7);
+        assert_eq!(commands.len(), 6);
+        let (events, commands) = run(true);
+        assert!(events.is_empty() && commands.is_empty());
+    }
 
     #[test]
     fn saved_series_checks_all_sources_and_keeps_member_numbers_after_failures() {

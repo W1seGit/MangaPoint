@@ -207,7 +207,42 @@ def chapter_round_trip(saved, click, type_keys, capture, env):
     raise RuntimeError("The reader did not remember the last page")
 
 
-def compare(binary, runtime, output, env, catalog=False, workflow=False):
+def plan_chapter(saved, click, capture):
+    """Plan from a saved poster. The quality override must leave defaults alone."""
+    click(720, 863)
+    time.sleep(1.4)
+    capture("shelf")
+    click(140, 581)
+    time.sleep(1.5)
+    capture("planner")
+    click(202, 361)
+    time.sleep(0.5)
+    capture("ticked")
+    click(282, 862)
+    time.sleep(0.65)
+    capture("folder")
+    click(826, 468)
+    time.sleep(0.5)
+    capture("quality")
+    click(864, 608)
+    for _ in range(100):
+        book, = json.loads(saved.read_text())["series"]
+        if book["chapters"]:
+            chapter, = book["chapters"]
+            if (chapter["number"], chapter["quality"], chapter["pages"]) == (23, "Full", 5):
+                break
+        time.sleep(0.1)
+    else:
+        capture("failed-plan")
+        raise RuntimeError("The planner did not download chapter 23 at original quality")
+    settings = json.loads(saved.with_name("settings.json").read_text())
+    if settings.get("page_quality", "Save") != "Save" or not settings.get("ask_download_folder", True):
+        raise RuntimeError("One download changed the default settings")
+    time.sleep(0.7)
+    capture("planned")
+
+
+def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False):
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -219,8 +254,8 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False):
         profile.mkdir()
         (profile / "settings.json").write_text(json.dumps({
             "setup_step": "Reader", "update_check": False, "notifications": False,
-            **({"library_dir": str(profile / "offline"), "ask_download_folder": False,
-                "page_quality": "Save"} if workflow else {}),
+            **({"library_dir": str(profile / "offline"), "ask_download_folder": planner,
+                "page_quality": "Save"} if workflow or planner else {}),
         }))
         if catalog:
             install_fixture(profile)
@@ -298,6 +333,8 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False):
                     capture("saved")
                     if workflow:
                         chapter_round_trip(saved, click, type_keys, capture, isolated)
+                    if planner:
+                        plan_chapter(saved, click, capture)
             if catalog:
                 (profile / "server-data/fixture.stop").touch()
 
@@ -309,10 +346,13 @@ def main():
                         help="Run the original and GPUI builds on the same private 1440x900 output")
     parser.add_argument("--catalog", action="store_true",
                         help="Include offline catalog search and chapters in the comparison")
-    parser.add_argument("--workflow", action="store_true",
+    paths = parser.add_mutually_exclusive_group()
+    paths.add_argument("--planner", action="store_true",
+                       help="Plan a chapter from the library and verify the quality override")
+    paths.add_argument("--workflow", action="store_true",
                         help="Also download, read and upgrade a chapter in both temporary profiles")
     args = parser.parse_args()
-    if args.workflow:
+    if args.workflow or args.planner:
         args.catalog = True
     if args.catalog:
         args.compare = True
@@ -335,7 +375,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
         with private_display(Path(runtime), output, args.size) as env:
             if args.compare:
-                compare(binary, Path(runtime), output, env, args.catalog, args.workflow)
+                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner)
             else:
                 walkthrough(binary, Path(runtime), output, env)
 

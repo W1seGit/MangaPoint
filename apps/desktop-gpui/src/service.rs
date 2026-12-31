@@ -70,6 +70,7 @@ pub enum Command {
     },
     Details(String, Box<library::SeriesInfo>, Option<Vec<u8>>),
     Chapters(catalog_search::Lookup),
+    PlanChapters(u64, Vec<String>),
     ChapterTotal(String, usize, Vec<library::SavedSource>),
     Download {
         title: String,
@@ -127,6 +128,7 @@ pub enum Event {
     Search(u64, catalog_search::Update),
     InstalledSources(Vec<catalog::Source>, library::HealthDb),
     Chapters(u64, Result<catalog_search::Listing>),
+    PlanChapters(u64, String, Result<catalog_search::Listing>),
     TitleInfo(u64, Box<library::SeriesInfo>, Option<Vec<u8>>),
     Pages(CancelFlag, Vec<PathBuf>, Vec<f32>),
 
@@ -335,6 +337,7 @@ pub fn run(
                         | Command::Search(..)
                         | Command::Details(..)
                         | Command::Chapters(..)
+                        | Command::PlanChapters(..)
                         | Command::ChapterTotal(..)
                         | Command::SaveResult { .. }
                         | Command::Cover(..)
@@ -1060,6 +1063,34 @@ impl Service {
                     info.has_cover = files.cover_path(&id).exists();
                     self.db.set_info(&id, *info);
                     self.save()?;
+                }
+                Ok(String::new())
+            }
+            Command::PlanChapters(generation, ids) => {
+                match self.client().await {
+                    Ok(client) => {
+                        let jobs = ids
+                            .into_iter()
+                            .map(|id| catalog_search::PlanSource::from_book(id, &self.db))
+                            .collect();
+                        tokio::task::spawn_local(catalog_search::load_plan(
+                            generation,
+                            jobs,
+                            client,
+                            self.events.clone(),
+                            self.worker.clone(),
+                            flag.clone(),
+                        ));
+                    }
+                    Err(e) => {
+                        for id in ids {
+                            self.emit(Event::PlanChapters(
+                                generation,
+                                id,
+                                Err(anyhow::anyhow!("{e:#}")),
+                            ));
+                        }
+                    }
                 }
                 Ok(String::new())
             }

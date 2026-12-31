@@ -169,7 +169,7 @@ impl Point {
             self.ui.section = 0;
             self.ui.add_device = false;
         }
-        if !matches!(self.page, Book | Chapters)
+        if !matches!(self.page, Book | Chapters | Planner)
             && target == self.series.origin
             && let Some((page, _)) = self.series.workspace.as_ref()
         {
@@ -191,6 +191,7 @@ impl Point {
         let has_selection = match self.page {
             Book | Chapters => !self.picked.is_empty(),
             Library => !self.shelf.selected.is_empty(),
+            Planner => true,
             _ => false,
         };
         if !has_selection {
@@ -759,6 +760,7 @@ mod tests {
         assert_eq!(owner(Chapters, Library), Library);
         assert_eq!(owner(Chapters, Search), Search);
         assert_eq!(owner(Sources, Search), Settings);
+        assert_eq!(owner(Planner, Library), Planner);
         let mut m = Motion::default();
         m.change(Library, owner(Book, Library));
         assert!(m.selected.is_none());

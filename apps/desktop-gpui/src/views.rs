@@ -183,7 +183,7 @@ impl Point {
                                     "Opening…",
                                 )
                             } else {
-                                s.library_chapters(&open)
+                                s.open_download_plan(vec![open.clone()])
                             }
                         })
                         .occlude()
@@ -324,6 +324,14 @@ impl Point {
                     }
                     return;
                 }
+                if s.page == Planner && e.keystroke.key == "escape" {
+                    if s.download_prompt.take().is_none() {
+                        s.go(Library);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if s.page == Tasks && e.keystroke.key == "escape" && s.close_task_dialog() {
                     cx.stop_propagation();
                     cx.notify();
@@ -414,6 +422,11 @@ impl Point {
                     }
                 }))
                 .child(self.library(self.page == Export, cx));
+        } else if self.page == Planner {
+            body = body
+                .p_0()
+                .gap_0()
+                .child(self.planner_page(w, h, window, cx));
         } else if self.page == Tasks {
             body = body.p_0().gap_0().child(self.tasks(w, h, window, cx));
         } else if matches!(self.page, Book | Chapters) {
@@ -485,6 +498,9 @@ impl Point {
                 matches!(self.page, Book | Chapters) && !self.picked.is_empty(),
                 |root| root.child(self.selection_bar(w, cx)),
             )
+            .when(self.page == Planner, |r| {
+                r.child(self.planner_actions(w, cx))
+            })
             .children(self.reader_prompt(cx))
             .when(
                 self.page == Library && !self.shelf.selected.is_empty(),

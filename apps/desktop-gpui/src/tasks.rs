@@ -229,16 +229,7 @@ impl Point {
         if rows != view.items || w != view.width {
             view.items = rows;
             view.width = w;
-            let estimate = px(105.);
-            finder::seed_rows(&list_state, count, estimate);
-            let state = list_state.clone();
-            let entity = cx.entity_id();
-            window.defer(cx, move |_, cx| {
-                if count == state.item_count() {
-                    finder::seed_rows(&state, count, estimate);
-                    cx.notify(entity);
-                }
-            });
+            finder::seed_page(&list_state, count, px(105.), window, cx);
         }
         let files = service::files(&service::paths(), &self.settings);
         let overflow = list_state.content_size().height > px(h);

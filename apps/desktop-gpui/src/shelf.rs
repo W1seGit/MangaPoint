@@ -342,7 +342,7 @@ impl Point {
             })
             .when(!book.is_imported(), |el| {
                 el.child(item("Download chapters…", "download", cx, move |s, _| {
-                    s.library_chapters(&download)
+                    s.open_download_plan(vec![download.clone()])
                 }))
             })
             .when(!book.is_imported() && !book.chapters.is_empty(), |el| {
@@ -443,6 +443,43 @@ impl Point {
                 button(cx, "Clear", false, |s, _| s.shelf.selected.clear())
                     .debug_selector(|| "clear-selection".into()),
             );
+        let visible = self.shelf.indices.clone().unwrap_or_default();
+        let all = visible
+            .iter()
+            .all(|&i| picked.contains(&self.db.series[i].id));
+        bar = bar.child(
+            button_base(cx, "select-all-series", false, move |s, _| {
+                if all {
+                    s.shelf.selected.clear();
+                } else {
+                    s.shelf.selected = visible
+                        .iter()
+                        .filter_map(|&i| s.db.series.get(i))
+                        .map(|b| b.id.clone())
+                        .collect();
+                }
+            })
+            .debug_selector(|| "select-all-series".into())
+            .child(if all { "Select none" } else { "Select all" }),
+        );
+        let ids = self
+            .shelf
+            .indices
+            .as_ref()
+            .into_iter()
+            .flat_map(|indices| indices.iter())
+            .filter_map(|&i| self.db.series.get(i))
+            .filter(|b| picked.contains(&b.id) && !b.is_imported())
+            .map(|b| b.id.clone())
+            .collect::<Vec<_>>();
+        if !ids.is_empty() {
+            bar = bar.child(
+                button(cx, "Download…", true, move |s, _| {
+                    s.open_download_plan(ids.clone())
+                })
+                .debug_selector(|| "download-selection".into()),
+            );
+        }
         let downloadable = picked
             .iter()
             .any(|id| self.db.find(id).is_some_and(|b| !b.chapters.is_empty()));

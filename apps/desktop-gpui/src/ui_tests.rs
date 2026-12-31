@@ -678,6 +678,262 @@ fn reader_size_validation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn saved_for_later_opens_download_planner_and_preserves_library_on_cancel(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.db.add_saved("Later", vec![], &s.settings.conversion, 0);
+            s.go(Page::Library);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let poster = cx.debug_bounds("poster-0").unwrap();
+    cx.simulate_click(
+        gpui::point(poster.center().x, poster.bottom() - px(30.)),
+        Default::default(),
+    );
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("plan-header").is_some(),
+        "the poster action must open the download planner"
+    );
+    assert!(cx.debug_bounds("plan-error-0").is_some());
+    click(cx, "plan-cancel");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Library);
+    assert!(cx.debug_bounds("poster-0").is_some());
+}
+
+#[gpui::test]
+fn picked_library_titles_offer_batch_downloads(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            for name in ["Later", "Other"] {
+                s.db.add_saved(name, vec![], &s.settings.conversion, 0);
+            }
+            s.go(Page::Library);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let at = cx.debug_bounds("poster-0").unwrap().center();
+    cx.update(|w, cx| w.simulate_mouse_move(at, cx));
+    cx.run_until_parked();
+    click(cx, "check-0");
+    click(cx, "select-all-series");
+    assert_eq!(cx.update(|_, cx| view.read(cx).shelf.selected.len()), 2);
+    click(cx, "download-selection");
+    for id in ["plan-section-0", "plan-section-1"] {
+        assert!(cx.debug_bounds(id).is_some());
+    }
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Library);
+    assert!(cx.update(|_, cx| view.read(cx).shelf.selected.is_empty()));
+}
+
+fn planner_listing(count: i64) -> super::catalog_search::Listing {
+    let merged = search::merge_chapters(&[(1..=count)
+        .map(|n| catalog::fake::chapter(n, n as f64, 100))
+        .collect()]);
+    let requests = pipeline::requests_from_merged(&merged, &["One".into()]);
+    super::catalog_search::Listing {
+        sources: vec![library::SavedSource {
+            source_id: "One".into(),
+            source_name: "One".into(),
+            ..Default::default()
+        }],
+        requests,
+        merged,
+        unreachable: 0,
+    }
+}
+
+#[gpui::test]
+fn planner_keeps_collapsed_series_virtual_and_scrolls_above_the_dock(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(840.), px(680.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let ids = (0..200)
+                .map(|i| {
+                    s.db.add_saved(&format!("Book {i}"), vec![], &s.settings.conversion, i)
+                })
+                .collect();
+            s.open_download_plan(ids);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("plan-section-0").is_some());
+    assert!(
+        cx.debug_bounds("plan-section-199").is_none(),
+        "offscreen plans must not be built"
+    );
+    use gpui::MouseButton::Left;
+    let start = gpui::point(px(834.), px(6.));
+    let end = gpui::point(px(834.), px(678.));
+    cx.update(|w, cx| w.simulate_mouse_move(start, cx));
+    cx.simulate_mouse_down(start, Left, Default::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(end, Left, Default::default());
+    cx.simulate_mouse_up(end, Left, Default::default());
+    cx.run_until_parked();
+    let last = cx.debug_bounds("plan-section-199").unwrap();
+    assert!(last.bottom() <= cx.debug_bounds("plan-cancel").unwrap().top());
+    assert!(cx.debug_bounds("plan-section-0").is_none());
+}
+
+#[gpui::test]
+fn planner_locks_saved_and_queued_rows_and_rechecks_them_on_commit(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    let (first, second) = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            online_series(s, cx);
+            s.tx = tx;
+            let first = s.book.clone();
+            let second = s.db.add_saved("Next", vec![], &s.settings.conversion, 1);
+            s.go(Page::Library);
+            s.open_download_plan(vec![first.clone(), second.clone()]);
+            cx.notify();
+            (first, second)
+        })
+    });
+    let (super::Command::PlanChapters(generation, ids), flag) = rx.try_recv().unwrap() else {
+        panic!("expected planner lookup")
+    };
+    assert_eq!(ids, [first.clone(), second.clone()]);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(
+                super::Event::PlanChapters(generation, second.clone(), Ok(planner_listing(15))),
+                cx,
+            );
+            s.handle(
+                super::Event::PlanChapters(generation, first.clone(), Ok(planner_listing(5))),
+                cx,
+            );
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let chosen = |cx: &mut VisualTestContext, slot: usize| {
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            s.planner
+                .grid(slot, s)
+                .unwrap()
+                .picked
+                .iter()
+                .copied()
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(chosen(cx, 0), [1, 2, 3]);
+    assert!(chosen(cx, 1).is_empty());
+    assert!(cx.debug_bounds("plan-0-chapter-table").is_none());
+    click(cx, "plan-toggle-0");
+    click(cx, "plan-0-chapter-row-0");
+    click(cx, "plan-0-chapter-row-4");
+    assert_eq!(chosen(cx, 0), [1, 2, 3]);
+    click(cx, "plan-0-check-all");
+    assert!(chosen(cx, 0).is_empty());
+    click(cx, "plan-0-range");
+    cx.simulate_keystrokes("1 - 3 enter");
+    cx.run_until_parked();
+    assert_eq!(chosen(cx, 0), [1, 2]);
+    click(cx, "plan-toggle-0");
+    click(cx, "plan-toggle-1");
+    click(cx, "plan-1-latest");
+    assert_eq!(chosen(cx, 1), (5..15).collect::<Vec<_>>());
+    click(cx, "plan-1-none");
+    click(cx, "plan-1-filter");
+    cx.simulate_keystrokes("1 5");
+    cx.run_until_parked();
+    click(cx, "plan-1-check-all");
+    assert_eq!(chosen(cx, 1), [14]);
+    click(cx, "plan-1-all");
+    assert_eq!(chosen(cx, 1).len(), 15);
+    click(cx, "plan-add");
+    // Another download can finish while the confirmation is still open.
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let mut db = s.db.clone();
+            let chapter = planner_listing(1).requests.pop().unwrap();
+            db.record_chapter(
+                "Next",
+                &s.settings.conversion,
+                library::DownloadedChapter {
+                    key: chapter.key.unwrap(),
+                    number: Some(1.),
+                    name: "First".into(),
+                    source_id: "One".into(),
+                    ..Default::default()
+                },
+                2,
+            );
+            s.handle(super::Event::Library(db), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(chosen(cx, 1).len(), 14);
+    click(cx, "download-quality-original");
+    click(cx, "confirm-download");
+    assert!(flag.is_cancelled());
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Tasks);
+        assert_eq!(s.queue.batches.len(), 3);
+        for (batch, n, id) in [
+            (&s.queue.batches[1], 2, first),
+            (&s.queue.batches[2], 14, second),
+        ] {
+            assert_eq!(batch.series_id, id);
+            assert_eq!(batch.requests.len(), n);
+            assert_eq!(batch.quality, Some(library::PageQuality::Full));
+        }
+    });
+}
+
+#[gpui::test]
+fn planner_rejects_late_catalog_results_from_a_cancelled_session(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            let id = s.db.add_saved("Later", vec![], &s.settings.conversion, 0);
+            s.open_download_plan(vec![id.clone()]);
+            s.go(Page::Library);
+            let (super::Command::PlanChapters(gen1, _), cancel) = rx.try_recv().unwrap() else {
+                panic!("first session")
+            };
+            assert!(cancel.is_cancelled());
+            s.open_download_plan(vec![id.clone()]);
+            let (super::Command::PlanChapters(gen2, _), _) = rx.try_recv().unwrap() else {
+                panic!("second session")
+            };
+            assert_ne!(gen1, gen2);
+            s.handle(
+                super::Event::PlanChapters(gen2, id.clone(), Ok(planner_listing(17))),
+                cx,
+            );
+            s.handle(
+                super::Event::PlanChapters(gen1, id, Err(anyhow::anyhow!("old"))),
+                cx,
+            );
+            assert_eq!(s.planner.grid(0, s).unwrap().chapters.len(), 17);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("plan-0-chapter-table").is_some());
+    assert!(cx.debug_bounds("plan-error-0").is_none());
+}
+#[gpui::test]
 fn library_views_menus_and_selection(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (view, cx) = app(cx);

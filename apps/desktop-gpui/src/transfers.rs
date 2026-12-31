@@ -302,6 +302,7 @@ impl Point {
         if b.pausing && self.download_saved.len() < b.plan.len() {
             self.queue.park(id, &self.download_saved);
             self.status.clear();
+            self.planner.refresh(&self.db, &self.queue);
             self.save_queue();
             return;
         }
@@ -338,6 +339,7 @@ impl Point {
         }
         self.queue.finish(id, status, summary, skipped, failed);
         self.queue.set_stats(id, stats);
+        self.planner.refresh(&self.db, &self.queue);
         self.save_queue();
     }
 }

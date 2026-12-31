@@ -962,6 +962,26 @@ fn grid_dimensions(inner: f32) -> (usize, f32) {
     (columns, (inner + 22.) / columns as f32 - 22.)
 }
 
+pub(super) fn seed_page(
+    list: &ListState,
+    count: usize,
+    estimate: Pixels,
+    window: &mut Window,
+    cx: &mut Context<Point>,
+) {
+    seed_rows(list, count, estimate);
+    let state = list.clone();
+    let entity = cx.entity_id();
+    // GPUI invalidates measured heights on the first layout at a new width.
+    // Reapply the estimate to unmeasured rows, retaining the visible anchor.
+    window.defer(cx, move |_, cx| {
+        if count == state.item_count() {
+            seed_rows(&state, count, estimate);
+            cx.notify(entity);
+        }
+    });
+}
+
 pub(super) fn seed_rows(list: &ListState, rows: usize, estimate: Pixels) {
     let anchor = list.logical_scroll_top();
     list.reset_with_uniform_height(rows, estimate);

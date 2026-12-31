@@ -495,7 +495,7 @@ impl Point {
     }
     pub fn ask_download(&mut self, summary: String) {
         if !self.settings.ask_download_folder {
-            self.queue_download(None);
+            self.start_download(None);
             return;
         }
         self.download_prompt = Some(DownloadPrompt {
@@ -505,6 +505,13 @@ impl Point {
         });
     }
 
+    fn start_download(&mut self, quality: Option<library::PageQuality>) {
+        if self.page == Planner {
+            self.commit_download_plan(quality);
+        } else {
+            self.queue_download(quality);
+        }
+    }
     fn confirm_download(&mut self) {
         let Some(prompt) = self.download_prompt.take() else {
             return;
@@ -513,7 +520,7 @@ impl Point {
             self.settings.ask_download_folder = false;
             self.save();
         }
-        self.queue_download(prompt.original.then_some(library::PageQuality::Full));
+        self.start_download(prompt.original.then_some(library::PageQuality::Full));
     }
 
     pub fn folder_dialog(&self, cx: &Context<Self>) -> Option<Div> {

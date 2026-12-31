@@ -33,6 +33,7 @@ mod imports;
 #[allow(dead_code, clippy::collapsible_if)]
 #[path="../../desktop/src/logic/import_run.rs"]
 mod import_rules;
+mod planner;
 mod preferences;
 mod preview;
 #[path = "../../../crates/ui/src/readers/profiles.rs"]
@@ -73,6 +74,7 @@ enum Page {
     Search,
     Sources,
     Chapters,
+    Planner,
     Library,
     Book,
     Reader,
@@ -111,6 +113,7 @@ struct Point {
     tasks_view: tasks::TasksView,
     limits: [Entity<InputState>; 2],
     download_prompt: Option<preferences::DownloadPrompt>,
+    planner: planner::DownloadPlan,
     downloading: bool,
     pending_deletions: Vec<Command>,
     range: Entity<InputState>,
@@ -366,6 +369,7 @@ impl Point {
             tasks_view: Default::default(),
             limits: preferences::limit_inputs(&settings, window, cx),
             download_prompt: None,
+            planner: Default::default(),
             downloading: false,
             pending_deletions: Vec::new(),
             delivery: Default::default(),
@@ -445,6 +449,7 @@ impl Point {
                     self.reader_library_changed(&old, cx);
                 }
                 self.refresh_saved_chapters();
+                self.planner.refresh(&self.db, &self.queue);
                 if self.page == Export && self.export_book().is_none() {
                     self.open_plan()
                 }
@@ -455,7 +460,10 @@ impl Point {
                 self.ui.exported = self.exports.exported_keys(&self.book);
                 self.shelf.invalidate()
             }
-            Event::Queue(q) => self.queue = q,
+            Event::Queue(q) => {
+                self.queue = q;
+                self.planner.refresh(&self.db, &self.queue);
+            }
             Event::Layout(layout) => self.restore_layout(layout),
             Event::Speeds(speeds) => self.speeds = speeds,
             Event::Warning(msg) => self.warn(msg),
@@ -552,6 +560,9 @@ impl Point {
                 self.finder.reorder();
             }
             Event::Search(generation, update) => self.update_search(generation, update, cx),
+            Event::PlanChapters(generation, id, result) => {
+                self.plan_listing(generation, &id, result)
+            }
             Event::Chapters(generation, result) => {
                 if self.series.generation == generation {
                     self.series.loading = false;
@@ -646,6 +657,9 @@ impl Point {
             self.finder.dismiss();
         }
         if self.page != page {
+            if self.page == Planner {
+                self.planner.close();
+            }
             self.download_prompt = None;
             self.series.dismiss();
             self.tasks_view.leave();
