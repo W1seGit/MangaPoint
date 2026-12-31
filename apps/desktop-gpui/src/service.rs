@@ -44,7 +44,7 @@ impl Edits {
 }
 pub enum Command {
     SaveSeries(Vec<(String, Edits)>),
-    SavePreset(String, library::ConversionSettings),
+    SavePresets(library::PresetsDb),
     SaveQueue(Queue),
     Cover(String),
     Scan(Vec<PathBuf>, Option<String>),
@@ -234,6 +234,7 @@ pub fn run(
                     Command::ReadDuringDownload(..)
                         | Command::SaveQueue(..)
                         | Command::SaveSeries(..)
+                        | Command::SavePresets(..)
                         | Command::Retest(_)
                         | Command::Discover
                         | Command::Search(..)
@@ -590,13 +591,12 @@ impl Service {
                 JsonFile::new(self.paths.library_file()).save(&self.db)?;
                 Ok(String::new())
             }
-            Command::SavePreset(name, conversion) => {
-                let file = JsonFile::<library::PresetsDb>::new(self.paths.presets_file());
-                let mut presets = file.load();
-                presets.save_new(&name, conversion)?;
-                file.save(&presets)?;
-                self.emit(Event::Presets(presets));
-                Ok("Preset saved".into())
+            Command::SavePresets(presets) => {
+                JsonFile::new(self.paths.presets_file()).save(&presets)?;
+                if self.db.follow_presets(&presets) {
+                    JsonFile::new(self.paths.library_file()).save(&self.db)?;
+                }
+                Ok(String::new())
             }
             Command::SaveQueue(queue) => {
                 JsonFile::new(self.paths.root.join("native-queue.json")).save(&queue)?;
@@ -1136,6 +1136,56 @@ mod tests {
         assert_eq!(std::fs::read_to_string(files.page_path(&id, "b", 0))?, "b");
         rt.block_on(s.execute(Command::DeleteChapters(id.clone(), vec!["b".into()]), &flag))?;
         assert!(s.db.find(&id).unwrap().chapters.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn linked_presets_persist_without_overwriting_per_book_changes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut service = Service {
+            worker: async_channel::unbounded().0.downgrade(),
+            paths: AppPaths::new(temp.path()),
+            db: Default::default(),
+            settings: Default::default(),
+            events: async_channel::unbounded().0,
+            server: None,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().build()?;
+        let flag = CancelFlag::new();
+        let mut presets = library::PresetsDb::default();
+        let mut settings = library::ConversionSettings::default();
+        let id = presets.save_new("Example", settings.clone())?;
+        for name in ["Follows", "Customized"] {
+            let mut book = Book {
+                id: name.into(),
+                preset_id: Some(id.clone()),
+                settings: settings.clone(),
+                ..Default::default()
+            };
+            if name == "Customized" {
+                book.settings.contrast = 79;
+                book.overridden.push(library::ConversionField::Contrast);
+            }
+            service.db.series.push(book);
+        }
+        settings.contrast = 68;
+        settings.orientation = library::Orientation::Landscape;
+        presets.overwrite(&id, settings)?;
+        rt.block_on(service.execute(Command::SavePresets(presets.clone()), &flag))?;
+        let db: LibraryDb = JsonFile::new(service.paths.library_file()).load();
+        assert_eq!(db.series[0].settings.contrast, 68);
+        assert_eq!(db.series[1].settings.contrast, 79);
+        assert_eq!(
+            db.series[1].settings.orientation,
+            library::Orientation::Landscape
+        );
+        presets.delete(&id)?;
+        rt.block_on(service.execute(Command::SavePresets(presets), &flag))?;
+        let after: LibraryDb = JsonFile::new(service.paths.library_file()).load();
+        for (before, after) in db.series.iter().zip(&after.series) {
+            assert!(after.preset_id.is_none());
+            assert_eq!(after.settings, before.settings);
+        }
         Ok(())
     }
 

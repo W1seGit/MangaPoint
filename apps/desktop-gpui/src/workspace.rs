@@ -6,12 +6,16 @@ use scene::*;
 mod conversion;
 #[path = "editor.rs"]
 mod editor;
+#[path = "presets.rs"]
+mod presets;
 
 #[derive(Default)]
 pub(super) struct Ui {
     pub page: usize,
     editor: editor::Editor,
     controls: conversion::Controls,
+    preset_prompt: Option<presets::Prompt>,
+    renaming: Option<String>,
     pub chapter: usize,
     pub exported: std::collections::HashSet<String>,
     cache: preview::Cache,
@@ -354,76 +358,6 @@ impl Point {
             self.ui.wifi_for = Some(self.settings.device.clone());
             self.fit_reader_output();
         }
-    }
-    fn preset_panel(&self, cx: &Context<Self>) -> Div {
-        let mut list = col().gap_1().p_2();
-        let last = self
-            .exports
-            .records
-            .iter()
-            .rev()
-            .find(|r| r.series_id == self.book)
-            .and_then(|r| r.settings.clone());
-        if let Some(settings) = last {
-            list = list.child(
-                button(cx, "Last export", false, move |s, _| {
-                    s.edits.conversion = settings.clone();
-                    s.edits.preset = None;
-                    s.save_edits();
-                    s.fit_reader_output();
-                })
-                .justify_start()
-                .rounded_lg(),
-            );
-        }
-        for entry in self.presets.all() {
-            let p = entry.preset;
-            let active = self.edits.preset.as_ref() == Some(&p.id);
-            list = list.child(
-                button_base(cx, p.id.clone(), false, move |s, _| {
-                    s.edits.preset = Some(p.id.clone());
-                    let format = s.edits.conversion.output();
-                    s.edits.conversion = p.settings.clone();
-                    s.edits.conversion.set_output(format);
-                    s.save_edits()
-                })
-                .justify_start()
-                .rounded_lg()
-                .border_1()
-                .border_color(rgb(if active { INK } else { THIRD }))
-                .px_3()
-                .bg(rgb(if active { SUB } else { DARK }))
-                .child(div().truncate().child(p.name))
-                .when(!p.description.is_empty(), |e| {
-                    e.tooltip(move |w, cx| {
-                        gpui_component::tooltip::Tooltip::new(p.description.clone()).build(w, cx)
-                    })
-                }),
-            );
-        }
-        list.child(
-            row()
-                .gap_1()
-                .mt_1()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .child(Input::new(&self.preset_name)),
-                )
-                .child(
-                    button(cx, "Save preset", false, |s, cx| {
-                        s.send(
-                            Command::SavePreset(
-                                s.preset_name.read(cx).value().to_string(),
-                                s.edits.conversion.clone(),
-                            ),
-                            "Saving…",
-                        )
-                    })
-                    .px_2(),
-                ),
-        )
     }
     fn output_format(&self, cx: &Context<Self>) -> Div {
         let mut formats = wrap();

@@ -130,14 +130,15 @@ impl Point {
             s.save_edits();
         })
         .debug_selector(move || format!("conversion-{name}"))
-        .px_2()
+        .h(px(28.))
+        .px(px(6.))
         .text_size(px(12.))
         .rounded_lg()
     }
 
     fn conversion_layout(&self, cx: &Context<Self>) -> Div {
         let c = &self.edits.conversion;
-        let mut layout = col().gap_2().child(
+        let mut layout = col().gap_1().child(
             wrap()
                 .child(self.choice(
                     "Automatic",

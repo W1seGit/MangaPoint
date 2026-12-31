@@ -373,12 +373,7 @@ impl Point {
                         cx,
                         "Save as preset",
                         false,
-                        move |s, _| {
-                            s.send(
-                                Command::SavePreset(name.clone(), settings.clone()),
-                                "Saving preset…",
-                            )
-                        },
+                        move |s, _| s.create_preset(&name, settings.clone(), false),
                     )))
                 }
             }

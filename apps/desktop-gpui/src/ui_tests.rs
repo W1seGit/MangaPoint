@@ -888,6 +888,75 @@ fn empty_export_uses_sample_without_writing_to_library(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn preset_management_and_confirmation(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let window = cx.windows()[0];
+    cx.simulate_window_resize(window, gpui::size(px(1440.), px(1100.)));
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| view.update(cx, |s, _| s.tx = tx));
+    click(cx, "dock-Export");
+    click(cx, "new-preset");
+    let id = cx.update(|_, cx| view.read(cx).edits.preset.clone().unwrap());
+    click(cx, "preset-name");
+    cx.simulate_keystrokes("ctrl-a b o o k enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).presets.find(&id).unwrap().preset.name),
+        "book"
+    );
+    click(cx, "preset-manhwa");
+    click(cx, "preset-cancel");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).edits.preset.clone()),
+        Some(id.clone())
+    );
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.edits.conversion.contrast = 81;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "preset-save");
+    click(cx, "preset-confirm");
+    assert_eq!(
+        cx.update(|_, cx| view
+            .read(cx)
+            .presets
+            .find(&id)
+            .unwrap()
+            .preset
+            .settings
+            .contrast),
+        81
+    );
+    click(cx, "preset-trash");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).presets.find(&id).is_some()));
+    click(cx, "preset-trash");
+    click(cx, "preset-confirm");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(s.presets.find(&id).is_none());
+        assert!(s.edits.preset.is_none());
+        assert_eq!(s.edits.conversion.contrast, 81);
+    });
+    click(cx, "preset-manhwa");
+    click(cx, "preset-confirm");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).edits.preset.clone()),
+        Some("manhwa".into())
+    );
+    assert_eq!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|(job, _)| matches!(job, super::Command::SavePresets(_)))
+            .count(),
+        4
+    );
+}
+
+#[gpui::test]
 fn split_pages_share_artwork_until_manual_crop(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     let window = cx.windows()[0];

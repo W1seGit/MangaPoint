@@ -166,6 +166,13 @@ impl Point {
         })
         .detach();
         let preset_name = cx.new(|cx| InputState::new(window, cx).placeholder("New preset name"));
+        cx.subscribe(&preset_name, |s, field, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                s.rename_preset(field.read(cx).value().as_ref());
+                cx.notify();
+            }
+        })
+        .detach();
         let device_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search readers, or type a name"));
         cx.subscribe(&device_query, |s, field, e: &InputEvent, cx| {
@@ -581,6 +588,7 @@ impl Point {
             self.open_plan();
         }
         if self.page == Export && page != Export {
+            self.close_preset_prompt();
             self.park_export();
             self.drag = None;
             self.release_preview();
