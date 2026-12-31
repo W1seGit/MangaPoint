@@ -1,6 +1,7 @@
 //! Continuous chapter reader. Coordinates in edges are multiples of the
 //! column width, so zooming and resizing never remeasure or decode the book.
 use super::*;
+use gpui_component::scroll::{Scrollbar, ScrollbarHandle};
 use illustrations::icon;
 use read_rules::{
     Action, ZoomChoice, apply_zoom_choice, chapter_step, key_action, percent_finished,
@@ -8,7 +9,7 @@ use read_rules::{
 };
 use reading_progress::{chapter_label, start_place};
 use scene::*;
-use std::{ops::Range, time::Duration};
+use std::{cell::Cell, ops::Range, rc::Rc, time::Duration};
 
 const CURVE: [f32; 4] = [0.25, 0.1, 0.25, 1.];
 const WAIT: Duration = Duration::from_millis(2800);
@@ -65,7 +66,18 @@ impl Layout {
             ..(self.page(self.y + self.height) + 2).min(self.edges.len().saturating_sub(1))
     }
     fn fit(&mut self, w: f32, h: f32, zoom: u16, tail: f32) {
-        let column = w.min((w * 0.36).clamp(640., 860.)) * zoom as f32 / 100.;
+        // WebKit sizes the column in viewport units, then clamps it to
+        // the available stage. Reserve a track only on an overflowing axis.
+        let base = (w * 0.36).clamp(640., 860.);
+        let column_at = |width: f32| width.min(base) * zoom as f32 / 100.;
+        let total = column_at(w) * self.edges.last().copied().unwrap_or(0.) + tail;
+        let w = if total > h - if column_at(w) > w { 12. } else { 0. } {
+            w - 12.
+        } else {
+            w
+        };
+        let column = column_at(w);
+        let h = if column > w { h - 12. } else { h };
         if self.column == column && self.width == w && self.height == h && self.tail == tail {
             return;
         }
@@ -74,26 +86,56 @@ impl Layout {
         } else {
             self.resume
         };
-        let ratio = column / self.column.max(1.);
+        let scroll_left = (self.column - self.width).max(0.) * 0.5 - self.pan;
         self.column = column;
         self.width = w;
         self.height = h;
         self.tail = tail;
         self.y = (anchor * self.total() - h * 0.35).clamp(0., self.limit());
-        self.pan_by(self.pan * (ratio - 1.));
+        self.pan = (column - w).max(0.) * 0.5 - scroll_left;
+        self.pan_by(0.);
     }
     fn pan_by(&mut self, delta: f32) {
         let over = ((self.column - self.width) * 0.5).max(0.);
         self.pan = (self.pan + delta).clamp(-over, over)
     }
 }
+/// The strip paints only nearby pages. Present its full extent to GPUI's
+/// scrollbar and consume a drag at the next frame without laying out a huge list.
+#[derive(Clone)]
+struct StripScroll {
+    viewport: Size<Pixels>,
+    content: Size<Pixels>,
+    offset: gpui::Point<Pixels>,
+    pending: Rc<Cell<Option<gpui::Point<Pixels>>>>,
+}
+impl ScrollbarHandle for StripScroll {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        Bounds::new(gpui::point(px(0.), px(0.)), self.viewport)
+    }
+    fn content_size(&self) -> Size<Pixels> {
+        self.content
+    }
+    fn offset(&self) -> gpui::Point<Pixels> {
+        self.offset
+    }
+    fn set_offset(&self, offset: gpui::Point<Pixels>) {
+        self.pending.set(Some(offset));
+    }
+}
+
 pub struct Strip {
     pub back: Page,
     pub owns_fullscreen: bool,
     layout: Layout,
+    request: Option<CancelFlag>,
+    resume: bool,
+    quality: Option<Task<()>>,
+    improve: Vec<String>,
     zoom: u16,
     pinch: f32,
     scrolling: Option<Transition>,
+    seek: Rc<Cell<Option<gpui::Point<Pixels>>>>,
     fading: Option<Transition>,
     hide_timer: Option<Task<()>>,
     last_move: Instant,
@@ -133,9 +175,14 @@ impl Strip {
             back: Library,
             owns_fullscreen: false,
             layout: Layout::default(),
+            request: None,
+            resume: false,
+            quality: None,
+            improve: vec![],
             zoom: 100,
             pinch: 100.,
             scrolling: None,
+            seek: Default::default(),
             fading: None,
             hide_timer: None,
             last_move: Instant::now(),
@@ -149,7 +196,16 @@ impl Strip {
         }
     }
     pub fn close(&mut self) {
+        self.quality = None;
+        self.improve.clear();
+        self.close_chapter();
+    }
+    fn close_chapter(&mut self) {
+        if let Some(request) = self.request.take() {
+            request.cancel();
+        }
         self.scrolling = None;
+        self.seek = Default::default();
         self.hide_timer = None;
         self.save_timer = None;
         self.fading = None;
@@ -177,31 +233,129 @@ impl Strip {
 }
 
 impl Point {
-    pub fn open_strip(&mut self, id: String, key: String, pages: Vec<PathBuf>, edges: Vec<f32>) {
+    pub fn begin_reading(&mut self, id: String, key: String) {
         self.flush_reader();
-        self.strip.close();
+        self.prepare_reader(id, key);
+        self.request_pages();
+    }
+
+    pub(super) fn prepare_reader(&mut self, id: String, key: String) {
+        let continuing = self.page == Reader && self.book == id;
+        if continuing {
+            self.strip.close_chapter();
+        } else {
+            self.strip.close();
+        }
+        self.strip.resume = !continuing;
         self.book = id;
         self.chapter = key;
-        self.pages = pages;
+        self.pages.clear();
+        self.index = 0;
         let progress = self.db.reading_of(&self.book);
         self.strip.zoom = resolve_look(progress.and_then(|p| p.prefs.zoom)).zoom;
-        let start = start_place(
-            &[(&self.chapter, self.pages.len())],
-            progress,
-            Some(&self.chapter),
-        )
-        .unwrap();
-        self.index = if self.page == Reader { 0 } else { start.page };
-        self.strip.layout.resume = if self.page == Reader {
-            0.
-        } else if start.scroll > 0. {
-            start.scroll
-        } else {
-            edges[self.index] / edges.last().unwrap()
-        };
-        self.strip.layout.edges = edges;
         self.strip.last_move = Instant::now();
         self.go(Reader);
+    }
+    fn request_pages(&mut self) {
+        let request = CancelFlag::new();
+        if let Some(older) = self.strip.request.replace(request.clone()) {
+            older.cancel();
+        }
+        if self
+            .tx
+            .try_send((
+                Command::Read(self.book.clone(), self.chapter.clone()),
+                request,
+            ))
+            .is_err()
+        {
+            self.strip.request = None;
+        }
+    }
+    pub fn receive_pages(
+        &mut self,
+        request: CancelFlag,
+        pages: Vec<PathBuf>,
+        edges: Vec<f32>,
+        cx: &mut App,
+    ) {
+        if self.page != Reader
+            || !self
+                .strip
+                .request
+                .as_ref()
+                .is_some_and(|r| r.same(&request))
+        {
+            return;
+        }
+        self.strip.request = None;
+        self.strip.release(cx);
+        self.show_pages(pages, edges);
+    }
+    pub(super) fn show_pages(&mut self, pages: Vec<PathBuf>, edges: Vec<f32>) {
+        let replacing = !self.pages.is_empty();
+        let previous = self.strip.layout.fraction();
+        self.strip.layout = Layout::default();
+        self.pages = pages;
+        self.strip.saved = None;
+        self.strip.scrolling = None;
+        if self.pages.is_empty() {
+            return;
+        }
+        if replacing {
+            self.strip.layout.resume = previous;
+        } else if self.strip.resume
+            && let Some(start) = start_place(
+                &[(&self.chapter, self.pages.len())],
+                self.db.reading_of(&self.book),
+                Some(&self.chapter),
+            )
+        {
+            self.index = start.page;
+            self.strip.layout.resume = if start.scroll > 0. {
+                start.scroll
+            } else {
+                edges[self.index] / edges.last().unwrap()
+            };
+        }
+        self.strip.layout.edges = edges;
+    }
+
+    /// Files may be swapped in place while the reader is open. Keep the old
+    /// frame until the new dimensions arrive and then invalidate its assets.
+    pub fn reader_library_changed(&mut self, old: &LibraryDb, cx: &mut App) {
+        let before = old.find(&self.book);
+        let after = self.db.find(&self.book);
+        let Some(book) = after.filter(|b| !b.chapters.is_empty()) else {
+            self.strip.close();
+            self.strip.release(cx);
+            self.pages.clear();
+            return;
+        };
+        let Some(chapter) = book.chapter(&self.chapter) else {
+            let index = before
+                .and_then(|b| b.chapters.iter().position(|c| c.key == self.chapter))
+                .unwrap_or(0)
+                .min(book.chapters.len() - 1);
+            let key = book.chapters[index].key.clone();
+            self.prepare_reader(self.book.clone(), key);
+            self.request_pages();
+            return;
+        };
+        if before
+            .and_then(|b| b.chapter(&self.chapter))
+            .is_none_or(|c| {
+                (c.downloaded_at, c.bytes, c.pages, c.quality)
+                    != (
+                        chapter.downloaded_at,
+                        chapter.bytes,
+                        chapter.pages,
+                        chapter.quality,
+                    )
+            })
+        {
+            self.request_pages();
+        }
     }
     pub fn flush_reader(&mut self) {
         let layout = &self.strip.layout;
@@ -242,6 +396,12 @@ impl Point {
     }
     fn tick_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let layout = &mut self.strip.layout;
+        if let Some(offset) = self.strip.seek.take() {
+            self.strip.scrolling = None;
+            layout.y = (-f32::from(offset.y)).clamp(0., layout.limit());
+            layout.pan = (layout.column - layout.width).max(0.) * 0.5 + f32::from(offset.x);
+            layout.pan_by(0.);
+        }
         if let Some(scroll) = &self.strip.scrolling {
             layout.y = scroll.sample().clamp(0., layout.limit());
             if layout.y == scroll.to || scroll.since.elapsed().as_secs_f32() >= scroll.seconds {
@@ -469,60 +629,65 @@ fn control(
 impl Point {
     fn reading_settings(&self, w: f32, h: f32, cx: &Context<Self>) -> Div {
         let pinned = self.settings.reader_bars_always;
-        let line = |name: &'static str| {
-            row()
-                .w_full()
-                .py_4()
-                .justify_between()
-                .border_b_1()
-                .border_color(rgb(THIRD))
-                .when(w <= 700., |el| el.flex_col().items_start())
-                .child(
-                    div()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name),
-                )
-        };
-        let field_width = if w <= 700. { w - 40. } else { 300. };
+        let field_width = if w <= 700. { 440. } else { 300. };
         let field = row()
             .w(px(field_width))
-            .gap_2()
-            .rounded_xl()
-            .bg(rgb(DARK))
-            .h(px(42.))
-            .px_3()
-            .child(icon("zoom-in", INK, 15.))
+            .gap_0()
+            .rounded(px(8.))
+            .bg(rgb(SUB))
+            .border_1()
+            .border_color(rgb(if self.strip.zoom_menu { INK } else { 0x5a4739 }))
+            .h(px(31.))
+            .pl(px(11.))
+            .child(icon("zoom-in", 0x817f7f, 15.))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .pl(px(12.))
+                    .pr(px(8.))
                     .debug_selector(|| "reader-zoom-box".into())
                     .child(
                         Input::new(&self.strip.zoom_box)
                             .appearance(false)
-                            .text_color(rgb(INK))
-                            .px_0(),
+                            .h(px(29.))
+                            .p_0()
+                            .text_size(px(12.76))
+                            .line_height(px(16.))
+                            .text_color(rgb(INK)),
                     ),
             )
             .child(
                 row()
                     .id("reader-zoom-toggle")
                     .debug_selector(|| "reader-zoom-toggle".into())
-                    .h_full()
+                    .w(px(32.))
+                    .h(px(29.))
+                    .justify_center()
                     .cursor_pointer()
-                    .child(icon("chevron-down", INK, 15.))
+                    .tooltip(|w, cx| {
+                        gpui_component::tooltip::Tooltip::new("Zoom choices").build(w, cx)
+                    })
+                    .child(icon(
+                        if self.strip.zoom_menu {
+                            "chevron-up"
+                        } else {
+                            "chevron-down"
+                        },
+                        0x817f7f,
+                        15.,
+                    ))
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.strip.zoom_menu ^= true;
                         cx.notify()
                     })),
             );
         let mut segment = row()
-            .gap_0()
+            .gap(px(3.))
             .bg(rgb(DARK))
             .rounded_full()
-            .p_1()
-            .w(px(field_width));
+            .p(px(3.))
+            .w_full();
         for (v, name, id) in [
             (false, "Hide while reading", "reader-bars-auto"),
             (true, "Always show", "reader-bars-always"),
@@ -534,73 +699,56 @@ impl Point {
                     s.strip.fading = None;
                     s.save()
                 })
-                .px_2()
+                .px(px(10.))
+                .h(px(29.))
                 .flex_1()
-                .text_size(px(13.))
+                .text_size(px(14.5))
                 .whitespace_nowrap()
                 .debug_selector(move || id.into())
-                .when(v != pinned, |el| el.bg(rgb(DARK))),
-            );
-        }
-        let mut body = col()
-            .relative()
-            .w_full()
-            .max_w(px(680.))
-            .px(px(20.))
-            .gap_0()
-            .child(
-                row()
-                    .gap(px(14.))
-                    .pt_4()
-                    .pb(px(18.))
-                    .child(control(
-                        "reader-settings-close",
-                        "arrow-left",
-                        false,
-                        false,
-                        cx,
-                        Self::close_reading_settings,
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(21.))
-                            .text_color(white())
-                            .font_weight(FontWeight::BOLD)
-                            .child("Reading settings"),
-                    ),
+                .when(v == pinned, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .when(v != pinned, |el| el.bg(rgb(DARK)).text_color(rgb(0x817f7f))),
             )
-            .child(line("Zoom").child(field))
-            .child(line("Controls").child(segment));
+        }
+        let mut body = col().relative().w_full().max_w(px(680.)).px(px(20.)).gap_0()
+            .child(row().gap(px(14.)).pt(px(16.)).pb(px(18.))
+                .child(control("reader-settings-close","arrow-left",false,false,cx, Self::close_reading_settings))
+                .child(div().font_family(PIXEL).text_size(px(18.85)).line_height(px(22.))
+                    .text_color(white()).child("Reading settings")))
+            .child(setting_field("Zoom", "Fit page suits the window: the full width of a phone, a comfortable column on a big screen. Pick a percentage to make it smaller or larger. Ctrl and the mouse wheel, or + and -, also zoom.",
+                row().w_full().justify_end().child(field)))
+            .child(setting_field("Controls","The bars with the chapter, the settings and your place can hide while you read, or stay on the screen.",segment));
         if self.strip.zoom_menu {
             let mut menu = col()
                 .id("zoom-list")
                 .overflow_y_scroll()
-                .absolute()
-                .top(px(if w <= 700. { 178. } else { 140. }))
-                .right(px(20.))
-                .w(px(field_width))
-                .max_h(px(h * 0.5))
-                .p_1()
-                .bg(rgb(DARK))
-                .rounded_xl()
-                .border_1()
-                .border_color(rgb(SUB))
-                .shadow_lg()
-                .gap_0()
+                .w_full()
+                .max_h(px((h * 0.5 - 14.).min(h - 160.)))
+                .gap(px(2.))
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                     s.strip.zoom_menu = false;
                     cx.notify()
                 }));
             for z in [100, 25, 50, 75, 90, 125, 150, 200, 300, 400, 500] {
+                if z == 25 {
+                    menu = menu.child(
+                        div()
+                            .flex_none()
+                            .h(px(1.))
+                            .my(px(5.))
+                            .mx(px(6.))
+                            .bg(rgb(THIRD)),
+                    );
+                }
                 menu = menu.child(
                     row()
                         .id(("reader-zoom", z as usize))
                         .debug_selector(move || format!("reader-zoom-{z}"))
-                        .h(px(36.))
+                        .h(px(35.))
+                        .w_full()
                         .flex_none()
-                        .px_3()
+                        .px(px(12.))
                         .cursor_pointer()
-                        .rounded_lg()
+                        .rounded(px(13.))
                         .when(z == self.strip.zoom, |el| el.bg(rgb(THIRD)))
                         .hover(|el| el.bg(rgb(SUB)))
                         .child(zoom_choice(z).label())
@@ -613,13 +761,22 @@ impl Point {
                         })),
                 )
             }
-            body = body.child(menu)
+            body = body.child(menu_in(
+                menu_surface()
+                    .absolute()
+                    .right(px(20.))
+                    .w(px(field_width))
+                    .child(menu),
+                "reader-zoom-open",
+                135.,
+                self.settings.animations,
+            ))
         }
         col().size_full().bg(rgb(BG)).items_center().child(body)
     }
     fn chapter_menu(&self, w: f32, h: f32, cx: &Context<Self>) -> Div {
         let count = self.db.find(&self.book).map_or(0, |b| b.chapters.len());
-        let width = 260_f32.min(w - 12.);
+        let width = 220_f32.min(w - 12.);
         let list = uniform_list(
             "reader-chapters",
             count,
@@ -634,16 +791,18 @@ impl Point {
                         row()
                             .id(("reader-chapter", i))
                             .debug_selector(move || format!("reader-chapter-{i}"))
-                            .h(px(38.))
-                            .px_3()
+                            .h(px(35.))
+                            .mb(px(2.))
+                            .w_full()
+                            .px(px(12.))
                             .justify_between()
-                            .rounded_lg()
+                            .rounded(px(13.))
                             .cursor_pointer()
                             .when(s.chapter == chapter.key, |r| r.bg(rgb(THIRD)))
                             .hover(|r| r.bg(rgb(SUB)))
                             .child(div().truncate().child(chapter_label(chapter)))
                             .when(progress.is_some_and(|p| p.is_read(&chapter.key)), |r| {
-                                r.child(icon("check", INK, 14.))
+                                r.child(icon("check", 0x7fd18b, 14.))
                             })
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.select_chapter(i);
@@ -654,7 +813,7 @@ impl Point {
             }),
         )
         .track_scroll(&self.strip.menu)
-        .h(px((count as f32 * 38.).min(h * 0.6)))
+        .h(px((count as f32 * 37. - 2.).min(h * 0.6 - 14.)))
         .w_full();
         div()
             .absolute()
@@ -670,21 +829,22 @@ impl Point {
                         cx.notify()
                     })),
             )
-            .child(
-                div()
+            .child(menu_in(
+                menu_surface()
                     .absolute()
-                    .left(px((w - width) / 2.))
+                    .left(px((w - width) * 0.5))
                     .w(px(width))
-                    .top(px(54.))
-                    .occlude()
-                    .p_1()
-                    .bg(rgb(DARK))
-                    .border_1()
-                    .border_color(rgb(SUB))
-                    .rounded_xl()
-                    .shadow_lg()
-                    .child(list),
-            )
+                    .child(list)
+                    .when(count as f32 * 37. > h * 0.6 - 12., |el| {
+                        el.pr(px(18.))
+                            .child(div().absolute().inset_0().child(styled_scrollbar(
+                                Scrollbar::vertical(&self.strip.menu).id("reader-chapter-scroll"),
+                            )))
+                    }),
+                "reader-chapter-open",
+                55.,
+                self.settings.animations,
+            ))
     }
     fn end_card(&self, label: &str, cx: &Context<Self>) -> Div {
         let chapter = |next| {
@@ -697,13 +857,15 @@ impl Point {
             .justify_center()
             .flex_wrap()
             .gap(px(10.))
-            .mt_3()
+            .mt(px(12.))
             .when_some(chapter(false), |r, prev| {
                 r.child(
                     button_base(cx, "reader-prev-chapter", false, |s, _| {
                         s.step_chapter(false)
                     })
-                    .gap_2()
+                    .gap(px(8.))
+                    .h(px(38.))
+                    .text_size(px(14.5))
                     .child(icon("arrow-left", INK, 16.))
                     .child(format!("Previous · {prev}")),
                 )
@@ -712,7 +874,9 @@ impl Point {
                 if let Some(n) = &next {
                     r.child(
                         button_base(cx, "reader-next-chapter", true, |s, _| s.step_chapter(true))
-                            .gap_2()
+                            .gap(px(8.))
+                            .h(px(38.))
+                            .text_size(px(14.5))
                             .child(format!("Next · {n}"))
                             .child(icon("arrow-right", DARK, 16.)),
                     )
@@ -720,7 +884,9 @@ impl Point {
                     r.child(
                         button_base(cx, "reader-end-back", false, |s, _| s.go(s.strip.back))
                             .debug_selector(|| "reader-end-back".into())
-                            .gap_2()
+                            .gap(px(8.))
+                            .h(px(38.))
+                            .text_size(px(14.5))
                             .child(icon("arrow-left", INK, 16.))
                             .child("Back to your library"),
                     )
@@ -729,16 +895,18 @@ impl Point {
         col()
             .absolute()
             .left_0()
-            .right_0()
+            .w(px(self.strip.layout.width))
             .top(px(self.strip.layout.total() - self.strip.layout.y))
             .occlude()
-            .gap_1()
+            .gap(px(4.))
             .pt(px(56.))
             .items_center()
             .child(
                 div()
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::BOLD)
+                    .font_family(PIXEL)
+                    .text_size(px(18.125))
+                    .line_height(px(22.))
+                    .mb(px(10.))
                     .text_color(white())
                     .child(format!("End of {label}")),
             )
@@ -746,6 +914,8 @@ impl Point {
                 el.child(
                     div()
                         .text_color(rgb(0x817f7f))
+                        .line_height(px(17.))
+                        .mb(px(14.))
                         .child("That was the last downloaded chapter."),
                 )
             })
@@ -785,7 +955,8 @@ impl Point {
             .child(
                 div()
                     .truncate()
-                    .text_size(px(16.))
+                    .text_size(px(14.5))
+                    .line_height(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label),
             )
@@ -862,13 +1033,15 @@ impl Point {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(15.))
+                            .text_size(px(13.775))
+                            .line_height(px(16.))
                             .font_weight(FontWeight::BOLD)
                             .child(title),
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(12.325))
+                            .line_height(px(15.))
                             .text_color(rgb(0x817f7f))
                             .child(format!(
                                 "{}%",
@@ -878,11 +1051,165 @@ impl Point {
             );
         [header, footer]
     }
+    /// Older downloads lack a quality tag. Inspect their headers once on a
+    /// background thread, without holding up the first visible page. The task
+    /// belongs to this reading session and is dropped when leaving the book.
+    fn inspect_quality(&mut self, cx: &mut Context<Self>) {
+        if self.strip.quality.is_some()
+            || self
+                .db
+                .reading_of(&self.book)
+                .is_some_and(|p| p.prefs.hide_small_banner)
+        {
+            return;
+        }
+        let Some(book) = self.db.find(&self.book) else {
+            return;
+        };
+        let id = book.id.clone();
+        let chapters = book.chapters.clone();
+        let files = service::files(&service::paths(), &self.settings);
+        let pending = cx.background_executor().spawn(async move {
+            mangapoint_desktop_core::reading::improvable(&files, &id, &chapters)
+        });
+        self.strip.quality = Some(cx.spawn(async move |view, cx| {
+            let keys = pending.await;
+            if !keys.is_empty() {
+                let _ = view.update(cx, |s, cx| {
+                    s.strip.improve = keys;
+                    cx.notify()
+                });
+            }
+        }));
+    }
+    fn quality_banner(&self, w: f32, cx: &Context<Self>) -> Div {
+        let width = (w * 0.94).min(760.);
+        row()
+            .absolute()
+            .bottom(px(18.))
+            .left(px((w - width) * 0.5))
+            .w(px(width))
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(13.))
+            .bg(rgba(0xe3b3411a))
+            .border_1()
+            .border_color(rgba(0xe3b34166))
+            .px(px(14.))
+            .py(px(10.))
+            .child(icon("info", INK, 16.).flex_none())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(14.36))
+                    .line_height(px(17.))
+                    .child(mangapoint_desktop_core::reading::SMALL_PAGES_BANNER),
+            )
+            .child(
+                button_base(cx, "reader-banner-download", true, |s, _| {
+                    let keys = std::mem::take(&mut s.strip.improve);
+                    s.redownload_original(&keys);
+                })
+                .debug_selector(|| "reader-banner-download".into())
+                .gap(px(8.))
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(icon("download", DARK, 15.))
+                .child("Download again"),
+            )
+            .child(
+                button_base(cx, "reader-banner-dismiss", false, |s, _| {
+                    s.strip.improve.clear();
+                    s.db.with_reading(&s.book, |p| p.prefs.hide_small_banner = true);
+                    s.strip.saved = None;
+                    s.flush_reader();
+                })
+                .debug_selector(|| "reader-banner-dismiss".into())
+                .bg(transparent_black())
+                .w(px(47.))
+                .px_0()
+                .tooltip(|w, cx| {
+                    gpui_component::tooltip::Tooltip::new("Close this note").build(w, cx)
+                })
+                .child(icon("x", INK, 15.)),
+            )
+    }
+    fn gone(&self, removed: bool, cx: &Context<Self>) -> Div {
+        let (title, text) = if removed {
+            (
+                "This series is not in your library any more",
+                "It was removed while you were reading it.",
+            )
+        } else {
+            (
+                "Nothing downloaded to read",
+                "Every chapter of this series was deleted from this computer.",
+            )
+        };
+        col()
+            .bg(black())
+            .size_full()
+            .justify_center()
+            .items_center()
+            .child(illustrations::idle(self.sprite_time()))
+            .child(div().font_family(PIXEL).text_size(px(16.)).child(title))
+            .child(div().text_color(rgb(0x817f7f)).child(text))
+            .child(
+                button_base(cx, "reader-gone-back", true, move |s, _| {
+                    s.go(if removed { Library } else { s.strip.back })
+                })
+                .debug_selector(|| "reader-gone-back".into())
+                .gap_2()
+                .child(icon("arrow-left", DARK, 16.))
+                .child("Back"),
+            )
+    }
+    fn chapter_placeholder(&self, label: &str, window: &mut Window, cx: &Context<Self>) -> Div {
+        let base = col().absolute().inset_0().justify_center().items_center();
+        if self.strip.request.is_some() {
+            if self.settings.animations == library::Animations::Clean {
+                window.request_animation_frame();
+            }
+            return base
+                .debug_selector(|| "reader-opening".into())
+                .child(illustrations::loader(self.sprite_time(), 120.))
+                .child(format!("Opening {label}…"));
+        }
+        base.justify_start()
+            .pt(px(56.))
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .text_color(white())
+                    .font_weight(FontWeight::BOLD)
+                    .child(format!("{label} could not be opened")),
+            )
+            .child(
+                div()
+                    .text_color(rgb(0x817f7f))
+                    .child("Its files could not be read from this computer."),
+            )
+            .child(
+                button_base(cx, "reader-retry", false, |s, _| s.request_pages())
+                    .debug_selector(|| "reader-retry".into())
+                    .mt(px(14.))
+                    .gap_2()
+                    .child(icon("rotate-cw", INK, 16.))
+                    .child("Try again"),
+            )
+    }
     pub fn reader(&mut self, w: f32, h: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let book = self.db.find(&self.book);
+        if book.is_none_or(|b| b.chapters.is_empty()) {
+            return self.gone(book.is_none(), cx);
+        }
         let last = self.adjacent(true).is_none();
-        let tail = if last { 274. } else { 248. } + if w < 400. { 44. } else { 0. };
+        let tail = if last { 289. } else { 254. } + if w < 400. { 44. } else { 0. };
         self.strip.layout.fit(w, h, self.strip.zoom, tail);
         self.tick_reader(window, cx);
+        self.inspect_quality(cx);
         if self.ui.reader_options {
             return self.reading_settings(w, h, cx);
         }
@@ -897,8 +1224,12 @@ impl Point {
         let l = &self.strip.layout;
         let mut stage = div()
             .id("reader-stage")
+            .debug_selector(|| "reader-stage".into())
             .absolute()
-            .inset_0()
+            .top_0()
+            .left_0()
+            .w(px(l.width))
+            .h(px(l.height))
             .overflow_hidden()
             .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
                 let delta = e.delta.pixel_delta(px(60.));
@@ -935,7 +1266,7 @@ impl Point {
                 img(path.clone())
                     .absolute()
                     .top(px(top))
-                    .left(px(((w - l.column) / 2. + l.pan).round()))
+                    .left(px(((l.width - l.column) / 2. + l.pan).round()))
                     .w(px(l.column))
                     .h(px(bottom - top))
                     .bg(rgb(0x0c0c0c))
@@ -947,12 +1278,25 @@ impl Point {
                             .items_center()
                             .justify_center()
                             .bg(rgb(DARK))
-                            .child("This page could not be opened.")
+                            .gap(px(10.))
+                            .text_color(rgb(0x817f7f))
+                            .border_1()
+                            .border_color(rgb(THIRD))
+                            .child(icon("triangle-alert", 0x817f7f, 20.))
+                            .child(format!("Page {} could not be shown.", i + 1))
                             .child(
-                                div()
+                                row()
                                     .id(("retry-page", i))
+                                    .debug_selector(move || format!("reader-retry-page-{i}"))
+                                    .rounded_full()
+                                    .px_4()
+                                    .h(px(34.))
+                                    .bg(rgb(THIRD))
+                                    .text_color(rgb(INK))
+                                    .text_size(px(13.))
                                     .cursor_pointer()
-                                    .child("Try again")
+                                    .child(icon("rotate-cw", INK, 14.))
+                                    .child("Retry")
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         ImageSource::from(path.clone()).remove_asset(cx);
@@ -970,8 +1314,24 @@ impl Point {
             .bg(black())
             .on_mouse_move(cx.listener(|s, _, _, cx| s.show_controls(true, cx)))
             .child(stage);
-        if l.total() - l.y < h {
-            root = root.child(self.end_card(&label, cx))
+        if self.pages.is_empty() {
+            root = root.child(self.chapter_placeholder(&label, window, cx));
+        } else {
+            if l.total() - l.y < l.height {
+                root = root.child(self.end_card(&label, cx))
+            }
+            let over = (l.column - l.width).max(0.);
+            if l.limit() > 0. || over > 0. {
+                let handle = StripScroll {
+                    viewport: size(px(w), px(h)),
+                    content: size(px(w + over), px(h + l.limit())),
+                    offset: gpui::point(px(l.pan - over * 0.5), px(-l.y)),
+                    pending: self.strip.seek.clone(),
+                };
+                root = root.child(div().absolute().inset_0().child(styled_scrollbar(
+                    Scrollbar::new(&handle).id("reader-scrollbar"),
+                )));
+            }
         }
         let alpha = self
             .strip
@@ -987,6 +1347,9 @@ impl Point {
         }
         if alpha > 0. {
             root = root.children(self.bars(alpha, label, title, cx))
+        }
+        if !self.strip.improve.is_empty() {
+            root = root.child(self.quality_banner(w, cx));
         }
         if self.ui.reader_chapters {
             root = root.child(self.chapter_menu(w, h, cx))
@@ -1014,9 +1377,9 @@ mod tests {
         assert_eq!(layout.column, 1600.);
         assert!((layout.fraction() - 0.5).abs() < 0.00001);
         layout.pan_by(10000.);
-        assert_eq!(layout.pan, 288.);
+        assert_eq!(layout.pan, 294.);
         layout.fit(560., 780., 100, 250.);
-        assert_eq!(layout.column, 560.);
+        assert_eq!(layout.column, 548.);
         assert_eq!(layout.pan, 0.);
         assert!((layout.fraction() - 0.5).abs() < 0.00001);
     }

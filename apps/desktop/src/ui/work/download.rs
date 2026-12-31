@@ -583,20 +583,7 @@ pub fn redownload_original(state: AppState, series_id: &str, keys: Vec<String>) 
     let Some(series) = state.library.peek().find(series_id).cloned() else {
         return;
     };
-    let (mut requests, mut plan) = (Vec::new(), Vec::new());
-    for key in keys {
-        let Some(c) = series.chapter(&key) else { continue };
-        if matches!(c.source_id.as_str(), "" | "import" | "sample") {
-            continue;
-        }
-        requests.push(pipeline::ChapterRequest {
-            number: c.number,
-            name: c.name.clone(),
-            key: Some(c.key.clone()),
-            options: vec![pipeline::ChapterRef { source_id: c.source_id.clone(), chapter_id: c.chapter_id }],
-        });
-        plan.push(c.key.clone());
-    }
+    let (requests, plan) = mangapoint_desktop_core::reading::original_requests(&series, &keys);
     if requests.is_empty() {
         state.error("These chapters did not come from a source, so they cannot be downloaded again.");
         return;

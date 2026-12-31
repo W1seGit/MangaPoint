@@ -439,7 +439,10 @@ impl Point {
                         self.go(Library);
                     }
                 }
-                self.db = db;
+                let old = std::mem::replace(&mut self.db, db);
+                if self.page == Reader {
+                    self.reader_library_changed(&old, cx);
+                }
                 self.refresh_saved_chapters();
                 if self.page == Export && self.export_book().is_none() {
                     self.open_plan()
@@ -594,7 +597,7 @@ impl Point {
                         cover.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes)));
                 }
             }
-            Event::Pages(id, key, pages, edges) => self.open_strip(id, key, pages, edges),
+            Event::Pages(request, pages, edges) => self.receive_pages(request, pages, edges, cx),
             Event::Status(msg) => self.status = msg,
             Event::Finished(result) => {
                 self.busy = false;
@@ -726,12 +729,8 @@ impl Point {
             }
             return;
         }
-        if self.downloading
-            && let Command::Read(id, key) = job
-        {
-            let _ = self
-                .tx
-                .try_send((Command::ReadDuringDownload(id, key), CancelFlag::new()));
+        if let Command::Read(id, key) = job {
+            self.begin_reading(id, key);
             return;
         }
         if self.busy {
@@ -816,6 +815,10 @@ impl Point {
 }
 fn init_ui(cx: &mut App) {
     gpui_component::init(cx);
+    // Match the Linux reference at 1x. LCD subpixel rendering introduces
+    // visible colour edges in the small white pixel-font headings.
+    #[cfg(target_os = "linux")]
+    cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
     gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
     let theme = gpui_component::Theme::global_mut(cx);
     theme.font_family = "Inter".into();

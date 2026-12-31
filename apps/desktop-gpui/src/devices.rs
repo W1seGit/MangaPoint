@@ -343,28 +343,6 @@ impl Point {
         )
     }
 }
-fn help(name: &'static str, tip: &'static str) -> Stateful<Div> {
-    div()
-        .id(name)
-        .flex_none()
-        .child(icon("circle-help", MUTED, 15.))
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-}
-fn field(name: &'static str, tip: &'static str, control: impl IntoElement) -> Div {
-    row()
-        .min_h(px(66.))
-        .py(px(12.))
-        .gap(px(28.))
-        .child(
-            row()
-                .flex_1()
-                .min_w(px(104.))
-                .gap(px(6.))
-                .child(div().min_w_0().child(name))
-                .child(help(name, tip)),
-        )
-        .child(div().w(px(440.)).min_w_0().child(control))
-}
 fn dimensions(e: &Editor, cx: &Context<Point>) -> Div {
     let input_width = |i: usize| {
         (e.size[i].read(cx).value().len() as f32 * 13.5 + 48. + if i == 2 { 20. } else { 0. })
@@ -478,7 +456,7 @@ fn dimensions(e: &Editor, cx: &Context<Point>) -> Div {
                 )
                 .child(size(1))
                 .child(div().ml(px(14.)).child(size(2)))
-                .child(div().ml(px(6.)).child(help(
+                .child(div().ml(px(6.)).child(field_help(
                     "ppi",
                     "Screen width and height in inches times density give the page size in pixels.",
                 ))),
@@ -679,21 +657,21 @@ impl Point {
         let info = device_profiles::known_info(&e.id);
         let setup = &e.draft.setup;
         let mut view=col().gap_0().child(chips).child(dimensions(e,cx))
-            .child(field("Color screen","A color reader can keep color pages in EPUB and CBZ. XTC and XTCH are always gray.",
+            .child(setting_field("Color screen","A color reader can keep color pages in EPUB and CBZ. XTC and XTCH are always gray.",
                 segment(cx,["No color","Color"],[!e.draft.color,e.draft.color],false,|d,i|d.color=i==1)))
-            .child(field("File formats","The file types this reader opens. Type one and press Enter, or pick from the list.",tags(e,cx)));
+            .child(setting_field("File formats","The file types this reader opens. Type one and press Enter, or pick from the list.",tags(e,cx)));
         if let Some(info) = info
             && !info.note.is_empty()
         {
             view = view.child(div().text_sm().text_color(rgb(MUTED)).child(info.note))
         }
         view = view
-            .child(field(
+            .child(setting_field(
                 "Firmware",
                 "What the reader runs. It decides which file types it can open.",
                 firmware(e, info.is_none_or(|i| i.crosspoint), cx),
             ))
-            .child(field(
+            .child(setting_field(
                 "Export method",
                 "Pick every way you can send files to this reader. Choose one when exporting.",
                 segment(
@@ -714,7 +692,7 @@ impl Point {
         if setup.wifi {
             let url = setup.wifi_url.clone();
             view=view.child(div().text_sm().text_color(rgb(0xefbc85)).child("Wi-Fi is not recommended. The files can be very large, the reader takes them very slowly (a whole series can take an hour or more), and sending too much at once can freeze the reader. It has not been tested much, so use it at your own risk. USB, or the reader's SD card in your computer, is much safer."))
-                .child(field("Reader address","Enter the address the reader shows when Wi-Fi file transfer is on.",
+                .child(setting_field("Reader address","Enter the address the reader shows when Wi-Fi file transfer is on.",
                     row().child(div().flex_1().min_w_0().child(Input::new(&e.address))).child(
                         button(cx,"Test",false,move|s,_|if let Some(url)=&url{s.send(Command::CheckWifi(url.clone()),"Looking…")})
                         .when(self.busy||setup.wifi_url.is_none(),|v|v.opacity(0.45)))));
@@ -770,7 +748,7 @@ impl Point {
                 .child(icon("check", DARK, 16.))
                 .child("Save"),
             );
-        view.child(field(
+        view.child(setting_field(
             "Folder on the reader",
             "Files go into this folder on the reader. It is made if it is not there.",
             div()

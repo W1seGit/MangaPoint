@@ -3,7 +3,6 @@
 //! fetched by the web view, see `pages`). All of it blocks, so it is called
 //! from a thread of its own.
 
-use crate::logic;
 use library::{DownloadedChapter, LibraryFiles};
 use std::io::Read;
 use std::path::Path;
@@ -68,17 +67,7 @@ pub fn list_pages(files: &LibraryFiles, series_id: &str, chapter: &DownloadedCha
     ChapterPages { key: chapter.key.clone(), version: version_of(chapter), pages }
 }
 
-/// The chapters that were saved small and could be downloaded again at the
-/// original quality (see `logic::chapters_to_improve`).
-pub fn improvable(files: &LibraryFiles, series_id: &str, chapters: &[DownloadedChapter]) -> Vec<String> {
-    logic::chapters_to_improve(chapters, &|chapter| {
-        files
-            .page_files(series_id, &chapter.key)
-            .first()
-            .and_then(|path| head(path, 64 * 1024))
-            .is_some_and(|bytes| logic::looks_saved_small(&bytes))
-    })
-}
+pub use mangapoint_desktop_core::reading::improvable;
 
 #[cfg(test)]
 mod tests {

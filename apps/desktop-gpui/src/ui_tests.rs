@@ -1390,7 +1390,7 @@ fn failed_chapters_can_be_retried_after_an_out_of_order_save(cx: &mut TestAppCon
     });
     let sent: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|(job, _)| match job {
-            Command::Download(_, requests, _) => Some(requests.len()),
+            Command::Download { requests, .. } => Some(requests.len()),
             _ => None,
         })
         .collect();
@@ -1483,7 +1483,9 @@ fn download_preferences_and_live_progress(cx: &mut TestAppContext) {
 
 fn open_sample(s: &mut Point) {
     let edges = super::service::page_edges(&s.pages);
-    s.open_strip(s.book.clone(), s.chapter.clone(), s.pages.clone(), edges);
+    let pages = std::mem::take(&mut s.pages);
+    s.prepare_reader(s.book.clone(), s.chapter.clone());
+    s.show_pages(pages, edges);
 }
 
 fn sample(s: &mut Point, dir: &std::path::Path) {
@@ -1981,6 +1983,245 @@ fn export_preview_navigation_and_comparison(cx: &mut TestAppContext) {
     });
 }
 
+fn small_reader(s: &mut Point, dir: &std::path::Path) {
+    sample(s, dir);
+    let b = &mut s.db.series[0];
+    b.imported = None;
+    b.chapters[0].source_id = "s".into();
+    b.chapters[0].chapter_id = 48;
+    b.chapters[0].quality = Some(library::PageQuality::Save);
+    for (key, source, quality) in [
+        ("full", "s", library::PageQuality::Full),
+        ("local", "import", library::PageQuality::Save),
+        ("other", "s", library::PageQuality::Ultra),
+    ] {
+        b.chapters.push(library::DownloadedChapter {
+            key: key.into(),
+            pages: 2,
+            quality: Some(quality),
+            source_id: source.into(),
+            ..Default::default()
+        });
+    }
+    open_sample(s);
+}
+
+#[gpui::test]
+fn reader_quality_dismissal_is_saved_per_series(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            small_reader(s, dir.path());
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "reader-banner-dismiss");
+    assert!(cx.debug_bounds("reader-banner-download").is_none());
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|(request,_)| matches!(request, super::Command::Bookmark(_,_,_,_,_,p) if p.hide_small_banner)));
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            assert!(s.db.reading_of(&s.book).unwrap().prefs.hide_small_banner);
+            open_sample(s);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("reader-banner-dismiss").is_none());
+}
+
+#[gpui::test]
+fn reader_quality_can_replace_only_the_small_source_chapters(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            small_reader(s, dir.path());
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "reader-banner-download");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok()).any(|(request, _)| matches!(
+            request,
+            super::Command::Download {
+                replace: true,
+                quality: Some(library::PageQuality::Full),
+                ..
+            }
+        ))
+    );
+    assert!(cx.debug_bounds("reader-banner-dismiss").is_none());
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        let batch = s.queue.running().unwrap();
+        assert_eq!(s.page, Page::Reader);
+        assert_eq!(batch.series_id, s.book);
+        assert!(batch.replace);
+        assert_eq!(batch.quality, Some(library::PageQuality::Full));
+        assert_eq!(batch.plan, ["chapter-1", "other"]);
+        assert_eq!(batch.requests[0].options[0].chapter_id, 48);
+        assert!(!s.db.reading_of(&s.book).unwrap().prefs.hide_small_banner);
+    });
+}
+
+#[gpui::test]
+fn reader_missing_chapter_recovers_and_late_results_do_not_reopen_it(cx: &mut TestAppContext) {
+    use super::{Command, Event};
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    let pages = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            sample(s, dir.path());
+            let pages = s.pages.clone();
+            s.send(Command::Read(s.book.clone(), s.chapter.clone()), "Opening…");
+            cx.notify();
+            pages
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("reader-opening").is_some());
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Reader);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let (Command::Read(..), first) = rx.try_recv().unwrap() else {
+                panic!("missing load")
+            };
+            s.handle(Event::Pages(first, vec![], vec![0.]), cx);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "reader-retry");
+    assert!(cx.debug_bounds("reader-opening").is_some());
+    let (Command::Read(..), retry) = rx.try_recv().unwrap() else {
+        panic!("missing retry")
+    };
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let edges = super::service::page_edges(&pages);
+            assert!(retry.is_cancelled());
+            s.handle(Event::Pages(retry, pages, edges), cx);
+            assert_eq!(s.page, Page::Book);
+        })
+    });
+}
+
+#[gpui::test]
+fn reader_refreshes_changed_pages_and_handles_removed_chapters(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            sample(s, dir.path());
+            open_sample(s);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let mut db = s.db.clone();
+            db.series[0].chapters[0].bytes += 42;
+            s.handle(super::Event::Library(db), cx);
+            assert!(
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .any(|(cmd, _)| matches!(cmd, super::Command::Read(..)))
+            );
+            let mut db = s.db.clone();
+            db.series[0].chapters.clear();
+            s.handle(super::Event::Library(db), cx);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "reader-gone-back");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Book);
+}
+
+#[gpui::test]
+fn reader_scrollbar_seeks_in_the_virtual_strip(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.pages = s.pages.iter().cycle().take(60).cloned().collect();
+            s.db.series[0].chapters[0].pages = s.pages.len();
+            open_sample(s);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    let size = cx.update(|w, _| w.viewport_size());
+    assert_eq!(
+        cx.debug_bounds("reader-stage").unwrap().size.width,
+        size.width - px(12.)
+    );
+    assert!(cx.update(|_, cx| view.read(cx).index) < 5);
+    cx.simulate_click(
+        gpui::point(size.width - px(6.), size.height * 0.72),
+        Default::default(),
+    );
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).index) > 30);
+    cx.simulate_keystrokes("home");
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).index) < 5);
+}
+
+#[gpui::test]
+fn reader_controls_match_the_reference_dimensions(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            open_sample(s);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "reader-chapter-picker");
+    let row = cx.debug_bounds("reader-chapter-0").unwrap();
+    assert_eq!(row.size.width, px(206.));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    click(cx, "reader-view-button");
+    let segment = cx.debug_bounds("reader-bars-auto").unwrap();
+    assert_eq!(segment.size.height, px(29.));
+    assert!((segment.size.width - px(215.5)).abs() <= px(1.));
+    let toggle = cx.debug_bounds("reader-zoom-toggle").unwrap();
+    assert_eq!(toggle.size.width, px(32.));
+    assert_eq!(toggle.size.height, px(29.));
+    click(cx, "reader-zoom-toggle");
+    let fit = cx.debug_bounds("reader-zoom-100").unwrap();
+    assert_eq!(fit.size.width, px(286.));
+    assert_eq!(fit.size.height, px(35.));
+    assert!((fit.top() - px(142.)).abs() <= px(1.));
+    click(cx, "reader-zoom-150");
+    click(cx, "reader-settings-close");
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    let back = cx.debug_bounds("reader-end-back").unwrap();
+    assert_eq!(back.size.height, px(38.));
+    assert!(
+        (back.bottom() - cx.update(|w, _| w.viewport_size().height) + px(112.)).abs() <= px(1.)
+    );
+}
+
 #[gpui::test]
 fn reader_escape_exits_only_fullscreen_requested_by_the_reader(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -2165,6 +2406,24 @@ fn offscreen_screenshots() -> anyhow::Result<()> {
                 image.pixels().any(|p| p != image.get_pixel(0, 0)),
                 "blank {page:?} frame"
             );
+            if page == Page::Tasks {
+                // White pixel-font heading on the solid page background.
+                // Its edges must not acquire RGB fringes on Linux.
+                let mut lit = 0;
+                for y in 28..64 {
+                    for x in 36..126 {
+                        let [r, g, b, _] = image.get_pixel(x, y).0;
+                        if r.max(g).max(b) > 80 {
+                            lit += 1;
+                            assert!(
+                                r.max(g).max(b) - r.min(g).min(b) <= 12,
+                                "colour fringe on heading at {x},{y}: {r},{g},{b}"
+                            );
+                        }
+                    }
+                }
+                assert!(lit > 100, "missing Tasks title");
+            }
             image.save(output.path().join(format!("{width}-{page:?}.png")))?;
             if page == Page::Chapters {
                 cx.update(|cx| {

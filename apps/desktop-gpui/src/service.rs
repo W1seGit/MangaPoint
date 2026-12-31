@@ -71,10 +71,14 @@ pub enum Command {
     Details(String, Box<library::SeriesInfo>, Option<Vec<u8>>),
     Chapters(catalog_search::Lookup),
     ChapterTotal(String, usize, Vec<library::SavedSource>),
-    Download(String, Vec<ChapterRequest>, Option<library::PageQuality>),
+    Download {
+        title: String,
+        requests: Vec<ChapterRequest>,
+        quality: Option<library::PageQuality>,
+        replace: bool,
+    },
     StoreChapter(String, library::DownloadedChapter),
     DownloadFinished(Result<String>),
-    ReadDuringDownload(String, String),
     Export(super::export::Batch, pipeline::ExportTarget),
     ResumeExport(Option<DriveIdentity>),
     RemoveExport(String),
@@ -122,17 +126,24 @@ pub enum Event {
     InstalledSources(Vec<catalog::Source>, library::HealthDb),
     Chapters(u64, Result<catalog_search::Listing>),
     TitleInfo(u64, Box<library::SeriesInfo>, Option<Vec<u8>>),
-    Pages(String, String, Vec<PathBuf>, Vec<f32>),
+    Pages(CancelFlag, Vec<PathBuf>, Vec<f32>),
 
     Status(String),
     Finished(Result<String>),
 }
+#[cfg(test)]
 pub fn page_edges(pages: &[PathBuf]) -> Vec<f32> {
+    edges_until_cancelled(pages, &CancelFlag::new())
+}
+fn edges_until_cancelled(pages: &[PathBuf], cancel: &CancelFlag) -> Vec<f32> {
     // Measure on the worker. Layout can then find the visible pages with
     // two binary searches even for a book with thousands of pages.
     let mut edges = Vec::with_capacity(pages.len() + 1);
     edges.push(0.);
     for path in pages {
+        if cancel.is_cancelled() {
+            break;
+        }
         let (w, h) = pipeline::preview::saved_dimensions(path).unwrap_or((2, 3));
         edges.push(edges.last().unwrap() + h as f32 / w as f32);
     }
@@ -302,12 +313,12 @@ pub fn run(
                     service.emit(Event::Finished(result));
                     continue;
                 }
-                let start = matches!(job, Command::Download(..));
+                let start = matches!(job, Command::Download { .. });
                 let chapter = matches!(job, Command::StoreChapter(..));
                 let deleting = matches!(job, Command::Delete(..) | Command::DeleteChapters(..));
                 let quiet = matches!(
                     job,
-                    Command::ReadDuringDownload(..)
+                    Command::Read(..)
                         | Command::RemoveExport(..)
                         | Command::SaveQueue(..)
                         | Command::SaveLayout(..)
@@ -721,11 +732,18 @@ impl Service {
                 JsonFile::new(self.paths.library_file()).save(&self.db)?;
                 Ok(String::new())
             }
-            Command::Read(id, key) | Command::ReadDuringDownload(id, key) => {
-                let pages = files.page_files(&id, &key);
-                ensure!(!pages.is_empty(), "No pages found on disk");
-                let edges = page_edges(&pages);
-                self.emit(Event::Pages(id, key, pages, edges));
+            Command::Read(id, key) => {
+                // Header probes can touch thousands of files on a slow drive.
+                // Keep the profile writer and concurrent transfers responsive.
+                let flag = flag.clone();
+                let events = self.events.clone();
+                tokio::task::spawn_blocking(move || {
+                    let pages = files.page_files(&id, &key);
+                    let edges = edges_until_cancelled(&pages, &flag);
+                    if !flag.is_cancelled() {
+                        let _ = events.try_send(Event::Pages(flag, pages, edges));
+                    }
+                });
                 Ok(String::new())
             }
             Command::ForgetFile(id, path, delete) => {
@@ -1018,7 +1036,12 @@ impl Service {
                 }
                 Ok(String::new())
             }
-            Command::Download(title, requests, quality) => {
+            Command::Download {
+                title,
+                requests,
+                quality,
+                replace,
+            } => {
                 let client = self.client().await?;
                 let id = library::series_id(&title);
                 ensure!(
@@ -1034,6 +1057,7 @@ impl Service {
                     client,
                     files,
                     title,
+                    replace,
                     requests,
                     settings,
                     events: self.events.clone(),
@@ -1305,17 +1329,17 @@ mod tests {
                 .await?;
             s.execute(Command::Read(id.clone(), key.clone()), &flag)
                 .await?;
-            let pages = std::iter::from_fn(|| rx.try_recv().ok())
-                .find_map(|e| {
-                    if let Event::Pages(_, _, p, edges) = e {
+            let pages = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if let Event::Pages(reader, p, edges) = rx.recv().await.unwrap() {
+                        assert!(reader.same(&flag));
                         assert_eq!(edges.len(), 3);
                         assert!(edges[1] > 0. && edges[2] > edges[1]);
-                        Some(p)
-                    } else {
-                        None
+                        break p;
                     }
-                })
-                .unwrap();
+                }
+            })
+            .await?;
             assert_eq!(pages.len(), 2);
             s.execute(
                 Command::Bookmark(

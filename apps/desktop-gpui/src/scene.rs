@@ -114,6 +114,64 @@ pub fn button_base(
             cx.notify()
         }))
 }
+pub fn field_help(name: &'static str, tip: &'static str) -> Stateful<Div> {
+    div()
+        .id(name)
+        .flex_none()
+        .child(illustrations::icon("circle-help", 0x817f7f, 15.))
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip).build(window, cx))
+}
+pub fn setting_field(name: &'static str, tip: &'static str, control: impl IntoElement) -> Div {
+    row()
+        .min_h(px(66.))
+        .py(px(12.))
+        .gap(px(28.))
+        .child(
+            row()
+                .flex_1()
+                .min_w(px(104.))
+                .gap(px(6.))
+                .child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(name))
+                .child(field_help(name, tip)),
+        )
+        .child(div().w(px(440.)).min_w_0().child(control))
+}
+pub fn menu_surface() -> Div {
+    col()
+        .p(px(6.))
+        .gap(px(2.))
+        .bg(rgb(DARK))
+        .border_1()
+        .border_color(rgb(0x292929))
+        .rounded(px(18.))
+        .occlude()
+        .shadow(vec![BoxShadow {
+            inset: false,
+            color: rgba(0x00000099).into(),
+            offset: gpui::point(px(0.), px(14.)),
+            blur_radius: px(38.),
+            spread_radius: px(0.),
+        }])
+}
+
+pub fn menu_in(
+    menu: Div,
+    id: &'static str,
+    top: f32,
+    animations: library::Animations,
+) -> AnyElement {
+    if animations != library::Animations::Clean {
+        return menu.top(px(top)).into_any_element();
+    }
+    menu.with_animation(
+        id,
+        Animation::new(std::time::Duration::from_millis(160))
+            .with_easing(|t| ease(t, [0., 0., 0.58, 1.])),
+        move |el, t| el.opacity(t).top(px(top - 6. * (1. - t))),
+    )
+    .into_any_element()
+}
+
 pub fn find_series(cx: &Context<Point>) -> Stateful<Div> {
     button_base(cx, "find-series", true, |s, _| s.go(Search))
         .debug_selector(|| "find-series".into())

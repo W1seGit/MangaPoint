@@ -97,17 +97,32 @@ def walkthrough(binary, runtime, output, env):
             raise RuntimeError(f"Incomplete walkthrough: {seen}")
 
 
-def selected(env, x):
-    # The active dock item is a 50px clay circle. Sample the whole button
-    # because its dark icon can cover any individual pixel.
+def pixels_in(env, x, y, w, h):
     shot = sp.check_output(
-        ["grim", "-g", f"{x - 25},838 50x50", "-t", "ppm", "-"],
+        ["grim", "-g", f"{x},{y} {w}x{h}", "-t", "ppm", "-"],
         env=env, timeout=5,
     )
     header, pixels = shot.split(b"255\n", 1)
-    if not header.startswith(b"P6") or len(pixels) != 50 * 50 * 3:
-        raise RuntimeError("Unexpected dock capture geometry")
-    return pixels.count(bytes.fromhex("aa8d7e")) > 950
+    if not header.startswith(b"P6") or len(pixels) != w * h * 3:
+        raise RuntimeError("Unexpected capture geometry")
+    return pixels
+
+
+def selected(env, x):
+    # The active dock item is a 50px clay circle. Sample the whole button
+    # because its dark icon can cover any individual pixel.
+    return pixels_in(env, x - 25, 838, 50, 50).count(bytes.fromhex("aa8d7e")) > 950
+
+
+def check_reader_title(env):
+    # A white pixel-font heading on black catches changes in strip height
+    # and differences between headless and real Wayland text rendering.
+    pixels = pixels_in(env, 572, 668, 293, 24)
+    glyphs = [rgb for rgb in zip(*[iter(pixels)] * 3) if max(rgb) > 32]
+    if len(glyphs) < 100:
+        raise RuntimeError("Missing or misplaced end-of-chapter heading")
+    if any(max(rgb) - min(rgb) > 20 for rgb in glyphs):
+        raise RuntimeError("Colour fringes on end-of-chapter heading")
 
 
 def reference_env(base):
@@ -148,7 +163,7 @@ def install_fixture(profile):
     program.chmod(0o700)
 
 
-def chapter_round_trip(saved, click, type_keys, capture):
+def chapter_round_trip(saved, click, type_keys, capture, env):
     """Download from the offline fixture, upgrade it, and verify the bookmark."""
     def await_chapter(quality):
         for _ in range(100):
@@ -180,6 +195,7 @@ def chapter_round_trip(saved, click, type_keys, capture):
     type_keys("-k", "End")
     time.sleep(1)
     capture("end")
+    check_reader_title(env)
     type_keys("-k", "Escape")
     time.sleep(0.8)
     capture("exitreader")
@@ -281,7 +297,7 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False):
                     time.sleep(1)
                     capture("saved")
                     if workflow:
-                        chapter_round_trip(saved, click, type_keys, capture)
+                        chapter_round_trip(saved, click, type_keys, capture, isolated)
             if catalog:
                 (profile / "server-data/fixture.stop").touch()
 

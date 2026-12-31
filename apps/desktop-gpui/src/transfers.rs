@@ -107,6 +107,7 @@ pub struct Transfer<C> {
     pub files: library::LibraryFiles,
     pub speed_file: PathBuf,
     pub title: String,
+    pub replace: bool,
     pub requests: Vec<ChapterRequest>,
     pub settings: library::Settings,
     pub worker: Sender<Request>,
@@ -175,12 +176,13 @@ impl<C: catalog::Catalog> Transfer<C> {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let id = library::series_id(&self.title);
         let policy = Default::default();
-        let task = pipeline::download_chapters(
+        let task = pipeline::download_chapters_as(
             &self.client,
             &self.files,
             &id,
             &self.requests,
             self.settings.page_quality,
+            self.replace,
             self.settings.download_limits(),
             &policy,
             Some(tx),
@@ -247,6 +249,44 @@ pub fn batch(
 }
 
 impl Point {
+    pub fn redownload_original(&mut self, keys: &[String]) {
+        let Some(book) = self.db.find(&self.book) else {
+            return;
+        };
+        let (requests, plan) = mangapoint_desktop_core::reading::original_requests(book, keys);
+        if requests.is_empty() {
+            self.problem(
+                "These chapters did not come from a source, so they cannot be downloaded again.",
+            );
+            return;
+        }
+        let names = book
+            .info
+            .as_ref()
+            .map(|i| i.source_names.iter().cloned().collect())
+            .unwrap_or_default();
+        let batch = crate::queue::Batch::new(
+            book.id.clone(),
+            book.title.clone(),
+            requests,
+            plan,
+            pipeline::SourceChoice::Adaptive,
+            names,
+            service::now(),
+        )
+        .replacing_at(library::PageQuality::Full);
+        let added = self.queue.add(batch);
+        if added.chapters == 0 {
+            self.success("Those chapters are already waiting to be downloaded.");
+            return;
+        }
+        self.save_queue();
+        self.start_next();
+        self.success(format!(
+            "Downloading {} again in original quality…",
+            crate::wording::plural(added.chapters, "chapter")
+        ));
+    }
     pub fn save_queue(&self) {
         let _ = self
             .tx
@@ -278,7 +318,12 @@ impl Point {
         }
         self.progress.begin(requests.len());
         self.send(
-            Command::Download(b.title.clone(), requests, b.quality),
+            Command::Download {
+                title: b.title.clone(),
+                requests,
+                quality: b.quality,
+                replace: b.replace,
+            },
             "Starting download…",
         );
         if self.busy {
@@ -370,6 +415,7 @@ mod tests {
             client,
             files: library::LibraryFiles::new(dir.path()),
             title: "Book".into(),
+            replace: false,
             requests: vec![ChapterRequest {
                 name: "First".into(),
                 key: Some("c1".into()),
@@ -406,6 +452,83 @@ mod tests {
     }
 
     #[test]
+    fn full_quality_upgrade_swaps_the_chapter_without_reusing_old_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = library::LibraryFiles::new(dir.path());
+        let id = library::series_id("Book");
+        std::fs::create_dir_all(files.chapter_dir(&id, "c")).unwrap();
+        let old = include_bytes!("../../../docs/screenshots/library.jpg");
+        for i in 0..2 {
+            std::fs::write(files.page_path(&id, "c", i), old).unwrap();
+        }
+        let client = FakeCatalog::new();
+        let full = include_bytes!("../../../docs/screenshots/read.jpg");
+        client.set_pages(48, &["page", "slow"]);
+        client.set_path_latency_ms("slow", 5000);
+        let (events, progress) = async_channel::unbounded();
+        client.set_bytes("page", full.to_vec());
+        let (worker, saved) = async_channel::unbounded();
+        let mut job = Transfer {
+            speed_file: dir.path().join("speed.json"),
+            client,
+            files,
+            title: "Book".into(),
+            replace: true,
+            requests: vec![ChapterRequest {
+                name: "Ch. 1".into(),
+                key: Some("c".into()),
+                number: Some(1.),
+                options: vec![ChapterRef {
+                    chapter_id: 48,
+                    source_id: "s".into(),
+                }],
+            }],
+            settings: library::Settings {
+                page_quality: library::PageQuality::Full,
+                ..Default::default()
+            },
+            worker,
+            events,
+            flag: CancelFlag::new(),
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let flag = job.flag.clone();
+        rt.block_on(async {
+            let cancel = async {
+                while let Ok(event) = progress.recv().await {
+                    if matches!(
+                        event,
+                        Event::DownloadProgress(pipeline::JobEvent::PageDone { done: 1, .. })
+                    ) {
+                        flag.cancel();
+                        return;
+                    }
+                }
+            };
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                futures_util::future::join(job.run(), cancel),
+            )
+            .await
+            .expect("download did not start");
+        });
+        assert!(std::fs::read(job.files.page_path(&id, "c", 0)).unwrap() == old.as_slice());
+        assert!(matches!(
+            saved.try_recv().unwrap().0,
+            Command::DownloadFinished(Err(_))
+        ));
+        job.client.set_pages(48, &["page"]);
+        job.flag = CancelFlag::new();
+        rt.block_on(job.run());
+        let Command::StoreChapter(_, chapter) = saved.try_recv().unwrap().0 else {
+            panic!("no chapter")
+        };
+        assert_eq!(chapter.quality, Some(library::PageQuality::Full));
+        assert!(std::fs::read(job.files.page_path(&id, "c", 0)).unwrap() == full.as_slice());
+        assert_eq!(job.files.page_files(&id, "c").len(), 1);
+    }
+
+    #[test]
     fn parallel_chapters_update_the_matching_queue_entries() {
         let dir = tempfile::tempdir().unwrap();
         let client = FakeCatalog::new();
@@ -438,6 +561,7 @@ mod tests {
             client,
             files: library::LibraryFiles::new(dir.path()),
             title: "Book".into(),
+            replace: false,
             requests,
             settings: library::Settings {
                 page_quality: library::PageQuality::Full,
