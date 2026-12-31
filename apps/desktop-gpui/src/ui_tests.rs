@@ -3870,3 +3870,50 @@ fn color_reader_choice_is_shared_by_all_books_and_survives_format_switches(
         })
     });
 }
+
+#[gpui::test]
+fn last_export_card_tracks_edits_and_reloads_from_its_description(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let original = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, folder.path());
+            let original = s.db.series[0].settings.clone();
+            s.exports.add(library::ExportRecord {
+                series_id: s.book.clone(),
+                settings: Some(original.clone()),
+                at: super::service::now(),
+                ..Default::default()
+            });
+            s.export_only(s.book.clone());
+            cx.notify();
+            original
+        })
+    });
+    cx.run_until_parked();
+    let card = cx.debug_bounds("preset-last-export").unwrap();
+    assert!(card.size.height > px(100.));
+    assert!(cx.debug_bounds("preset-edited").is_none());
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.edit_outputs(|c| c.contrast = 83);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preset-edited").is_some());
+    click(cx, "last-export-description");
+    click(cx, "preset-cancel");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).edits.conversion.contrast),
+        83
+    );
+    click(cx, "last-export-description");
+    click(cx, "preset-confirm");
+    assert!(cx.debug_bounds("preset-edited").is_none());
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).edits.conversion.clone()),
+        original
+    );
+}

@@ -326,11 +326,22 @@ def edit_import(name, profile, click, type_keys, capture):
     return art.read_bytes()
 
 
+def label_coverage(env):
+    # Sum the red channel above the flat #161210 panel behind a few whole
+    # labels. Coverage catches excess glyph weight without depending on an
+    # identical baseline, hinting, or antialiasing at individual pixels.
+    regions = [(22, 51, 103, 34), (23, 104, 104, 29),
+               (1110, 359, 130, 36), (1110, 714, 110, 36)]
+    return sum(max(0, red - 22) for region in regions
+               for red in pixels_in(env, *region)[::3])
+
+
 def export_book(name, profile, click, type_keys, capture, env):
     """Use displayed controls and the real writer on a disposable local folder."""
     click(790, 863)
     time.sleep(1.5)
     capture("sample")
+    coverage = label_coverage(env)
     click(250, 682)
     time.sleep(0.65)
     capture("add-series")
@@ -408,7 +419,7 @@ def export_book(name, profile, click, type_keys, capture, env):
     capture("tasks")
     if not selected(env, 1317):
         raise RuntimeError(f"{name} could not reach Tasks after exporting")
-    return files
+    return files, coverage
 
 
 def xtc_contents(name, target):
@@ -432,6 +443,7 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
     tool = binary.parent / "examples/headless-click"
     reference_cover = None
     reference_export = None
+    reference_coverage = None
     for name, app in [("dioxus", binary.with_name("mangapoint")), ("native", binary)]:
         profile = runtime / name
         profile.mkdir()
@@ -484,10 +496,16 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                 print(f"Captured {name} {page}", flush=True)
 
             if export:
-                result = export_book(name, profile, click, type_keys, capture, isolated)
+                result, coverage = export_book(name, profile, click, type_keys, capture, isolated)
                 if reference_export is not None and reference_export != result:
                     raise RuntimeError("XTC bytes differ outside the creation timestamp")
                 reference_export = result
+                if reference_coverage is not None:
+                    ratio = coverage / reference_coverage
+                    print(f"Native label coverage {ratio:.1%} of reference", flush=True)
+                    if not 0.88 <= ratio <= 1.12:
+                        raise RuntimeError("Text weight or placement differs from the original")
+                reference_coverage = coverage
             elif imported:
                 cover = edit_import(name, profile, click, type_keys, capture)
                 if reference_cover is not None and reference_cover != cover:

@@ -883,6 +883,19 @@ fn init_ui(cx: &mut App) {
     scene::load_fonts(cx);
 }
 fn main() {
+    // The Linux WGPU backend otherwise adds weight to grayscale text.
+    // Use neutral coverage and respect explicit renderer preferences.
+    #[cfg(target_os = "linux")]
+    for (key, value) in [
+        ("GPUI_FONTS_GAMMA", "1.0"),
+        ("GPUI_FONTS_GRAYSCALE_ENHANCED_CONTRAST", "0"),
+    ] {
+        if std::env::var_os(key).is_none() {
+            // SAFETY: first operation in main, before GPUI, logging, signal
+            // handlers or worker threads can access the process environment.
+            unsafe { std::env::set_var(key, value) }
+        }
+    }
     // Take ownership before opening a window or reading any mutable state.
     let _instance = match mangapoint_desktop_core::acquire_instance_lock(service::paths().root()) {
         Ok(lock) => lock,

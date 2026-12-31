@@ -9,6 +9,22 @@ pub(super) enum Prompt {
     Delete(String, String),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Last,
+    Builtin,
+    Mine,
+}
+
+struct PresetCard {
+    id: Option<String>,
+    name: String,
+    description: String,
+    settings: ConversionSettings,
+    active: bool,
+    kind: Kind,
+}
+
 impl Point {
     fn persist_presets(&mut self) {
         if self
@@ -181,115 +197,194 @@ impl Point {
                 && (r.settings.as_ref() == Some(&self.edits.conversion)
                     || self.edits.preset.is_none())
         });
-        let mut list = col().gap(px(6.)).p_2();
-        if let Some(rec) = last
-            && let Some(settings) = &rec.settings
+        let mut list = col().gap(px(6.)).px(px(14.)).pt(px(4.)).pb(px(14.));
+        if let Some(record) = last
+            && let Some(settings) = record.settings.clone()
         {
-            let id = rec.preset_id.clone();
-            let settings = settings.clone();
-            list = list.child(
-                button(cx, "Last export", last_on, move |s, _| {
-                    s.load_preset(id.clone(), "Last export".into(), settings.clone());
-                })
-                .justify_start()
-                .rounded_lg(),
+            let ago = wording::ago(service::now(), record.at);
+            let description = format!(
+                "The settings this series was last exported with ({ago}), so the next part matches the first. Only an export changes it."
             );
+            list = list.child(self.preset_card(
+                PresetCard {
+                    name: "Last export".into(),
+                    id: record.preset_id.clone(),
+                    settings,
+                    description,
+                    kind: Kind::Last,
+                    active: last_on,
+                },
+                cx,
+            ));
         }
         for entry in self.presets.all() {
             let p = entry.preset;
             let active = !last_on && self.edits.preset.as_ref() == Some(&p.id);
-            let mut head = row().min_h(px(26.)).w_full().gap_1();
-            if active && !entry.builtin {
-                head = head.child(
-                    div()
-                        .debug_selector(|| "preset-name".into())
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.preset_name)),
-                );
-            } else {
-                let (id, name, settings) = (p.id.clone(), p.name.clone(), p.settings.clone());
-                let key = id.clone();
-                head = head.child(
-                    div()
-                        .id("choose")
-                        .debug_selector(move || format!("preset-{key}"))
-                        .flex_1()
-                        .min_w_0()
+            list = list.child(self.preset_card(
+                PresetCard {
+                    id: Some(p.id),
+                    name: p.name,
+                    settings: p.settings,
+                    description: p.description,
+                    kind: if entry.builtin {
+                        Kind::Builtin
+                    } else {
+                        Kind::Mine
+                    },
+                    active,
+                },
+                cx,
+            ));
+        }
+        list.child(
+            super::send_panel::new_button(cx, "new-preset", "New preset", |s, _| s.new_preset())
+                .mt_0(),
+        )
+    }
+    fn preset_card(&self, card: PresetCard, cx: &Context<Self>) -> Stateful<Div> {
+        use illustrations::icon;
+        let PresetCard {
+            id,
+            name,
+            settings,
+            description,
+            kind,
+            active,
+        } = card;
+        let edited = active && settings != self.edits.conversion;
+        let last = kind == Kind::Last;
+        let key = if last {
+            "preset-last-export".to_owned()
+        } else {
+            format!("preset-{}", id.as_deref().unwrap_or_default())
+        };
+        let mut head = row().gap(px(8.)).min_h(px(26.)).w_full();
+        if kind == Kind::Mine && active {
+            head = head.child(
+                div()
+                    .id("preset-editor")
+                    .debug_selector(|| "preset-name".into())
+                    .h(px(26.))
+                    .ml(px(-7.))
+                    .min_w_0()
+                    .flex_1()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgba(0))
+                    .hover(|e| e.border_color(rgb(0x5a4739)))
+                    .child(
+                        Input::new(&self.preset_name)
+                            .appearance(false)
+                            .h(px(24.))
+                            .relative()
+                            .left(px(-4.))
+                            .top(px(-3.))
+                            .text_color(rgb(INK)),
+                    )
+                    .on_click(|_, _, cx| cx.stop_propagation()),
+            );
+        } else {
+            head = head.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .line_height(px(17.))
+                    .child(name.clone()),
+            );
+        }
+        if edited {
+            head = head.child(
+                div()
+                    .debug_selector(|| "preset-edited".into())
+                    .flex_none()
+                    .bg(rgb(THIRD))
+                    .rounded_full()
+                    .px(px(8.))
+                    .text_size(px(11.31))
+                    .line_height(px(16.))
+                    .text_color(rgb(0xe3b341))
+                    .child("edited"),
+            );
+        }
+        if kind == Kind::Mine
+            && let Some(key) = &id
+        {
+            let mut actions = row().gap(px(2.)).flex_none().when(!active, |e| {
+                e.opacity(0.).group_hover("preset", |e| e.opacity(1.))
+            });
+            for (glyph, tip) in [
+                ("save", "Save this series' settings to this preset"),
+                ("trash", "Delete this preset"),
+            ] {
+                let (id, name) = (key.clone(), name.clone());
+                actions = actions.child(
+                    row()
+                        .id(glyph)
+                        .debug_selector(move || format!("preset-{glyph}"))
+                        .size(px(28.))
+                        .rounded(px(6.))
+                        .justify_center()
                         .cursor_pointer()
-                        .line_height(px(26.))
-                        .truncate()
-                        .child(p.name.clone())
+                        .hover(|e| e.bg(rgb(THIRD)))
+                        .child(icon(glyph, 0x817f7f, 15.))
+                        .tooltip(move |w, cx| {
+                            gpui_component::tooltip::Tooltip::new(tip).build(w, cx)
+                        })
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            s.load_preset(Some(id.clone()), name.clone(), settings.clone());
-                            cx.notify();
-                        })),
-                );
-            }
-            if active && p.settings != self.edits.conversion {
-                head = head.child(div().text_xs().text_color(rgb(0xe3b341)).child("edited"));
-            }
-            if !entry.builtin {
-                for icon in ["save", "trash"] {
-                    let (id, name) = (p.id.clone(), p.name.clone());
-                    head = head.child(
-                        button_base(cx, icon, false, move |s, _| {
-                            s.ui.preset_prompt = Some(if icon == "save" {
+                            cx.stop_propagation();
+                            s.ui.preset_prompt = Some(if glyph == "save" {
                                 Prompt::Save(id.clone(), name.clone())
                             } else {
                                 Prompt::Delete(id.clone(), name.clone())
                             });
-                        })
-                        .debug_selector(move || format!("preset-{icon}"))
-                        .size(px(28.))
-                        .px_0()
-                        .rounded_md()
-                        .bg(transparent_black())
-                        .when(!active, |el| {
-                            el.opacity(0.).group_hover("preset", |el| el.opacity(1.))
-                        })
-                        .child(illustrations::icon(
-                            icon,
-                            if icon == "save" { INK } else { 0xe48678 },
-                            15.,
-                        )),
-                    );
-                }
+                            cx.notify()
+                        })),
+                );
             }
-            if active {
-                head = head.child(illustrations::icon("check", LIGHT, 14.));
-            }
-            list = list.child(
-                col()
-                    .flex_none()
-                    .id(p.id)
-                    .group("preset")
-                    .gap_2()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(rgb(if active { INK } else { SUB }))
-                    .px_3()
-                    .py(px(9.))
-                    .bg(rgb(if active { SUB } else { DARK }))
-                    .hover(|el| el.bg(rgb(SUB)))
-                    .child(head)
-                    .when(active && !p.description.is_empty(), |el| {
-                        el.child(div().text_size(px(13.)).child(p.description))
-                    }),
-            );
+            head = head.child(actions);
         }
-        list.child(
-            button_base(cx, "new-preset", false, |s, _| s.new_preset())
-                .debug_selector(|| "new-preset".into())
-                .h(px(38.))
-                .border_1()
-                .border_color(rgb(SUB))
-                .rounded(px(10.))
-                .bg(transparent_black())
-                .gap_2()
-                .child(illustrations::icon("plus", INK, 14.))
-                .child("New preset"),
-        )
+        if active {
+            head = head.child(icon("check", INK, 14.).flex_none())
+        }
+        let fill = match (last, active) {
+            (true, true) => THIRD,
+            (false, false) => DARK,
+            _ => SUB,
+        };
+        col()
+            .id(SharedString::from(key.clone()))
+            .debug_selector(move || key.clone())
+            .group("preset")
+            .cursor_pointer()
+            .gap_0()
+            .rounded(px(10.))
+            .flex_none()
+            .border_1()
+            .border_color(rgb(if active { INK } else { THIRD }))
+            .px(px(12.))
+            .py(px(9.))
+            .bg(rgb(fill))
+            .hover(move |e| e.bg(rgb(if last { THIRD } else { SUB })))
+            .child(head)
+            .when(active && !description.is_empty(), |el| {
+                el.child(
+                    div()
+                        .when(last, |e| {
+                            e.debug_selector(|| "last-export-description".into())
+                        })
+                        .mt(px(8.))
+                        .mb(px(2.))
+                        .text_size(px(11.89))
+                        .line_height(px(17.835))
+                        .text_color(rgb(0x817f7f))
+                        .child(description),
+                )
+            })
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.load_preset(id.clone(), name.clone(), settings.clone());
+                cx.notify()
+            }))
     }
     fn load_preset(&mut self, id: Option<String>, name: String, settings: ConversionSettings) {
         let same = self.edits.conversion == settings;
