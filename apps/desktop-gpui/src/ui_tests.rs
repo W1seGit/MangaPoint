@@ -634,6 +634,40 @@ fn export_in_progress(s: &mut Point, cx: &mut gpui::Context<Point>) {
 }
 
 #[gpui::test]
+fn close_active_export_requires_confirmation_and_preserves_work_on_escape(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| view.update(cx, export_in_progress));
+    cx.run_until_parked();
+    let flag = cx.update(|_, cx| view.read(cx).flag.clone());
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("quit-anyway").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("quit-anyway").is_none());
+    assert!(!flag.is_cancelled());
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    click(cx, "keep-working");
+    assert!(!flag.is_cancelled());
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    click(cx, "quit-anyway");
+    assert!(flag.is_cancelled());
+}
+
+#[gpui::test]
+fn idle_or_paused_window_can_close_without_prompt(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    assert!(cx.simulate_close());
+    cx.update(|_, cx| view.update(cx, export_in_progress));
+    cx.run_until_parked();
+    click(cx, "task-chip");
+    click(cx, "pause-export");
+    assert!(cx.simulate_close());
+}
+
+#[gpui::test]
 fn running_export_chip_opens_tasks_and_tracks_pauses(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     cx.update(|_, cx| view.update(cx, export_in_progress));

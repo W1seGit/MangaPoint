@@ -209,6 +209,16 @@ impl Point {
 }
 impl Render for Point {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.render_page(window, cx);
+        if let Some(dialog) = self.close_dialog(window, cx) {
+            return div().relative().size_full().child(content).child(dialog);
+        }
+        content
+    }
+}
+
+impl Point {
+    fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let size = window.viewport_size();
         let w = f32::from(size.width);
         self.library_width = w - 72.;

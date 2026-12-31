@@ -203,8 +203,9 @@ pub fn run(
     rx: Receiver<Request>,
     events: Sender<Event>,
     worker: async_channel::WeakSender<Request>,
+    paths: AppPaths,
+    settings: Settings,
 ) -> Result<()> {
-    let paths = paths();
     std::fs::create_dir_all(&paths.root)?;
     let lock = std::fs::File::create(paths.root.join("native.lock"))?;
     lock.try_lock()
@@ -212,11 +213,18 @@ pub fn run(
     let mut service = Service {
         worker,
         db: JsonFile::new(paths.library_file()).load(),
-        settings: JsonFile::new(paths.settings_file()).load(),
+        settings,
         paths,
         engine: None,
         events,
     };
+    // Finish recovering interrupted import replacements before processing a
+    // new write against the same chapters.
+    let files = files(&service.paths, &service.settings);
+    let removed = import::sweep_leftovers(&files, &service.db);
+    if removed > 0 {
+        tracing::info!("Removed {removed} leftover import staging folders");
+    }
     service.emit(Event::Library(service.db.clone()));
     service.emit(Event::Exports(
         JsonFile::new(service.paths.exports_file()).load(),
@@ -236,6 +244,13 @@ pub fn run(
         .enable_all()
         .build()?
         .block_on(tokio::task::LocalSet::new().run_until(async move {
+            let spool = service.paths.spool_dir();
+            tokio::task::spawn_blocking(move || {
+                let removed = pipeline::sweep_spool(&spool, Duration::from_secs(24 * 3600));
+                if removed > 0 {
+                    tracing::info!("Removed {removed} old export scratch files");
+                }
+            });
             service.engine = Some(Engine::new(
                 service.paths.clone(),
                 &service.settings,
@@ -1017,7 +1032,7 @@ impl Service {
                         keys,
                         batch.device.clone(),
                         target.clone(),
-                        self.paths.root.join("spool"),
+                        self.paths.spool_dir(),
                     );
                     job.grouping = batch.grouping;
                     job.language = self.settings.language.clone();

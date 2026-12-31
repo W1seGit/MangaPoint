@@ -1,9 +1,16 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[rustfmt::skip]
 #[allow(dead_code)]
 #[path = "../../../crates/ui/src/logic/chapters.rs"]
 mod chapter_rules;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path="../../desktop/src/logic/busy.rs"]
+mod busy_rules;
 mod catalog_search;
 mod finder;
+mod lifecycle;
 #[rustfmt::skip]
 #[path="../../desktop/src/logic/search_results.rs"]
 mod search_rules;
@@ -80,6 +87,7 @@ fn quantity(n: usize, name: &str) -> String {
 
 struct Point {
     setup: setup::Setup,
+    close_prompt: Option<lifecycle::ClosePrompt>,
     review: imports::Review,
     reader_focus: FocusHandle,
     focus_reader_on_entry: bool,
@@ -200,11 +208,15 @@ impl Point {
         })
         .detach();
         let wifi = cx.new(|cx| InputState::new(window, cx).placeholder("Reader WebDAV URL"));
+        Self::handle_window_close(window, cx);
+        cx.on_app_quit(|s, _| {
+            s.prepare_close();
+            std::future::ready(())
+        })
+        .detach();
         cx.on_release(|s, cx| {
-            s.flush_reader();
+            s.prepare_close();
             s.strip.release(cx);
-            s.flag.cancel();
-            s.flag.resume()
         })
         .detach();
         let query = cx.new(|cx| {
@@ -336,6 +348,7 @@ impl Point {
             pending: None,
             preset_name,
             presets: Default::default(),
+            close_prompt: None,
             installed: false,
             boot: BootState::Starting {
                 message: "Preparing…".into(),
@@ -789,17 +802,39 @@ fn main() {
             return;
         }
     };
+    let paths = service::paths();
+    mangapoint_desktop_core::init_logging(&paths);
+    tracing::info!(
+        "MangaPoint {} starting; data folder: {}",
+        env!("CARGO_PKG_VERSION"),
+        paths.root.display()
+    );
+    let settings = setup::load_settings(&paths);
+    let worker_settings = settings.clone();
+    let (interrupt, signal) = async_channel::bounded(1);
+    if let Err(e) = ctrlc::set_handler(move || {
+        let _ = interrupt.try_send(());
+    }) {
+        tracing::warn!("Could not handle shutdown signals: {e}");
+    }
     let (tx, rx) = async_channel::unbounded();
     let (events, updates) = async_channel::unbounded();
     let worker_tx = tx.downgrade();
     let worker = std::thread::spawn(move || {
-        if let Err(e) = service::run(rx, events.clone(), worker_tx) {
-            let _ = events.try_send(Event::Finished(Err(e)));
+        if let Err(e) = service::run(rx, events.clone(), worker_tx, paths, worker_settings) {
+            tracing::error!("Could not start service: {e:#}");
+            let _ = events.try_send(Event::Boot(BootState::Failed(format!("{e:#}"))));
         }
     });
     let quit = tx.clone();
     gpui_platform::application().run(move |cx| {
         init_ui(cx);
+        cx.spawn(async move |cx| {
+            if signal.recv().await.is_ok() {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -823,7 +858,6 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                let settings = setup::load_settings(&service::paths());
                 let view = cx.new(|cx| Point::new(window, cx, tx, updates, settings));
                 cx.new(|cx| Root::new(view, window, cx))
             },
@@ -838,7 +872,9 @@ fn main() {
         cx.activate(true);
     });
     let _ = quit.try_send((Command::Quit, CancelFlag::new()));
-    let _ = worker.join();
+    if worker.join().is_err() {
+        tracing::error!("Background worker did not stop cleanly");
+    }
 }
 
 // These modules are the desktop app's data and scheduling rules. They carry

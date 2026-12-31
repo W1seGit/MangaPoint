@@ -6,7 +6,6 @@
 mod assets;
 mod backend;
 mod covers;
-mod logfile;
 mod logic;
 mod notify;
 mod pages;
@@ -19,37 +18,6 @@ mod ui;
 
 use dioxus::desktop::tao::window::Icon;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
-use tracing_subscriber::fmt::time::SystemTime;
-use tracing_subscriber::EnvFilter;
-
-/// What the console shows by default: MangaPoint's own progress messages
-/// (installing, searching, exporting…) and real errors from anything else.
-/// Set `MANGAPOINT_LOG` to change it, for example
-/// `MANGAPOINT_LOG=mangapoint=debug,warn`.
-const DEFAULT_LOG: &str = "mangapoint=info,error";
-
-fn init_logging() {
-    let filter =
-        EnvFilter::try_from_env("MANGAPOINT_LOG").unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG));
-    // The log is kept in the data folder (added to at every start, rolled over
-    // at a size limit); a debug build also prints it.
-    let file = logfile::LogFile::open(state::paths().root().join("logs")).ok();
-    // Installed before Dioxus starts, so its own logger steps aside.
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .with_ansi(false)
-        .with_timer(SystemTime)
-        .with_writer(logfile::Sink(file))
-        .compact()
-        .try_init();
-    // A crash leaves its reason in the log.
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        tracing::error!("The app crashed: {info}");
-        previous(info);
-    }));
-}
 
 fn main() {
     // Developer command: write the app icon files and exit.
@@ -66,7 +34,7 @@ fn main() {
         return;
     }
 
-    init_logging();
+    mangapoint_desktop_core::init_logging(state::paths());
     // Only one copy per data folder: two would share (and fight over) the same
     // files and the same catalog engine.
     match backend::acquire_instance_lock(state::paths().root()) {

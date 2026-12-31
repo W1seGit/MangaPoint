@@ -17,6 +17,8 @@ search = { path = "../../crates/search" }
 sources = { path = "../../crates/sources" }
 rfd = "0.17"
 notify-rust = "4"
+tracing = "0.1"
+ctrlc = { version = "3", features = ["termination"] }
 web-engine = { path = "../../crates/web-engine", default-features = false, features = ["core"] }
 tokio = {version = "1", features = ["rt-multi-thread", "time", "sync", "net"]}
 anyhow = "1"

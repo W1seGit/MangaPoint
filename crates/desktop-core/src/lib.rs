@@ -10,6 +10,37 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tracing::{info, warn};
+mod logfile;
+use tracing_subscriber::fmt::time::SystemTime;
+use tracing_subscriber::EnvFilter;
+
+/// What the console shows by default: MangaPoint's own progress messages
+/// (installing, searching, exporting…) and real errors from anything else.
+/// Set `MANGAPOINT_LOG` to change it, for example
+/// `MANGAPOINT_LOG=mangapoint=debug,warn`.
+const DEFAULT_LOG: &str = "mangapoint=info,error";
+
+pub fn init_logging(paths: &AppPaths) {
+    let filter =
+        EnvFilter::try_from_env("MANGAPOINT_LOG").unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG));
+    // The log is kept in the data folder (added to at every start, rolled over
+    // at a size limit); a debug build also prints it.
+    let file = logfile::LogFile::open(paths.root().join("logs")).ok();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_ansi(false)
+        .with_timer(SystemTime)
+        .with_writer(logfile::Sink(file))
+        .compact()
+        .try_init();
+    // A crash leaves its reason in the log.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!("The app crashed: {info}");
+        previous(info);
+    }));
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum BootState {

@@ -132,6 +132,9 @@ impl Draft {
 }
 
 impl Review {
+    pub fn writing(&self) -> bool {
+        self.stage == Stage::Writing
+    }
     pub fn active(&self) -> bool {
         self.stage != Stage::Closed
     }

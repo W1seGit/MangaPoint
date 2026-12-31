@@ -32,6 +32,12 @@ impl Engine {
         let installed = core::installed(&paths);
         let _ = events.try_send(Event::Installed(installed));
         let auto = installed || settings.setup_step == SetupStep::Done;
+        // The debug walkthrough skips onboarding in a fresh temporary profile.
+        // It must never trigger provisioning just by opening an empty Library.
+        #[cfg(debug_assertions)]
+        let auto = auto
+            && !(std::env::var_os("MANGAPOINT_NATIVE_SMOKE").is_some()
+                && std::env::var_os("MANGAPOINT_HOME").is_some());
         let (request, rx) = watch::channel(Request {
             generation: u64::from(auto),
             browser: settings.browser_support,
@@ -153,6 +159,7 @@ async fn supervise(
                         }
                         _ = tokio::time::sleep(interval) => {
                             if server.has_exited() {
+                                tracing::warn!("The catalog engine stopped unexpectedly. {}", server.log_tail(1500));
                                 connection.send_replace(None);
                                 crashed = true;
                                 break;
@@ -169,6 +176,7 @@ async fn supervise(
             Err(error) => error,
         };
         connection.send_replace(Some((options.generation, Err(failure.clone()))));
+        tracing::error!("{failure}");
         report(BootState::Failed(failure));
         if request.changed().await.is_err() {
             return;

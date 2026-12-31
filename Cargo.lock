@@ -5524,7 +5524,6 @@ dependencies = [
  "sources",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "web-engine",
  "winresource",
 ]
@@ -5538,6 +5537,7 @@ dependencies = [
  "sysinfo 0.39.6",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -5548,6 +5548,7 @@ dependencies = [
  "async-channel",
  "catalog",
  "converter",
+ "ctrlc",
  "device-profiles",
  "futures-util",
  "gpui",
@@ -5566,6 +5567,7 @@ dependencies = [
  "sources",
  "tempfile",
  "tokio",
+ "tracing",
  "wayland-client",
  "wayland-protocols-wlr",
  "web-engine",

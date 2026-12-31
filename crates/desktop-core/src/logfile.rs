@@ -147,7 +147,8 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mangapoint-log-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("mangapoint-log-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -170,12 +171,19 @@ mod tests {
         let dir = scratch("roll");
         let mut log = LogFile::open_with(dir.clone(), 100, 2).unwrap();
         for n in 0..40 {
-            log.write_all(format!("line number {n:03}\n").as_bytes()).unwrap();
+            log.write_all(format!("line number {n:03}\n").as_bytes())
+                .unwrap();
         }
         let size = |name: &str| fs::metadata(dir.join(name)).map(|m| m.len()).ok();
-        assert!(size(NAME).unwrap() <= 100, "the current log stays within the limit");
+        assert!(
+            size(NAME).unwrap() <= 100,
+            "the current log stays within the limit"
+        );
         assert!(size("mangapoint.log.1").is_some() && size("mangapoint.log.2").is_some());
-        assert!(size("mangapoint.log.3").is_none(), "older copies are dropped");
+        assert!(
+            size("mangapoint.log.3").is_none(),
+            "older copies are dropped"
+        );
         let newest = fs::read_to_string(dir.join(NAME)).unwrap();
         assert!(newest.contains("line number 039"));
         let _ = fs::remove_dir_all(dir);
