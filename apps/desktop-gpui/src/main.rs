@@ -36,6 +36,8 @@ mod series;
 mod service;
 mod setup;
 mod shelf;
+mod tasks;
+mod transfers;
 #[cfg(all(test, debug_assertions))]
 mod ui_tests;
 mod views;
@@ -86,6 +88,10 @@ struct Point {
     shelf: shelf::Shelf,
     library_width: f32,
     queue: service::Queue,
+    progress: transfers::Progress,
+    tasks_view: tasks::TasksView,
+    limits: [Entity<InputState>; 2],
+    ask_folder: bool,
     downloading: bool,
     range: Entity<InputState>,
     wifi: Entity<InputState>,
@@ -278,6 +284,10 @@ impl Point {
             library_width: 900.,
             range,
             queue: vec![],
+            progress: Default::default(),
+            tasks_view: Default::default(),
+            limits: preferences::limit_inputs(&settings, window, cx),
+            ask_folder: false,
             downloading: false,
             wifi,
             sprite_timer: None,
@@ -347,16 +357,10 @@ impl Point {
             }
             Event::Queue(q) => self.queue = q,
             Event::Warning(msg) => self.status = msg,
-            Event::SavedChapter => {
-                if let Some((_, items)) = self.queue.first_mut()
-                    && !items.is_empty()
-                {
-                    items.remove(0);
-                }
-                if self.queue.first().is_some_and(|b| b.1.is_empty()) {
-                    self.queue.remove(0);
-                }
-                self.save_queue();
+            Event::DownloadProgress(event) => self.progress.note(event),
+            Event::SavedChapter(key) => {
+                transfers::acknowledge(&mut self.queue, &key);
+                self.progress.done += 1;
             }
             Event::Installed(ready) => {
                 self.installed = ready;
@@ -421,6 +425,9 @@ impl Point {
                 self.busy = false;
                 self.cancellable = false;
                 let next = self.downloading && result.is_ok() && !self.flag.is_cancelled();
+                if self.downloading {
+                    self.save_queue();
+                }
                 self.downloading = false;
                 if next && !self.queue.is_empty() {
                     self.start_next();
@@ -443,8 +450,9 @@ impl Point {
         if !self.busy
             && let Some((title, requests)) = self.queue.first()
         {
+            self.progress.begin(requests.len());
             self.send(
-                Command::Download(title.clone(), requests.iter().take(1).cloned().collect()),
+                Command::Download(title.clone(), requests.clone()),
                 "Starting download…",
             );
             self.downloading = self.busy;
@@ -468,6 +476,8 @@ impl Point {
             self.finder.dismiss();
         }
         if self.page != page {
+            self.ask_folder = false;
+            self.close_task_dialog();
             self.shelf.reset();
         }
         self.motion.change(self.page, page);
@@ -492,6 +502,14 @@ impl Point {
         }
     }
     fn send(&mut self, job: Command, msg: &str) {
+        if self.downloading
+            && let Command::Read(id, key) = job
+        {
+            let _ = self
+                .tx
+                .try_send((Command::ReadDuringDownload(id, key), CancelFlag::new()));
+            return;
+        }
         if self.busy {
             return;
         }

@@ -170,7 +170,12 @@ impl Point {
             .get(n)
             .filter(|c| c.key == key)
     }
-    fn download_chapters(&mut self) {
+    pub fn download_chapters(&mut self) {
+        if self.settings.ask_download_folder && !self.ask_folder {
+            self.ask_folder = true;
+            return;
+        }
+        self.ask_folder = false;
         let requests = self
             .picked
             .iter()

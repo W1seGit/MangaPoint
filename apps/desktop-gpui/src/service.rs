@@ -58,6 +58,9 @@ pub enum Command {
     Details(String, Box<library::SeriesInfo>, Option<Vec<u8>>),
     Chapters(String, Vec<library::SavedSource>),
     Download(String, Vec<ChapterRequest>),
+    StoreChapter(String, library::DownloadedChapter),
+    DownloadFinished(Result<String>),
+    ReadDuringDownload(String, String),
     Export(super::export::Batch, pipeline::ExportTarget),
 
     Read(String, String),
@@ -65,6 +68,8 @@ pub enum Command {
     CheckWifi(String),
     Settings(Box<Settings>),
     OpenLibraryFolder,
+    ReadingState(PathBuf, bool),
+    ForgetFile(String, String, bool),
     Delete(Vec<String>, bool),
     Quit,
 }
@@ -73,7 +78,8 @@ pub enum Event {
     Installed(bool),
     EngineProgress(Option<u8>),
     Queue(Queue),
-    SavedChapter,
+    SavedChapter(String),
+    DownloadProgress(pipeline::JobEvent),
     Warning(String),
     Cover(String, Vec<u8>),
     LibraryFolder(PathBuf),
@@ -166,21 +172,49 @@ pub fn run(
     service.emit(Event::Presets(
         JsonFile::new(service.paths.presets_file()).load(),
     ));
-    service.emit(Event::Queue(
-        JsonFile::new(service.paths.root.join("native-queue.json")).load(),
-    ));
+    let mut queue = JsonFile::<Queue>::new(service.paths.root.join("native-queue.json")).load();
+    // A crash can leave a completed chapter in the last persisted queue.
+    for (title, jobs) in &mut queue {
+        if let Some(book) = service.db.find(&library::series_id(title)) {
+            jobs.retain(|job| book.chapter(&super::transfers::request_key(job)).is_none());
+        }
+    }
+    queue.retain(|(_, jobs)| !jobs.is_empty());
+    service.emit(Event::Queue(queue));
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?
         .block_on(tokio::task::LocalSet::new().run_until(async move {
+            let mut active: Option<CancelFlag> = None;
+            let mut closing = false;
+            let mut write_error = None;
             while let Ok((job, cancel)) = rx.recv().await {
                 if matches!(job, Command::Quit) {
+                    if let Some(flag) = &active {
+                        closing = true;
+                        flag.cancel();
+                        flag.resume();
+                        continue;
+                    }
                     break;
                 }
+                if let Command::DownloadFinished(result) = job {
+                    active = None;
+                    if closing {
+                        break;
+                    }
+                    let result = write_error.take().map_or(result, Err);
+                    service.notify_completion("Download", &result, &cancel);
+                    service.emit(Event::Finished(result));
+                    continue;
+                }
+                let start = matches!(job, Command::Download(..));
+                let chapter = matches!(job, Command::StoreChapter(..));
                 let quiet = matches!(
                     job,
-                    Command::SaveQueue(..)
+                    Command::ReadDuringDownload(..)
+                        | Command::SaveQueue(..)
                         | Command::SaveSeries(..)
                         | Command::Discover
                         | Command::Search(..)
@@ -191,8 +225,19 @@ pub fn run(
                         | Command::Bookmark(..)
                         | Command::Settings(..)
                 );
+                let export = matches!(job, Command::Export(..));
                 let result = service.execute(job, &cancel).await;
-                if !quiet {
+                if export {
+                    service.notify_completion("Export", &result, &cancel)
+                }
+                if start && result.is_ok() {
+                    active = Some(cancel);
+                } else if chapter {
+                    if let Err(error) = result {
+                        cancel.cancel();
+                        write_error = Some(error);
+                    }
+                } else if !quiet {
                     service.emit(Event::Finished(result))
                 } else if let Err(error) = result {
                     service.emit(Event::Warning(error.to_string()))
@@ -205,6 +250,31 @@ pub fn run(
     Ok(())
 }
 impl Service {
+    fn notify_completion(&self, kind: &str, result: &Result<String>, flag: &CancelFlag) {
+        if cfg!(test)
+            || !self.settings.notifications
+            || flag.is_cancelled()
+            || std::env::var_os("MANGAPOINT_NATIVE_SMOKE").is_some()
+        {
+            return;
+        }
+        let title = if result.is_ok() {
+            format!("{kind} finished")
+        } else {
+            format!("{kind} failed")
+        };
+        let message = match result {
+            Ok(text) => text.clone(),
+            Err(err) => err.to_string(),
+        };
+        tokio::task::spawn_blocking(move || {
+            let _ = notify_rust::Notification::new()
+                .appname("MangaPoint")
+                .summary(&title)
+                .body(&message)
+                .show();
+        });
+    }
     fn emit(&self, event: Event) {
         let _ = self.events.try_send(event);
     }
@@ -260,10 +330,25 @@ impl Service {
         }
         Ok(self.server.as_ref().unwrap().client.clone())
     }
+    fn series_defaults(&self) -> (library::ConversionSettings, Option<String>) {
+        let presets = JsonFile::<library::PresetsDb>::new(self.paths.presets_file()).load();
+        self.settings
+            .device_presets
+            .get(&self.settings.device)
+            .and_then(|id| presets.find(id))
+            .map(|e| (e.preset.settings, Some(e.preset.id)))
+            .unwrap_or_else(|| {
+                (
+                    self.settings.conversion.clone(),
+                    self.settings.default_preset_id.clone(),
+                )
+            })
+    }
     fn import_books(&mut self, paths: Vec<PathBuf>, flag: &CancelFlag) -> Result<String> {
         let scan = import::scan(&paths, flag);
         let files = files(&self.paths, &self.settings);
         let mut count = 0;
+        let (defaults, preset) = self.series_defaults();
         for mut book in scan.books {
             ensure!(!flag.is_cancelled(), "Import cancelled");
             let title = self.db.free_title(if book.meta.title.trim().is_empty() {
@@ -287,17 +372,31 @@ impl Service {
                 flag,
             )?;
             ensure!(!outcome.chapters.is_empty(), "No readable pages");
+            let has_cover = book
+                .cover
+                .as_ref()
+                .is_some_and(|cover| import::save_cover(&files.cover_path(&id), cover).is_ok());
+            let info = library::SeriesInfo {
+                description: book.meta.description.clone(),
+                author: book.meta.author.clone(),
+                artist: book.meta.artist.clone(),
+                status: book.meta.status.clone(),
+                genres: book.meta.genres.clone(),
+                has_cover,
+                saved_at: now(),
+                ..Default::default()
+            };
             self.db.add_imported(
                 &title,
-                &self.settings.conversion,
-                None,
+                &defaults,
+                Some(info),
                 book.source_names(),
                 outcome.chapters,
                 now(),
             );
-            if let Some(cover) = &book.cover {
-                let _ = import::save_cover(&files.cover_path(&id), cover);
-            }
+            self.db.adopt_default_preset(&id, &defaults, &preset);
+            self.db
+                .note_content_prints(&id, import::content_prints(&book));
             self.db
                 .note_imported_books(&id, import::book_fingerprints(&book));
             self.save()?;
@@ -382,12 +481,60 @@ impl Service {
                 JsonFile::new(self.paths.library_file()).save(&self.db)?;
                 Ok(String::new())
             }
-            Command::Read(id, key) => {
+            Command::Read(id, key) | Command::ReadDuringDownload(id, key) => {
                 let pages = files.page_files(&id, &key);
                 ensure!(!pages.is_empty(), "No pages found on disk");
                 let edges = page_edges(&pages);
                 self.emit(Event::Pages(id, key, pages, edges));
                 Ok(String::new())
+            }
+            Command::ForgetFile(id, path, delete) => {
+                let file = JsonFile::<library::ExportsDb>::new(self.paths.exports_file());
+                let mut records = file.load();
+                ensure!(
+                    records
+                        .records
+                        .iter()
+                        .any(|r| r.id == id && r.files.iter().any(|f| f.path == path)),
+                    "That export record no longer exists"
+                );
+                if delete {
+                    library::exports::delete_exported_file(std::path::Path::new(&path))?;
+                }
+                records.forget_file(&id, &path);
+                file.save(&records)?;
+                self.emit(Event::Exports(records));
+                Ok(String::new())
+            }
+            Command::ReadingState(path, save) => {
+                use web_engine::state;
+                let other =
+                    JsonFile::<state::State>::new(self.paths.root.join("reading-state-other.json"));
+                if save {
+                    let snapshot = state::export_from_library(
+                        &self.db,
+                        &other.load(),
+                        &state::iso_of_ms(now().saturating_mul(1000)),
+                    );
+                    std::fs::write(path, state::to_json_pretty(&snapshot))?;
+                    Ok(format!(
+                        "Reading state saved for {}.",
+                        super::quantity(snapshot.books.len(), "book")
+                    ))
+                } else {
+                    let snapshot =
+                        state::parse(&std::fs::read(path)?).map_err(anyhow::Error::msg)?;
+                    let mut updated = self.db.clone();
+                    let (applied, rest) =
+                        state::apply_to_library(&mut updated, &snapshot, &other.load());
+                    other.save(&rest)?;
+                    self.db = updated;
+                    self.save()?;
+                    Ok(format!(
+                        "Reading state loaded. {} updated, {} already further along, {} kept for later.",
+                        applied.updated, applied.kept, applied.other
+                    ))
+                }
             }
             Command::OpenLibraryFolder => {
                 std::fs::create_dir_all(files.root())?;
@@ -513,19 +660,7 @@ impl Service {
                 Ok(String::new())
             }
             Command::SaveResult(title, sources, count) => {
-                let presets = JsonFile::<library::PresetsDb>::new(self.paths.presets_file()).load();
-                let (defaults, preset) = self
-                    .settings
-                    .device_presets
-                    .get(&self.settings.device)
-                    .and_then(|id| presets.find(id))
-                    .map(|e| (e.preset.settings, Some(e.preset.id)))
-                    .unwrap_or_else(|| {
-                        (
-                            self.settings.conversion.clone(),
-                            self.settings.default_preset_id.clone(),
-                        )
-                    });
+                let (defaults, preset) = self.series_defaults();
                 let id = library::series_id(&title);
                 ensure!(
                     !self.db.find(&id).is_some_and(Book::is_imported),
@@ -614,50 +749,39 @@ impl Service {
                     !self.db.find(&id).is_some_and(Book::is_imported),
                     "That title belongs to an imported book"
                 );
-                let mut done = 0;
-                for (i, r) in requests.iter().enumerate() {
-                    ensure!(!flag.is_cancelled(), "Download stopped");
-                    self.status(format!(
-                        "Downloading {} of {} · {}",
-                        i + 1,
-                        requests.len(),
-                        r.name
-                    ));
-                    flag.wait_while_paused().await;
-                    ensure!(!flag.is_cancelled(), "Download stopped");
-                    let out = pipeline::download_chapters(
-                        &client,
-                        &files,
-                        &id,
-                        std::slice::from_ref(r),
-                        self.settings.page_quality,
-                        self.settings.download_limits(),
-                        &Default::default(),
-                        None,
-                        flag,
-                    )
-                    .await?;
-                    for chapter in out.chapters {
-                        self.db
-                            .record_chapter(&title, &self.settings.conversion, chapter, now());
-                        done += 1;
-                    }
-                    let cover = files.cover_path(&id);
-                    if !cover.exists()
-                        && let Some(ch) = self.db.find(&id).and_then(|book| book.chapters.first())
-                        && let Ok(bytes) = std::fs::read(files.page_path(&id, &ch.key, 0))
-                    {
-                        let _ = import::save_cover(&cover, &bytes);
-                    }
-                    self.save()?;
-                    ensure!(
-                        out.skipped.is_empty(),
-                        "Chapter unavailable. Retry or remove it from Tasks."
-                    );
-                    self.emit(Event::SavedChapter);
-                }
-                Ok(format!("{title} · {done} chapter(s) downloaded"))
+                let job = super::transfers::Transfer {
+                    client,
+                    files,
+                    title,
+                    requests,
+                    settings: self.settings.clone(),
+                    events: self.events.clone(),
+                    worker: self
+                        .worker
+                        .upgrade()
+                        .context("No worker to save downloads")?,
+                    flag: flag.clone(),
+                };
+                tokio::task::spawn_local(async move { job.run().await });
+                Ok(String::new())
             }
+            Command::StoreChapter(title, chapter) => {
+                let key = chapter.key.clone();
+                let id = library::series_id(&title);
+                let cover = files.cover_path(&id);
+                if !cover.exists()
+                    && let Ok(bytes) = std::fs::read(files.page_path(&id, &key, 0))
+                    && let Some(bytes) = super::series_info::small_cover(&bytes)
+                {
+                    let _ = import::save_cover(&cover, &bytes);
+                }
+                self.db
+                    .record_chapter(&title, &self.settings.conversion, chapter, now());
+                self.save()?;
+                self.emit(Event::SavedChapter(key));
+                Ok(String::new())
+            }
+            Command::DownloadFinished(_) => unreachable!(),
             Command::Export(batch, target) => {
                 ensure!(!batch.books.is_empty(), "No series selected");
                 let mut pages = 0;
@@ -902,6 +1026,24 @@ mod tests {
                 let exported = std::fs::read_dir(path)?.next().unwrap()?.path();
                 assert_eq!(exported.extension().unwrap(), format.extension());
                 assert!(exported.metadata()?.len() > 0);
+                if format == pipeline::OriginalFormat::Cbz {
+                    s.import_books(vec![exported], &flag)?;
+                    let imported = s.db.series.last().unwrap();
+                    let archive_id = imported.id.clone();
+                    let key = imported.chapters[0].key.clone();
+                    s.db.with_reading(&archive_id, |p| p.record(&key, 1, 0.6, 2, now()));
+                    let state_path = temp.path().join("reading.mpstate");
+                    s.execute(Command::ReadingState(state_path.clone(), true), &flag)
+                        .await?;
+                    let shared = web_engine::state::parse(&std::fs::read(&state_path)?).unwrap();
+                    assert_eq!(shared.books.len(), 1);
+                    s.db.reading.remove(&archive_id);
+                    s.execute(Command::ReadingState(state_path, false), &flag)
+                        .await?;
+                    assert_eq!(s.db.reading_of(&archive_id).unwrap().page, 1);
+                    s.execute(Command::Delete(vec![archive_id], false), &flag)
+                        .await?;
+                }
             }
             s.execute(Command::Delete(vec![id], false), &flag).await?;
             assert!(s.db.series.is_empty());

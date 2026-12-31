@@ -228,116 +228,6 @@ impl Point {
         }
         v
     }
-    fn tasks(&self, cx: &Context<Self>) -> Div {
-        let mut v = col()
-            .child(label("Tasks"))
-            .child("Downloads and exports, running and finished.")
-            .child(
-                div()
-                    .mt_5()
-                    .font_family(PIXEL)
-                    .text_color(white())
-                    .text_size(px(19.))
-                    .child("Downloads"),
-            );
-        if !self.busy && !self.queue.is_empty() {
-            v = v.child(button(cx, "Resume downloads", true, |s, _| s.start_next()));
-        }
-        for (i, (title, requests)) in self.queue.iter().enumerate() {
-            let locked = usize::from(self.downloading);
-            v = v.child(
-                row()
-                    .id(("queued", i))
-                    .child(format!("{} · {} remaining", title, requests.len()))
-                    .when(i > locked, |r| {
-                        r.child(button(cx, "Move up", false, move |s, _| {
-                            s.queue.swap(i, i - 1);
-                            s.save_queue()
-                        }))
-                    })
-                    .when(i >= locked, |r| {
-                        r.child(button(cx, "Remove", false, move |s, _| {
-                            s.queue.remove(i);
-                            s.save_queue()
-                        }))
-                    }),
-            );
-        }
-        if self.downloading {
-            v = v.child(
-                row()
-                    .child(button(
-                        cx,
-                        if self.flag.is_paused() {
-                            "Resume"
-                        } else {
-                            "Pause"
-                        },
-                        false,
-                        |s, _| {
-                            if s.flag.is_paused() {
-                                s.flag.resume()
-                            } else {
-                                s.flag.pause()
-                            }
-                        },
-                    ))
-                    .child(button(cx, "Cancel", false, |s, _| {
-                        s.flag.cancel();
-                        s.flag.resume();
-                        s.status = "Cancelling…".into()
-                    })),
-            );
-        } else if self.busy && self.cancellable {
-            v = v.child(
-                row()
-                    .child(div().flex_1().truncate().child(self.status.clone()))
-                    .child(button(cx, "Cancel", false, |s, _| {
-                        s.flag.cancel();
-                        s.status = "Cancelling…".into()
-                    })),
-            );
-        } else if !self.busy
-            && self.history.is_empty()
-            && self.queue.is_empty()
-            && self.exports.records.is_empty()
-        {
-            v = v.child("No tasks yet")
-        }
-        if !self.exports.records.is_empty() {
-            v = v.child(label("Exports"));
-            for rec in self.exports.records.iter().rev().take(30) {
-                let details = format!(
-                    "{} · {} · {} · {}",
-                    rec.format.to_uppercase(),
-                    quantity(rec.chapters, "chapter"),
-                    quantity(rec.pages, "page"),
-                    rec.target
-                );
-                v = v.child(
-                    col()
-                        .gap_1()
-                        .py_2()
-                        .child(div().text_color(rgb(LIGHT)).child(rec.title.clone()))
-                        .child(div().text_sm().child(details)),
-                );
-            }
-        }
-        if !self.history.is_empty() {
-            v = v.child(
-                div()
-                    .mt_5()
-                    .font_family(PIXEL)
-                    .text_color(white())
-                    .text_size(px(19.))
-                    .child("Recent activity"),
-            )
-        }
-        for entry in &self.history {
-            v = v.child(panel().child(entry.clone()))
-        }
-        v
-    }
 }
 impl Render for Point {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -386,8 +276,17 @@ impl Render for Point {
             .text_color(rgb(INK))
             .text_size(px(14.5))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                if s.page == Tasks && e.keystroke.key == "escape" && s.close_task_dialog() {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if matches!(s.page, Book | Chapters) && e.keystroke.key == "escape" {
-                    s.back_from_series();
+                    if s.ask_folder {
+                        s.ask_folder = false
+                    } else {
+                        s.back_from_series();
+                    }
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -515,5 +414,7 @@ impl Render for Point {
                 |root| root.child(self.selected_bar(cx)),
             )
             .children(self.shelf_dialog(cx))
+            .children(self.task_dialog(cx))
+            .children(self.folder_dialog(cx))
     }
 }

@@ -5545,12 +5545,14 @@ dependencies = [
  "gpui_renderer_wgpu",
  "image",
  "library",
+ "notify-rust",
  "pipeline",
  "rfd",
  "search",
  "sources",
  "tempfile",
  "tokio",
+ "web-engine",
 ]
 
 [[package]]

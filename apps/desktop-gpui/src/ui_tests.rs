@@ -469,6 +469,66 @@ fn series_sort_range_filter_and_export(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn download_preferences_and_live_progress(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    click(cx, "dock-Settings");
+    click(cx, "settings-2");
+    click(cx, "speed-Advanced");
+    click(cx, "limit-0");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("999");
+    cx.simulate_keystrokes("enter");
+    click(cx, "spread-sources");
+    click(cx, "quality-Full");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            assert_eq!(
+                s.settings.download.custom_chapters,
+                library::DownloadLimits::MAX_CHAPTERS
+            );
+            assert!(s.settings.download.spread_sources);
+            assert_eq!(s.settings.page_quality, library::PageQuality::Full);
+            s.go(Page::Tasks);
+            s.busy = true;
+            s.downloading = true;
+            s.queue.push((
+                "Live".into(),
+                vec![pipeline::ChapterRequest {
+                    name: "First".into(),
+                    key: Some("c1".into()),
+                    number: Some(1.),
+                    options: vec![],
+                }],
+            ));
+            s.progress.begin(1);
+            s.progress.note(pipeline::JobEvent::ChapterStarted {
+                index: 0,
+                total: 1,
+                name: "First".into(),
+            });
+            s.progress.note(pipeline::JobEvent::PageDone {
+                chapter_index: 0,
+                done: 3,
+                total: 4,
+            });
+            assert_eq!(s.progress.fraction(), 0.75);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "pause-batch");
+    assert!(cx.update(|_, cx| view.read(cx).flag.is_paused()));
+    click(cx, "pause-all");
+    assert!(!cx.update(|_, cx| view.read(cx).flag.is_paused()));
+    click(cx, "cancel-all");
+    click(cx, "keep-tasks");
+    assert!(!cx.update(|_, cx| view.read(cx).queue.is_empty()));
+    click(cx, "cancel-all");
+    click(cx, "confirm-tasks");
+    assert!(cx.update(|_, cx| view.read(cx).queue.is_empty() && view.read(cx).flag.is_cancelled()));
+}
+
 fn open_sample(s: &mut Point) {
     let edges = super::service::page_edges(&s.pages);
     s.open_strip(s.book.clone(), s.chapter.clone(), s.pages.clone(), edges);
