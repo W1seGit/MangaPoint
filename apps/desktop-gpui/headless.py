@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -63,13 +64,15 @@ def private_display(runtime, output, size):
             if server.poll() is not None:
                 break
             sockets = [p for p in runtime.glob("wayland-*") if p.is_socket()]
-            if sockets:
+            ipc = list(runtime.glob(f"sway-ipc.*.{server.pid}.sock"))
+            if sockets and ipc and ipc[0].is_socket():
                 break
             time.sleep(0.05)
         else:
             raise RuntimeError("Private compositor timed out")
         if server.poll() is not None:
             raise RuntimeError(f"Private compositor failed. See {output}/sway.log")
+        env["SWAYSOCK"] = str(ipc[0])
         env["WAYLAND_DISPLAY"] = sockets[0].name
         yield env
 
@@ -118,7 +121,34 @@ def reference_env(base):
     return env
 
 
-def compare(binary, runtime, output, env):
+def fullscreen(runtime, env):
+    # Exclude e.g. GTK's client-side title bar. Both windows must get the
+    # same content viewport, with no cropping or scaling of the captures.
+    ipc = Path(env["SWAYSOCK"])
+    if ipc.parent != runtime or not ipc.is_socket() or ipc.is_symlink():
+        raise RuntimeError("No private compositor IPC socket")
+    command = shutil.which("swaymsg")
+    private = dict(env)
+    if not command:
+        command = CACHE / "usr/bin/swaymsg"
+        private["LD_LIBRARY_PATH"] = str(CACHE / "usr/lib")
+    sp.run([command, "-s", ipc, "fullscreen enable"], env=private,
+           check=True, stdout=sp.DEVNULL, timeout=4)
+
+
+def install_fixture(profile):
+    release = (ROOT / "crates/catalog/src/release.rs").read_text()
+    tag = re.search('VERSION_TAG: &str = "([^"]+)"', release)[1]
+    install = profile / "suwayomi" / f"suwayomi-{tag}"
+    (install / "bin").mkdir(parents=True)
+    (install / "bin/Suwayomi-Server.jar").touch()
+    program = install / "jre/bin/java"
+    program.parent.mkdir(parents=True)
+    shutil.copyfile(Path(__file__).parent / "tests/fixtures/catalog.py", program)
+    program.chmod(0o700)
+
+
+def compare(binary, runtime, output, env, catalog=False):
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -131,6 +161,8 @@ def compare(binary, runtime, output, env):
         (profile / "settings.json").write_text(json.dumps({
             "setup_step": "Reader", "update_check": False,
         }))
+        if catalog:
+            install_fixture(profile)
         isolated = dict(env, MANGAPOINT_HOME=str(profile), GDK_BACKEND="wayland",
                         XDG_SESSION_TYPE="wayland", GDK_SCALE="1",
                         XDG_CACHE_HOME=str(profile / "cache"),
@@ -141,7 +173,24 @@ def compare(binary, runtime, output, env):
         with (output / f"{name}.log").open("w") as log, running(
             [app], env=isolated, stdout=log, stderr=sp.STDOUT
         ) as process:
-            time.sleep(3)
+            time.sleep(2)
+            fullscreen(runtime, isolated)
+            time.sleep(1)
+
+            def click(x, y):
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.connect(str(address))
+                    sp.run([tool, str(x), str(y)], stdin=client, env=isolated,
+                           check=True, timeout=5)
+
+            def type_keys(*args):
+                # libwayland takes ownership of this already-connected socket.
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.connect(str(address))
+                    fd = client.fileno()
+                    sp.run(["wtype", "-s", "250", "-d", "180", *args],
+                           env=dict(isolated, WAYLAND_SOCKET=str(fd)),
+                           pass_fds=(fd,), check=True, timeout=8)
 
             def capture(page):
                 if process.poll() is not None:
@@ -156,10 +205,7 @@ def compare(binary, runtime, output, env):
                 ("tasks", 1300, 863, 1317), ("settings", 1370, 863, 1385),
                 ("export", 788, 863, 788)
             ]:
-                with socket.socket(socket.AF_UNIX) as client:
-                    client.connect(str(address))
-                    sp.run([tool, str(x), str(y)], stdin=client, env=isolated,
-                           check=True, timeout=5)
+                click(x, y)
                 time.sleep(1.5)
                 for _ in range(12):
                     if selected(isolated, active):
@@ -169,6 +215,28 @@ def compare(binary, runtime, output, env):
                     capture(f"failed-{page}")
                     raise RuntimeError(f"{name} did not activate {page}")
                 capture(page)
+                if catalog and page == "search":
+                    click(705, 466)
+                    type_keys("Sky Garden", "-s", "300", "-k", "Return")
+                    time.sleep(2)
+                    capture("results")
+                    # Click the first cover, then wait for chapter discovery.
+                    click(140, 305)
+                    time.sleep(2)
+                    capture("series")
+                    click(1310, 95)
+                    saved = profile / "library.json"
+                    for _ in range(50):
+                        if saved.exists() and '"Sky Garden"' in saved.read_text():
+                            break
+                        time.sleep(0.1)
+                    else:
+                        capture("failed-save")
+                        raise RuntimeError(f"{name} did not save the selected series")
+                    time.sleep(1)
+                    capture("saved")
+            if catalog:
+                (profile / "server-data/fixture.stop").touch()
 
 
 def main():
@@ -176,7 +244,13 @@ def main():
     parser.add_argument("size", nargs="?", default="1440x900", choices=["1440x900", "840x900"])
     parser.add_argument("--compare", action="store_true",
                         help="Run the original and GPUI builds on the same private 1440x900 output")
+    parser.add_argument("--catalog", action="store_true",
+                        help="Include offline catalog search and chapters in the comparison")
     args = parser.parse_args()
+    if args.catalog:
+        args.compare = True
+        if not shutil.which("wtype"):
+            parser.error("--catalog needs wtype for the private Wayland keyboard")
     if args.compare and args.size != "1440x900":
         parser.error("--compare uses 1440x900 to match the original app's minimum size")
     os.chdir(ROOT)
@@ -193,8 +267,10 @@ def main():
     print(f"Captures in {output}", flush=True)
     with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
         with private_display(Path(runtime), output, args.size) as env:
-            run = compare if args.compare else walkthrough
-            run(binary, Path(runtime), output, env)
+            if args.compare:
+                compare(binary, Path(runtime), output, env, args.catalog)
+            else:
+                walkthrough(binary, Path(runtime), output, env)
 
 
 if __name__ == "__main__":
