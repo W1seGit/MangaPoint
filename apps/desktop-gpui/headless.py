@@ -111,7 +111,10 @@ def pixels_in(env, x, y, w, h):
 def selected(env, x):
     # The active dock item is a 50px clay circle. Sample the whole button
     # because its dark icon can cover any individual pixel.
-    return pixels_in(env, x - 25, 838, 50, 50).count(bytes.fromhex("aa8d7e")) > 950
+    # A notification above Tasks can cast a small shadow onto its circle.
+    pixels = pixels_in(env, x - 25, 838, 50, 50)
+    return sum(abs(r - 170) <= 7 and abs(g - 141) <= 7 and abs(b - 126) <= 7
+               for r, g, b in zip(*[iter(pixels)] * 3)) > 950
 
 
 def check_reader_title(env):
@@ -242,7 +245,7 @@ def plan_chapter(saved, click, capture):
     capture("planned")
 
 
-def seed_import(profile):
+def seed_import(profile, pages=1):
     """Build an ordinary old-style imported book with four editable chapters."""
     from runpy import run_path
 
@@ -254,10 +257,13 @@ def seed_import(profile):
     for i in range(1, 5):
         key = f"chapter-{i}"
         (folder / key).mkdir()
-        data = page(i + 1)
-        (folder / key / "00001.img").write_bytes(data)
+        size = 0
+        for j in range(1, pages + 1):
+            data = page((i + j) % 8)
+            (folder / key / f"{j:05}.img").write_bytes(data)
+            size += len(data)
         chapters.append(dict(key=key, number=i, source_id="import", chapter_id=-i,
-                             name=f"Chapter {i}: The Garden", pages=1, bytes=len(data)))
+                             name=f"Chapter {i}: The Garden", pages=pages, bytes=size))
     book = dict(id=folder.name, title="A Train in the Mountains", chapters=chapters,
                 imported=dict(files=["My Book.cbz"], at=1700000300),
                 info=dict(description="A train arrives at a mountain garden.",
@@ -320,7 +326,57 @@ def edit_import(name, profile, click, type_keys, capture):
     return art.read_bytes()
 
 
-def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False):
+def export_book(name, profile, click, capture, env):
+    """Use displayed controls and the real writer on a disposable local folder."""
+    click(790, 863)
+    time.sleep(1.5)
+    capture("sample")
+    click(250, 682)
+    time.sleep(0.65)
+    capture("add-series")
+    click(635, 438)
+    time.sleep(1.5)
+    capture("ready")
+    click(1250, 782)
+    history = profile / "exports.json"
+    for _ in range(160):
+        if history.exists():
+            records = json.loads(history.read_text())["records"]
+            if records:
+                break
+        time.sleep(0.1)
+    else:
+        capture("failed-export")
+        raise RuntimeError(f"{name} did not create the export")
+    time.sleep(0.8)
+    capture("exported")
+    if not selected(env, 788):
+        raise RuntimeError(f"{name} navigated away from Export after sending")
+    record, = records
+    if (record["series_id"], record["chapters"], record["pages"], record["format"]) != (
+            "my-import", 4, 20, "xtc"):
+        raise RuntimeError(f"{name} exported the wrong selection")
+    entry, = record["files"]
+    target = profile / "local-export" / "A Train in the Mountains - Ch 1-4.xtc"
+    if Path(entry["path"]) != target or entry["bytes"] != target.stat().st_size:
+        raise RuntimeError(f"{name} recorded a different file than the one written")
+    data = target.read_bytes()
+    # converter/src/xtc/writer.rs writes a 56-byte header followed by the
+    # title, author, publisher, language, then a little-endian creation time.
+    created = 56 + 128 + 64 + 32 + 16
+    timestamp = int.from_bytes(data[created:created + 4], "little")
+    if len(data) < 1024 or abs(timestamp - time.time()) > 90:
+        raise RuntimeError(f"{name} wrote an incomplete XTC or an invalid creation date")
+    click(1300, 863)
+    time.sleep(1.8)
+    capture("tasks")
+    if not selected(env, 1317):
+        raise RuntimeError(f"{name} could not reach Tasks after exporting")
+    print(f"{name} wrote {len(data)} bytes", flush=True)
+    return data[:created] + data[created + 4:]
+
+
+def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False, export=False):
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -328,16 +384,20 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
         raise RuntimeError("No private compositor socket")
     tool = binary.parent / "examples/headless-click"
     reference_cover = None
+    reference_export = None
     for name, app in [("dioxus", binary.with_name("mangapoint")), ("native", binary)]:
         profile = runtime / name
         profile.mkdir()
         (profile / "settings.json").write_text(json.dumps({
-            "setup_step": "Done" if imported else "Reader", "update_check": False, "notifications": False,
+            "setup_step": "Done" if imported or export else "Reader", "update_check": False, "notifications": False,
             **({"library_dir": str(profile / "offline"), "ask_download_folder": planner,
-                "page_quality": "Save"} if workflow or planner or imported else {}),
+                "page_quality": "Save"} if workflow or planner or imported or export else {}),
+            **({"export": {"output_dir": str(profile / "local-export")}} if export else {}),
         }))
-        if imported:
-            seed_import(profile)
+        if imported or export:
+            seed_import(profile, pages=5 if export else 1)
+        if export:
+            (profile / "local-export").mkdir()
         if catalog:
             install_fixture(profile)
         isolated = dict(env, MANGAPOINT_HOME=str(profile), GDK_BACKEND="wayland",
@@ -376,7 +436,12 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                        check=True, timeout=5)
                 print(f"Captured {name} {page}", flush=True)
 
-            if imported:
+            if export:
+                result = export_book(name, profile, click, capture, isolated)
+                if reference_export is not None and reference_export != result:
+                    raise RuntimeError("XTC bytes differ outside the creation timestamp")
+                reference_export = result
+            elif imported:
                 cover = edit_import(name, profile, click, type_keys, capture)
                 if reference_cover is not None and reference_cover != cover:
                     raise RuntimeError("Different artwork for the same first page")
@@ -384,7 +449,7 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                 displayed = pixels_in(isolated, 50, 250, 165, 180)
             else:
                 capture("setup")
-            for page, x, y, active in [] if imported else [
+            for page, x, y, active in [] if imported or export else [
                 ("search", 1260, 854, 652), ("library", 720, 863, 720),
                 ("tasks", 1300, 863, 1317), ("settings", 1370, 863, 1385),
                 ("export", 788, 863, 788)
@@ -456,6 +521,8 @@ def main():
     parser.add_argument("--catalog", action="store_true",
                         help="Include offline catalog search and chapters in the comparison")
     paths = parser.add_mutually_exclusive_group()
+    paths.add_argument("--export", action="store_true",
+                       help="Compare local XTC exports from the two real editors")
     paths.add_argument("--imported", action="store_true",
                        help="Edit an imported book, compare cover bytes and verify a restart")
     paths.add_argument("--planner", action="store_true",
@@ -463,7 +530,7 @@ def main():
     paths.add_argument("--workflow", action="store_true",
                         help="Also download, read and upgrade a chapter in both temporary profiles")
     args = parser.parse_args()
-    if args.workflow or args.planner or args.imported:
+    if args.workflow or args.planner or args.imported or args.export:
         args.catalog = True
     if args.catalog:
         args.compare = True
@@ -486,7 +553,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
         with private_display(Path(runtime), output, args.size) as env:
             if args.compare:
-                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported)
+                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported, args.export)
             else:
                 walkthrough(binary, Path(runtime), output, env)
 

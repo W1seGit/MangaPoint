@@ -148,7 +148,6 @@ impl Point {
         let Some(batch) = self.export_batch(cx) else {
             return;
         };
-        self.go(Tasks);
         self.dispatch_export(Command::Export(batch, target));
     }
     pub(super) fn destination_picker(&self, cx: &Context<Self>) -> Div {

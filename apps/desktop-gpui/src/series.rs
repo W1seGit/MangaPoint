@@ -624,7 +624,7 @@ impl Point {
             .collect::<BTreeSet<_>>();
         self.export_only(self.book.clone());
         if !keys.is_empty() {
-            self.export_keys = keys;
+            self.set_export_keys(keys);
             self.first_preview();
             self.ui.chapter = self
                 .export_book()

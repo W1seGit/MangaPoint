@@ -500,7 +500,7 @@ impl Point {
                 .child(
                     body.px_0()
                         .pt_0()
-                        .pb(px(83.))
+                        .pb(px(workspace::DOCK))
                         .child(self.export_view(w, h, cx)),
                 )
                 .child(self.dock(w, cx))

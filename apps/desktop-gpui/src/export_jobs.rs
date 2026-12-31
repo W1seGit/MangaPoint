@@ -89,7 +89,9 @@ impl Service {
                 result = &mut running.task => {
                     let result = result.map_err(anyhow::Error::from).and_then(|r| r);
                     let flag = running.flag.clone();
-                    self.notify_completion("Export", &result, &flag);
+                    if result.is_err() {
+                        self.notify_completion("Export", &result, &flag);
+                    }
                     self.export = None;
                     self.emit(Event::ExportFinished(result));
                 }
@@ -219,6 +221,7 @@ impl Service {
             files(&self.paths, &self.settings),
             self.events.clone(),
             jobs,
+            self.settings.notifications,
             flag.clone(),
         ));
         self.export = Some(Running {
@@ -291,10 +294,9 @@ async fn convert(
     files: LibraryFiles,
     events: Sender<Event>,
     jobs: Vec<ExportJob>,
+    notifications: bool,
     flag: CancelFlag,
 ) -> Result<String> {
-    let mut files_written = 0;
-    let mut suffix = "";
     for job in jobs {
         ensure!(!flag.is_cancelled(), "Cancelled.");
         let plan = load(&paths)?;
@@ -333,12 +335,13 @@ async fn convert(
         let outcome = pipeline::export_series(&files, &job, Some(tx), &flag).await;
         monitor.await?;
         let out = outcome?;
-        files_written += out.files.len();
-        suffix = match job.target {
-            ExportTarget::Device { .. } => " Safe to unplug.",
-            ExportTarget::WebDav { .. } => " Sent to the reader.",
+        let suffix = match job.target {
+            ExportTarget::Device { .. } => ". Safe to unplug.",
+            ExportTarget::WebDav { .. } => ". Sent to the reader.",
             _ => "",
         };
+        let summary = format!("Exported {} file(s){suffix}", out.files.len());
+        let title = job.series.title.clone();
         // History may have been edited while this book converted. Re-read it
         // here and commit without yielding to another profile command.
         let history = JsonFile::<library::ExportsDb>::new(paths.exports_file());
@@ -387,6 +390,18 @@ async fn convert(
             plan.items.remove(0);
             save(&paths, &plan, &events)?;
         }
+        // A later book may fail or be cancelled. Only announce completed
+        // writes after their history and recovery queue are durable.
+        let _ = events.try_send(Event::Success(format!(
+            "{title}: {}",
+            summary.to_lowercase()
+        )));
+        Service::system_notification(
+            notifications,
+            "Export finished".into(),
+            format!("{title}: {summary}"),
+            &flag,
+        );
     }
-    Ok(format!("Exported {files_written} file(s).{suffix}"))
+    Ok(String::new())
 }

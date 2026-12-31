@@ -12,7 +12,7 @@ mod editor;
 mod presets;
 #[path = "split.rs"]
 mod split;
-pub use split::Layout;
+pub use split::{DOCK, Layout};
 
 #[derive(Default)]
 pub(super) struct Ui {
@@ -24,6 +24,9 @@ pub(super) struct Ui {
     preset_prompt: Option<presets::Prompt>,
     renaming: Option<String>,
     pub chapter: usize,
+    range_error: Option<String>,
+    chapters_scroll: UniformListScrollHandle,
+    panel_scroll: [ScrollHandle; 5],
     pub exported: std::collections::HashSet<String>,
     cache: preview::Cache,
     count: usize,
@@ -61,72 +64,9 @@ fn section(name: &'static str) -> Div {
         .text_size(px(18.))
         .child(name)
 }
-fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
-    let (title, asset) = [
-        ("Presets", "layers"),
-        ("Edit", "sliders-horizontal"),
-        ("Series", "book-open"),
-        ("Chapters", "list-checks"),
-        ("Send to", "file-down"),
-    ][i];
-    let closed = s.plan.folded[i];
-    row()
-        .bg(rgb(THIRD))
-        .gap_0()
-        .h(px(40.))
-        .w_full()
-        .flex_none()
-        .pr_2()
-        .child(
-            row()
-                .id(("panel", i))
-                .debug_selector(move || format!("panel-{i}"))
-                .px_3()
-                .h_full()
-                .flex_1()
-                .gap_2()
-                .cursor_pointer()
-                .child(illustrations::icon(
-                    if closed {
-                        "chevron-right"
-                    } else {
-                        "chevron-down"
-                    },
-                    INK,
-                    14.,
-                ))
-                .child(illustrations::icon(asset, INK, 16.))
-                .child(
-                    div()
-                        .font_family(PIXEL)
-                        .text_size(px(14.))
-                        .text_color(rgb(LIGHT))
-                        .child(title.to_uppercase()),
-                )
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.toggle_panel(i);
-                    cx.notify()
-                })),
-        )
-        .when(i == 3, |el| {
-            el.child(div().text_xs().child(format!(
-                "{} of {}",
-                s.export_keys.len(),
-                s.export_book().map_or(0, |b| b.chapters.len())
-            )))
-        })
-        .when(i == 2, |el| {
-            el.child(
-                button_base(cx, "add-series", false, |s, _| s.open_picker())
-                    .debug_selector(|| "add-series".into())
-                    .gap_1()
-                    .h(px(26.))
-                    .px_2()
-                    .child(illustrations::icon("plus", INK, 14.))
-                    .child("Add"),
-            )
-        })
-}
+#[path = "export_panels.rs"]
+mod panels;
+use panels::bar;
 fn export_range(
     input: &str,
     chapters: &[library::DownloadedChapter],
@@ -134,7 +74,7 @@ fn export_range(
     let numbers: Vec<_> = chapters.iter().map(|c| c.number).collect();
     let found = chapter_rules::select_by_text(input, &numbers)?;
     if found.is_empty() {
-        return Err("No chapter of this series has a number in that range".into());
+        return Err("no chapter of this series has a number in that range".into());
     }
     Ok(found.into_iter().map(|i| chapters[i].key.clone()).collect())
 }
@@ -149,13 +89,15 @@ impl Point {
         };
         match export_range(&self.export_range.read(cx).value(), &book.chapters) {
             Ok(keys) => {
-                self.export_keys = keys;
-                self.status.clear();
+                self.set_export_keys(keys);
+                self.ui.range_error = None;
             }
-            Err(msg) => self.problem(msg),
+            Err(msg) => self.ui.range_error = Some(msg),
         }
     }
     pub fn first_preview(&mut self) {
+        self.ui.range_error = None;
+        self.ui.chapters_scroll = UniformListScrollHandle::new();
         self.ui.page = 0;
         self.ui.chapter = 0;
         self.ui.wifi_for = None;
@@ -476,19 +418,13 @@ impl Point {
         let Some(book) = self.export_book() else {
             return col();
         };
-        let total: usize = book
-            .chapters
-            .iter()
-            .filter(|c| self.export_keys.contains(&c.key))
-            .map(|c| c.pages)
-            .sum();
         let narrow = w < 1080.;
         let (left, middle, right) = self.ui.split.layout.widths(w);
         let heights = self.ui.split.heights;
         let original = device_profiles::is_original(&self.settings.device);
         let available = middle - 48.;
         let reader = self.settings.device_profile();
-        let mut frame = col().relative().gap_0().size_full().text_size(px(14.));
+        let mut frame = col().relative().gap_0().size_full().text_size(px(14.5));
         if narrow {
             frame = frame.child(
                 row().p_2().justify_center().children(
@@ -509,41 +445,22 @@ impl Point {
                     .gap_0()
                     .bg(rgb(DARK))
                     .w(px(left))
+                    .flex_none()
+                    .border_r_1()
+                    .border_color(rgb(THIRD))
                     .when(!original, |el| {
                         el.child(bar(self, 0, cx))
                             .when(heights[0] > 0., |el| {
-                                el.child(
-                                    div()
-                                        .id("presets")
-                                        .h(px(heights[0]))
-                                        .flex_none()
-                                        .overflow_y_scroll()
-                                        .child(self.preset_panel(cx)),
-                                )
+                                el.child(self.panel_body(0, self.preset_panel(cx), cx))
                             })
                             .child(bar(self, 1, cx))
                             .when(heights[1] > 0., |el| {
-                                el.child(
-                                    div()
-                                        .id("edit-panel")
-                                        .h(px(heights[1]))
-                                        .flex_none()
-                                        .min_h_0()
-                                        .overflow_y_scroll()
-                                        .child(self.options(cx)),
-                                )
+                                el.child(self.panel_body(1, self.options(cx), cx))
                             })
                     })
                     .child(bar(self, 2, cx))
                     .when(heights[2] > 0., |el| {
-                        el.child(
-                            div()
-                                .id("series-list")
-                                .h(px(heights[2]))
-                                .flex_none()
-                                .overflow_y_scroll()
-                                .child(self.series_panel(cx)),
-                        )
+                        el.child(self.panel_body(2, self.series_panel(cx), cx))
                     }),
             );
         }
@@ -593,7 +510,7 @@ impl Point {
                     |s, _| s.reset_preview(),
                 ));
             } else if self.drag.is_none() {
-                output = output.child(if total == 0 {
+                output = output.child(if self.export_keys.is_empty() {
                     "Select chapters to preview"
                 } else {
                     "Rendering preview…"
@@ -611,94 +528,6 @@ impl Point {
             );
         }
         if !narrow || self.ui.tab == 2 {
-            let all = self.export_keys.len() == book.chapters.len();
-            let chapters = uniform_list(
-                "send-chapters",
-                book.chapters.len(),
-                cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                    let Some(b) = s.export_book() else {
-                        return vec![];
-                    };
-                    range
-                        .filter_map(|i| {
-                            let c = b.chapters.get(i)?;
-                            let key = c.key.clone();
-                            let selected = s.export_keys.contains(&key);
-                            let shown = s.ui.chapter == i;
-                            let already = s.ui.exported.contains(&key);
-                            let check = button_base(cx, "include", selected, move |s, cx| {
-                                cx.stop_propagation();
-                                if !s.export_keys.remove(&key) {
-                                    s.export_keys.insert(key.clone());
-                                }
-                            })
-                            .debug_selector(move || format!("include-chapter-{i}"))
-                            .size(px(16.))
-                            .px_0()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(INK))
-                            .when(selected, |el| {
-                                el.child(illustrations::icon("check", DARK, 13.))
-                            });
-                            Some(
-                                row()
-                                    .id(("export-ch", i))
-                                    .debug_selector(move || format!("show-chapter-{i}"))
-                                    .w_full()
-                                    .gap_2()
-                                    .px_2()
-                                    .h(px(36.))
-                                    .cursor_pointer()
-                                    .text_size(px(13.))
-                                    .when(shown, |el| {
-                                        el.bg(rgb(SUB)).border_l_2().border_color(rgb(INK))
-                                    })
-                                    .when(!selected, |el| el.opacity(0.65))
-                                    .hover(|el| el.bg(rgb(THIRD)))
-                                    .child(check)
-                                    .child(
-                                        div().w(px(36.)).truncate().child(
-                                            c.number
-                                                .map(wording::format_number)
-                                                .unwrap_or_else(|| "–".into()),
-                                        ),
-                                    )
-                                    .child(
-                                        div().flex_1().min_w_0().truncate().child(c.name.clone()),
-                                    )
-                                    .when(already, |el| {
-                                        el.child(
-                                            div()
-                                                .rounded_full()
-                                                .px_1()
-                                                .bg(rgb(THIRD))
-                                                .text_xs()
-                                                .child("exported"),
-                                        )
-                                    })
-                                    .child(div().text_xs().child(wording::human_bytes(
-                                        if b.is_sample() {
-                                            preview::sample_bytes().unwrap_or(0)
-                                        } else {
-                                            c.bytes
-                                        },
-                                    )))
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        if s.ui.chapter != i {
-                                            s.ui.chapter = i;
-                                            s.ui.page = 0;
-                                            s.reset_preview();
-                                        }
-                                        s.ui.tab = 0;
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .collect()
-                }),
-            )
-            .flex_1();
             let mut readers = col().gap_1().child(
                 button_base(cx, "original-quality", original, |s, _| {
                     s.settings.device = device_profiles::PHONE_ORIGINAL_ID.into();
@@ -802,80 +631,20 @@ impl Point {
                     .bg(rgb(DARK))
                     .gap_0()
                     .w(px(right))
+                    .flex_none()
+                    .border_l_1()
+                    .border_color(rgb(THIRD))
                     .child(bar(self, 3, cx))
                     .when(heights[3] > 0., |el| {
-                        el.child(
-                            col()
-                                .h(px(heights[3]))
-                                .gap_0()
-                                .overflow_hidden()
-                                .flex_none()
-                                .child(
-                                    row()
-                                        .p_2()
-                                        .gap_1()
-                                        .child(
-                                            button_base(cx, "every-chapter", false, move |s, _| {
-                                                s.export_keys = if all {
-                                                    BTreeSet::new()
-                                                } else {
-                                                    s.export_book()
-                                                        .into_iter()
-                                                        .flat_map(|b| {
-                                                            b.chapters.iter().map(|c| c.key.clone())
-                                                        })
-                                                        .collect()
-                                                };
-                                                s.status.clear();
-                                            })
-                                            .debug_selector(|| "select-all-chapters".into())
-                                            .bg(rgb(DARK))
-                                            .gap_1()
-                                            .px_1()
-                                            .text_size(px(13.))
-                                            .child(
-                                                div()
-                                                    .size(px(16.))
-                                                    .border_1()
-                                                    .border_color(rgb(INK))
-                                                    .rounded_sm()
-                                                    .when(all, |el| {
-                                                        el.bg(rgb(INK)).child(illustrations::icon(
-                                                            "check", DARK, 13.,
-                                                        ))
-                                                    }),
-                                            )
-                                            .child("Every chapter"),
-                                        )
-                                        .child(
-                                            div()
-                                                .debug_selector(|| "export-range".into())
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(Input::new(&self.export_range)),
-                                        )
-                                        .child(
-                                            button(cx, "Select", false, |s, cx| {
-                                                s.apply_export_range(cx)
-                                            })
-                                            .text_size(px(12.))
-                                            .px_2(),
-                                        ),
-                                )
-                                .child(chapters),
-                        )
+                        el.child(self.chapters_panel(book.chapters.len(), right - 1., cx))
                     })
-                    .child(bar(self, 4, cx))
+                    // The one-pixel resize divider overlaps the preceding panel.
+                    .child(
+                        bar(self, 4, cx)
+                            .when(heights[3] > 0. && heights[4] > 0., |b| b.mt(px(-1.))),
+                    )
                     .when(heights[4] > 0., |el| {
-                        el.child(
-                            div()
-                                .id("destination")
-                                .min_h_0()
-                                .h(px(heights[4]))
-                                .flex_none()
-                                .overflow_y_scroll()
-                                .child(destination),
-                        )
+                        el.child(self.panel_body(4, destination, cx))
                     })
                     .child(
                         div()

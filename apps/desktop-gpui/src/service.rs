@@ -421,13 +421,6 @@ pub fn run(
 }
 impl Service {
     fn notify_completion(&self, kind: &str, result: &Result<String>, flag: &CancelFlag) {
-        if cfg!(test)
-            || !self.settings.notifications
-            || flag.is_cancelled()
-            || std::env::var_os("MANGAPOINT_NATIVE_SMOKE").is_some()
-        {
-            return;
-        }
         let title = if result.is_ok() {
             format!("{kind} finished")
         } else {
@@ -437,6 +430,17 @@ impl Service {
             Ok(text) => text.clone(),
             Err(err) => err.to_string(),
         };
+        Self::system_notification(self.settings.notifications, title, message, flag);
+    }
+
+    fn system_notification(enabled: bool, title: String, message: String, flag: &CancelFlag) {
+        if cfg!(test)
+            || !enabled
+            || flag.is_cancelled()
+            || std::env::var_os("MANGAPOINT_NATIVE_SMOKE").is_some()
+        {
+            return;
+        }
         tokio::task::spawn_blocking(move || {
             let _ = notify_rust::Notification::new()
                 .appname("MangaPoint")

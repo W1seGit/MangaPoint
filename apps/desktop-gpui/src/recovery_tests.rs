@@ -353,7 +353,19 @@ async fn export_to_usb_folder_and_loopback_wifi_reader() -> Result<()> {
     ] {
         let mut selection = batch(&db);
         selection.books.truncate(1);
+        let expected = match &target {
+            ExportTarget::Device { .. } => "safe to unplug.",
+            _ => "sent to the reader.",
+        };
+        let title = selection.books[0].title.clone();
         worker.send(Command::Export(selection, target), &CancelFlag::new());
+        let Event::Success(message) = worker
+            .wait_for(|e| matches!(e, Event::Success(_) | Event::ExportFinished(_)))
+            .await
+        else {
+            panic!("missing per-series export confirmation")
+        };
+        assert_eq!(message, format!("{title}: exported 1 file(s). {expected}"));
         let Event::ExportFinished(result) = worker
             .wait_for(|e| matches!(e, Event::ExportFinished(_)))
             .await

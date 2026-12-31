@@ -136,7 +136,7 @@ impl ChapterGrid<'_> {
                     .cursor_pointer()
                     .w(px(43.))
                     .pl(px(3.))
-                    .child(check(all))
+                    .child(checkbox(all))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if let Some(slot) = slot {
                             s.planner.set_visible(slot, !all);
@@ -382,7 +382,7 @@ impl ChapterGrid<'_> {
                     .w(px(43.))
                     .pl(px(3.))
                     .flex_none()
-                    .child(check(checked).when(locked, |c| c.opacity(0.45))),
+                    .child(checkbox(checked).when(locked, |c| c.opacity(0.45))),
             )
             .child(
                 div()
@@ -432,13 +432,4 @@ impl ChapterGrid<'_> {
                 cx.notify()
             }))
     }
-}
-fn check(on: bool) -> Div {
-    div()
-        .size(px(15.))
-        .rounded(px(4.))
-        .bg(rgb(if on { INK } else { 0x2b2b2b }))
-        .border_1()
-        .border_color(rgb(if on { INK } else { 0x464646 }))
-        .when(on, |el| el.child(icon("check", 0xffffff, 13.)))
 }

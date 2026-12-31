@@ -38,6 +38,28 @@ fn click(cx: &mut VisualTestContext, name: &'static str) {
     cx.run_until_parked();
 }
 
+// GPUI reports layout bounds for clipped descendants too. Scroll in
+// the panel itself and verify the intended click will actually hit it.
+fn reveal(cx: &mut VisualTestContext, panel: &'static str, child: &'static str) {
+    let port = cx.debug_bounds(panel).unwrap();
+    let bounds = cx.debug_bounds(child).unwrap();
+    if !port.contains(&bounds.center()) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: port.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(
+                px(0.),
+                port.center().y - bounds.center().y,
+            )),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(
+            port.contains(&cx.debug_bounds(child).unwrap().center()),
+            "could not reveal {child} inside {panel}"
+        );
+    }
+}
+
 #[gpui::test]
 fn dock_navigation(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
@@ -2381,7 +2403,8 @@ fn export_uses_the_visible_location_without_a_second_dialog(cx: &mut TestAppCont
             assert!(s.status.contains("Connect"));
             s.ui.destination = None;
             s.start_export(cx);
-            assert_eq!(s.page, Page::Tasks);
+            assert_eq!(s.page, Page::Export);
+            assert!(s.delivery.running());
         })
     });
     let targets: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
@@ -2668,6 +2691,7 @@ fn conversion_groups_change_the_output_and_survive_a_panel_switch(cx: &mut TestA
     click(cx, "conversion-Crop to centre");
     click(cx, "edit-Spreads and zoom");
     click(cx, "edit-Look");
+    reveal(cx, "edit-panel", "conversion-Patterned");
     click(cx, "conversion-Patterned");
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
@@ -3616,4 +3640,81 @@ fn add_export_series_uses_a_modal_without_leaving_the_editor(cx: &mut TestAppCon
     assert!(cx.debug_bounds("available-0").is_some());
     click(cx, "close-adding");
     assert!(cx.debug_bounds("modal-panel").is_none());
+}
+
+#[gpui::test]
+fn export_range_errors_stay_inline_and_do_not_replace_the_selection(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.export_only(s.book.clone());
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "export-range");
+    cx.simulate_input("4-8");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chapter-range-error").is_some());
+    assert_eq!(cx.update(|_, cx| view.read(cx).export_keys.len()), 1);
+    click(cx, "select-all-chapters");
+    assert!(cx.debug_bounds("chapter-range-error").is_none());
+    assert!(cx.debug_bounds("export-disabled").is_some());
+    click(cx, "select-all-chapters");
+    assert!(cx.debug_bounds("export-start").is_some());
+}
+
+#[gpui::test]
+fn export_footer_matches_the_editor_and_validates_group_size_before_sending(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            sample(s, dir.path());
+            s.export_only(s.book.clone());
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let footer = cx.debug_bounds("export-footer").unwrap();
+    assert_eq!(footer.top(), px(636.));
+    assert_eq!(footer.bottom(), px(820.));
+    let button = cx.debug_bounds("export-start").unwrap();
+    assert_eq!(button.size.height, px(44.));
+    assert_eq!(button.size.width, px(321.));
+    cx.update(|w, cx| {
+        view.update(cx, |s, cx| {
+            s.plan.grouping = 2;
+            s.every_n.update(cx, |i, cx| i.set_value("0", w, cx));
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "export-disabled");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .all(|(cmd, _)| !matches!(cmd, super::Command::Export(..)))
+    );
+    cx.update(|w, cx| {
+        view.read(cx)
+            .every_n
+            .clone()
+            .update(cx, |i, cx| i.set_value("2", w, cx))
+    });
+    cx.run_until_parked();
+    click(cx, "export-start");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|(cmd, _)| matches!(cmd, super::Command::Export(..)))
+    );
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Export);
+    assert!(cx.debug_bounds("export-disabled").is_some());
 }

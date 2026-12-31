@@ -1,0 +1,346 @@
+//! Shared chrome for the five resizable panels and the pinned chapter controls.
+use super::*;
+use gpui_component::scroll::Scrollbar;
+use illustrations::icon;
+
+pub(super) fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
+    let (title, asset) = [
+        ("PRESETS", "layers"),
+        ("EDIT", "sliders-horizontal"),
+        ("SERIES", "book-open"),
+        ("CHAPTERS", "list-checks"),
+        ("SEND TO", "file-down"),
+    ][i];
+    let direction = if s.plan.folded[i] {
+        "chevron-right"
+    } else {
+        "chevron-down"
+    };
+    row()
+        .gap_0()
+        .bg(rgb(THIRD))
+        .border_t_1()
+        .border_color(rgb(0x5a4739))
+        .h(px(40.))
+        .flex_none()
+        .w_full()
+        .child(
+            row()
+                .id(("panel", i))
+                .debug_selector(move || format!("panel-{i}"))
+                .px(px(12.))
+                .h_full()
+                .flex_1()
+                .gap(px(8.))
+                .min_w_0()
+                .cursor_pointer()
+                .hover(|e| e.bg(rgb(0x52413a)).text_color(rgb(LIGHT)))
+                .child(icon(direction, INK, 14.).flex_none())
+                .child(icon(asset, INK, 14.).flex_none())
+                .child(
+                    div()
+                        .font_family(PIXEL)
+                        .text_size(px(13.775))
+                        .line_height(px(17.))
+                        .whitespace_nowrap()
+                        .child(title),
+                )
+                .when(i == 3, |el| {
+                    el.child(div().flex_1()).child(
+                        div()
+                            .font_family(PIXEL)
+                            .text_size(px(12.47))
+                            .text_color(rgb(0x817f7f))
+                            .whitespace_nowrap()
+                            .child(format!(
+                                "{} of {}",
+                                s.export_keys.len(),
+                                s.export_book().map_or(0, |b| b.chapters.len())
+                            )),
+                    )
+                })
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.toggle_panel(i);
+                    cx.notify()
+                })),
+        )
+        .when(i == 2, |el| {
+            el.child(
+                button_base(cx, "add-series", false, |s, _| s.open_picker())
+                    .debug_selector(|| "add-series".into())
+                    .gap(px(8.))
+                    .h(px(34.))
+                    .px(px(16.))
+                    .mr(px(12.))
+                    .font_family(PIXEL)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.05))
+                    .text_color(rgb(0x817f7f))
+                    .child(icon("plus", 0x817f7f, 14.))
+                    .child("Add"),
+            )
+        })
+}
+
+impl Point {
+    pub(super) fn panel_body(&self, i: usize, body: Div, cx: &Context<Self>) -> Div {
+        let id = [
+            "presets",
+            "edit-panel",
+            "series-list",
+            "chapters",
+            "destination",
+        ][i];
+        let handle = &self.ui.panel_scroll[i];
+        let h = self.ui.split.heights[i]
+            + if i == 4 && self.ui.split.heights[3] > 0. {
+                1.
+            } else {
+                0.
+            };
+        let entity = cx.weak_entity();
+        let measured = handle.clone();
+        let gutter = if handle.max_offset().y > px(0.) {
+            12.
+        } else {
+            0.
+        };
+        div()
+            .relative()
+            .h(px(h))
+            // Reserve scroll space as soon as the child has been measured.
+            // Waiting for pointer input can reflow the button being pressed.
+            .on_children_prepainted(move |_, window, cx| {
+                if (measured.max_offset().y > px(0.)) != (gutter > 0.) {
+                    let entity = entity.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = entity.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            })
+            .min_h_0()
+            .flex_none()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .size_full()
+                    .track_scroll(handle)
+                    .overflow_y_scroll()
+                    .pr(px(gutter))
+                    .child(body),
+            )
+            .child(div().absolute().inset_0().child(styled_scrollbar(
+                Scrollbar::vertical(handle).id(("panel-scroll", i)),
+            )))
+    }
+
+    fn export_chapter(&self, i: usize, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let b = self.export_book()?;
+        let c = b.chapters.get(i)?;
+        let key = c.key.clone();
+        let selected = self.export_keys.contains(&key);
+        let shown = self.ui.chapter == i;
+        let already = self.ui.exported.contains(&key);
+        let check = div()
+            .id(("include", i))
+            .ml(px(2.))
+            .mr(px(2.))
+            .debug_selector(move || format!("include-chapter-{i}"))
+            .flex_none()
+            .cursor_pointer()
+            .child(checkbox(selected))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                s.toggle_export_key(&key);
+                cx.notify();
+            }));
+        let bytes = if b.is_sample() {
+            preview::sample_bytes().unwrap_or(0)
+        } else {
+            c.bytes
+        };
+        Some(
+            row()
+                .id(("export-ch", i))
+                .debug_selector(move || format!("show-chapter-{i}"))
+                .w_full()
+                .gap(px(10.))
+                .px(px(4.))
+                .h(px(33.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(14.5))
+                .line_height(px(17.))
+                .when(shown, |el| el.bg(rgb(THIRD)))
+                .when(!shown, |el| el.hover(|e| e.bg(rgb(SUB))))
+                .when(!selected, |el| el.opacity(0.5))
+                .child(check)
+                .child(
+                    div().w(px(44.)).truncate().text_color(rgb(0x817f7f)).child(
+                        c.number
+                            .map(wording::format_number)
+                            .unwrap_or_else(|| "–".into()),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(shown, |el| el.font_weight(FontWeight::SEMIBOLD))
+                        .child(c.name.clone()),
+                )
+                .when(already, |el| {
+                    el.child(
+                        div()
+                            .rounded_full()
+                            .px(px(6.))
+                            .h(px(17.))
+                            .bg(rgb(SUB))
+                            .text_size(px(10.5))
+                            .text_color(rgb(0x817f7f))
+                            .child("exported"),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(12.47))
+                        .text_color(rgb(0x817f7f))
+                        .whitespace_nowrap()
+                        .child(wording::human_bytes(bytes)),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if s.ui.chapter != i {
+                        s.ui.chapter = i;
+                        s.ui.page = 0;
+                        s.reset_preview();
+                    }
+                    s.ui.tab = 0;
+                    cx.notify()
+                })),
+        )
+    }
+
+    pub(super) fn chapters_panel(&self, n: usize, width: f32, cx: &Context<Self>) -> Div {
+        let all = self.export_keys.len() == n;
+        let h = self.ui.split.heights[3];
+        let scroll = &self.ui.chapters_scroll;
+        let overflow = 46. + 33. * n as f32 + 14. > h || self.ui.range_error.is_some();
+        let toggle = row()
+            .id("every-chapter")
+            .cursor_pointer()
+            .debug_selector(|| "select-all-chapters".into())
+            .pl(px(6.))
+            .pr(px(4.))
+            .gap(px(12.))
+            .h_full()
+            .text_size(px(14.5))
+            .font_weight(FontWeight::MEDIUM)
+            .child(checkbox(all))
+            .child("Every chapter")
+            .on_click(cx.listener(move |s, _, _, cx| {
+                let keys = if all {
+                    BTreeSet::new()
+                } else {
+                    s.export_book()
+                        .into_iter()
+                        .flat_map(|b| b.chapters.iter().map(|c| c.key.clone()))
+                        .collect()
+                };
+                s.set_export_keys(keys);
+                s.ui.range_error = None;
+                cx.notify();
+            }));
+        let range = div()
+            .debug_selector(|| "export-range".into())
+            .flex_1()
+            .min_w_0()
+            .h(px(35.))
+            .rounded(px(13.))
+            .bg(rgb(SUB))
+            .px_2()
+            .child(
+                Input::new(&self.export_range)
+                    .appearance(false)
+                    .text_color(rgb(INK)),
+            );
+        let select = button(cx, "Select", false, |s, cx| s.apply_export_range(cx))
+            .h(px(34.))
+            .px(px(16.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(13.05));
+        let fields = row().gap(px(6.)).min_w_0().child(range).child(select);
+        let toolbar = if width < 323. {
+            col()
+                .gap_0()
+                .px(px(14.))
+                .child(row().h(px(30.)).child(toggle))
+                .child(fields.h(px(37.)))
+        } else {
+            col().gap_0().px(px(14.)).pt(px(8.)).child(
+                row()
+                    .h(px(37.))
+                    .gap(px(10.))
+                    .child(toggle)
+                    .child(fields.flex_1()),
+            )
+        };
+        let list = uniform_list(
+            "send-chapters",
+            n,
+            cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .filter_map(|i| s.export_chapter(i, cx))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .track_scroll(scroll);
+        col()
+            .h(px(h))
+            .relative()
+            .gap_0()
+            .overflow_hidden()
+            .flex_none()
+            .child(
+                col()
+                    .size_full()
+                    .gap_0()
+                    .when(overflow, |el| el.pr(px(12.)))
+                    .child(
+                        col()
+                            .gap_0()
+                            .flex_none()
+                            .border_b_1()
+                            .border_color(rgb(THIRD))
+                            .child(toolbar)
+                            .when_some(self.ui.range_error.clone(), |el, msg| {
+                                el.child(
+                                    div()
+                                        .debug_selector(|| "chapter-range-error".into())
+                                        .px(px(14.))
+                                        .pb(px(8.))
+                                        .text_size(px(11.6))
+                                        .line_height(px(14.))
+                                        .text_color(rgb(0xf08585))
+                                        .child(msg),
+                                )
+                            }),
+                    )
+                    .child(col().gap_0().flex_1().min_h_0().px(px(14.)).child(list)),
+            )
+            .when(overflow, |el| {
+                let max = scroll.0.borrow().base_handle.max_offset().y;
+                el.child(
+                    div().absolute().inset_0().child(styled_scrollbar(
+                        Scrollbar::vertical(scroll)
+                            .id("export-chapter-scroll")
+                            .scroll_size(size(px(width), px(h) + max)),
+                    )),
+                )
+            })
+    }
+}

@@ -281,7 +281,7 @@ impl Point {
         let (_, canvas, _) = self.ui.split.layout.widths(w);
         let pane = (canvas - 84. - 44. - if self.ui.compare { 22. } else { 0. })
             / if self.ui.compare { 2. } else { 1. };
-        let area = (h - 83. - 56. - 42. - if narrow { 50. } else { 0. }).max(120.);
+        let area = (h - DOCK - 56. - 42. - if narrow { 50. } else { 0. }).max(120.);
         let n = self.ui.count;
         let ed = &mut self.ui.editor;
         if ed.jump.is_none() {

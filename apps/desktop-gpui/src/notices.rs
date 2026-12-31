@@ -240,7 +240,8 @@ impl Notices {
                     inset: false,
                     color: rgba(0x0000008c).into(),
                     offset: gpui::point(px(0.), px(12.)),
-                    blur_radius: px(34.),
+                    // GPUI takes the Gaussian sigma, half the CSS blur radius.
+                    blur_radius: px(17.),
                     spread_radius: px(0.),
                 }])
                 .child(mascot)

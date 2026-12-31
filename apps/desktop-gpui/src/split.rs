@@ -3,7 +3,8 @@ use super::*;
 
 const MIN_PANEL: f32 = 160.;
 const HEAD: f32 = 40.;
-pub const FOOTER: f32 = 158.;
+pub const FOOTER: f32 = 184.;
+pub const DOCK: f32 = 80.;
 
 #[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -44,7 +45,7 @@ impl Layout {
         let mut p = if presets {
             0.
         } else {
-            self.presets.unwrap_or(280.).max(MIN_PANEL) - HEAD
+            self.presets.unwrap_or(279.).max(MIN_PANEL) - HEAD
         };
         let mut s = if series {
             0.
@@ -76,7 +77,7 @@ impl Layout {
             (left - p - s).max(0.)
         };
         let right = (h - 2. * HEAD - FOOTER).max(0.);
-        let max_send = (right - (MIN_PANEL - HEAD)).max(right.min(MIN_PANEL - HEAD) / 2.);
+        let max_send = (right - (MIN_PANEL - HEAD)).clamp(right * 0.5, right);
         let d = if send {
             0.
         } else if chapters {
@@ -134,7 +135,7 @@ impl Point {
     pub fn sync_panels(&mut self, w: f32, h: f32, window: &mut Window) {
         let split = &mut self.ui.split;
         let target = split.layout.heights(
-            h - 83. - if w < 1080. { 50. } else { 0. },
+            h - DOCK - if w < 1080. { 50. } else { 0. },
             self.plan.folded,
             device_profiles::is_original(&self.settings.device),
         );
@@ -254,7 +255,7 @@ impl Point {
             );
         };
         let top = if narrow { 50. } else { 0. };
-        let bottom = h - 83.;
+        let bottom = h - DOCK;
         if !narrow {
             add(
                 "split-left",
@@ -309,7 +310,7 @@ impl Point {
                 "split-send",
                 Send,
                 w - right,
-                top + c - 3.5,
+                top + c - 4.5,
                 right,
                 7.,
                 d,

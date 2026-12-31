@@ -28,6 +28,7 @@ struct Item {
     id: String,
     enabled: bool,
     keys: BTreeSet<String>,
+    totals: std::cell::OnceCell<(usize, u64)>,
     chapter: usize,
     page: usize,
 }
@@ -121,6 +122,7 @@ impl Point {
                 repaint = true;
             }
             // Keep explicit exclusions. New downloads are included by default.
+            item.totals.take();
             let old_keys = before
                 .chapters
                 .iter()
@@ -201,6 +203,7 @@ impl Point {
             .position(|c| keys.contains(&c.key))
             .unwrap_or(0);
         Some(Item {
+            totals: Default::default(),
             id,
             keys,
             enabled: true,
@@ -354,7 +357,7 @@ impl Point {
         })
     }
     pub fn series_panel(&self, cx: &Context<Self>) -> Div {
-        let mut panel = col().gap(px(4.)).p_2();
+        let mut panel = col().gap(px(6.)).px(px(14.)).pt(px(4.)).pb(px(14.));
         for i in 0..self.plan.items.len().max(1) {
             let active = self.plan.active == i;
             let (book, enabled, selected) = if let Some(item) = self.plan.items.get(i) {
@@ -377,32 +380,37 @@ impl Point {
                     self.export_keys.len(),
                 )
             };
-            let toggle = button_base(cx, "include-series", false, move |s, cx| {
-                cx.stop_propagation();
-                if let Some(item) = s.plan.items.get_mut(i) {
-                    item.enabled ^= true
-                } else {
-                    s.plan.sample_off ^= true
-                }
-            })
-            .debug_selector(move || format!("include-series-{i}"))
-            .px_0()
-            .size(px(16.))
-            .rounded_sm()
-            .border_1()
-            .border_color(rgb(INK))
-            .bg(rgb(DARK))
-            .when(enabled, |e| e.bg(rgb(INK)).child(icon("check", DARK, 13.)));
+            let toggle = div()
+                .id(("include-series", i))
+                .debug_selector(move || format!("include-series-{i}"))
+                .cursor_pointer()
+                .mx(px(2.))
+                .child(checkbox(enabled))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(item) = s.plan.items.get_mut(i) {
+                        item.enabled ^= true
+                    } else {
+                        s.plan.sample_off ^= true
+                    }
+                    cx.notify();
+                }));
             panel = panel.child(
                 row()
                     .id(("plan-item", i))
                     .debug_selector(move || format!("plan-item-{i}"))
                     .cursor_pointer()
-                    .gap_2()
-                    .p_2()
-                    .rounded_lg()
-                    .when(active, |el| el.bg(rgb(THIRD)))
-                    .hover(|el| el.bg(rgb(SUB)))
+                    .gap(px(10.))
+                    .pl(px(10.))
+                    .pr(px(8.))
+                    .py(px(8.))
+                    .flex_none()
+                    .h(px(69.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgba(0))
+                    .when(active, |e| e.bg(rgb(THIRD)).border_color(rgb(0x5a4739)))
+                    .when(!active, |el| el.hover(|el| el.bg(rgb(SUB))))
                     .child(toggle)
                     .child(series_cover(book, &self.settings))
                     .child(series_text(
@@ -420,9 +428,10 @@ impl Point {
                             }
                         })
                         .debug_selector(move || format!("remove-series-{i}"))
-                        .px_0()
-                        .size(px(24.))
-                        .child(icon("x", INK, 14.)),
+                        .h(px(34.))
+                        .px(px(16.))
+                        .bg(rgba(0))
+                        .child(icon("x", 0x817f7f, 14.)),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if !active {
@@ -435,13 +444,32 @@ impl Point {
         }
         panel
     }
+    pub fn set_export_keys(&mut self, keys: BTreeSet<String>) {
+        self.export_keys = keys;
+        self.invalidate_totals();
+    }
+    pub fn toggle_export_key(&mut self, key: &str) {
+        if !self.export_keys.remove(key) {
+            self.export_keys.insert(key.to_owned());
+        }
+        self.invalidate_totals();
+    }
+    fn invalidate_totals(&mut self) {
+        if let Some(item) = self.plan.items.get_mut(self.plan.active) {
+            item.totals.take();
+        }
+    }
     pub fn export_footer(&self, cx: &Context<Self>) -> Div {
         let device = self.settings.device_profile();
+        let original = device_profiles::is_original(&device.id);
         let (mut count, mut chapters, mut pages, mut bytes) = (0usize, 0usize, 0usize, 0u64);
-        for (i, item) in self.plan.items.iter().enumerate() {
-            if !item.enabled {
-                continue;
-            }
+        for (i, item) in self
+            .plan
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.enabled)
+        {
             let Some(b) = self.db.find(&item.id) else {
                 continue;
             };
@@ -453,26 +481,33 @@ impl Point {
             if keys.is_empty() {
                 continue;
             }
-            count += 1;
-            chapters += keys.len();
-            let n = b
-                .chapters
-                .iter()
-                .filter(|c| keys.contains(&c.key))
-                .map(|c| c.pages)
-                .sum::<usize>();
-            pages += n;
-            bytes += if device_profiles::is_original(&device.id) {
+            // Preview scroll, slider movement and progress updates can all
+            // trigger fresh frames. Only selection or chapter changes
+            // require another walk of the chapter list.
+            let &(n, source_bytes) = item.totals.get_or_init(|| {
                 b.chapters
                     .iter()
                     .filter(|c| keys.contains(&c.key))
-                    .map(|c| c.bytes)
-                    .sum()
+                    .fold((0, 0), |(pages, bytes), c| {
+                        (pages + c.pages, bytes + c.bytes)
+                    })
+            });
+            count += 1;
+            chapters += keys.len();
+            pages += n;
+            bytes += if original {
+                source_bytes
             } else {
                 logic::estimate_series_bytes(n, &b.settings, &device)
             };
         }
-        let mut summary = col().gap_1().p_3().border_t_1().border_color(rgb(SUB));
+        let mut summary = col()
+            .debug_selector(|| "export-footer".into())
+            .gap_0()
+            .flex_none()
+            .p(px(14.))
+            .border_t_2()
+            .border_color(rgb(THIRD));
         for (label, value) in [
             ("Series", count.to_string()),
             ("Chapters", chapters.to_string()),
@@ -481,30 +516,70 @@ impl Point {
         ] {
             summary = summary.child(
                 row()
+                    .h(px(25.))
                     .justify_between()
-                    .text_xs()
-                    .child(label)
-                    .child(div().text_color(rgb(LIGHT)).child(value)),
-            )
+                    .text_size(px(14.5))
+                    .line_height(px(17.))
+                    .child(div().text_color(rgb(0x817f7f)).child(label))
+                    .child(value),
+            );
         }
-        let disabled = chapters == 0;
-        summary.child(
-            button(
-                cx,
-                if chapters == 0 {
-                    "Nothing to export yet".into()
+        let exporting = self.delivery.active();
+        let invalid = self.plan.grouping == 2
+            && self
+                .every_n
+                .read(cx)
+                .value()
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .is_none_or(|n| n == 0);
+        let disabled = chapters == 0 || invalid || self.busy || exporting;
+        let label = if exporting {
+            if self.delivery.running() {
+                "Exporting…".to_owned()
+            } else {
+                "Export paused".to_owned()
+            }
+        } else if self.busy {
+            "Something else is running…".into()
+        } else if chapters == 0 {
+            "Nothing to export yet".into()
+        } else {
+            format!("Export {count} series")
+        };
+        let button = row()
+            .id("export-start")
+            .mt(px(10.))
+            .h(px(44.))
+            .justify_center()
+            .gap(px(8.))
+            .rounded_full()
+            .bg(rgb(INK))
+            .text_color(rgb(DARK))
+            .text_size(px(14.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(!exporting && !self.busy && chapters > 0, |e| {
+                e.child(icon("file-down", DARK, 18.))
+            })
+            .child(label)
+            .debug_selector(move || {
+                if disabled {
+                    "export-disabled".into()
                 } else {
-                    format!("Export {count} series")
-                },
-                true,
-                move |s, cx| {
-                    if !disabled {
+                    "export-start".into()
+                }
+            })
+            .when(disabled, |el| el.opacity(0.45).cursor_default())
+            .when(!disabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xbfa395)))
+                    .active(|s| s.relative().top(px(1.)))
+                    .on_click(cx.listener(|s, _, _, cx| {
                         s.start_export(cx);
-                    }
-                },
-            )
-            .mt_2()
-            .when(disabled, |e| e.opacity(0.5).cursor_default()),
-        )
+                        cx.notify()
+                    }))
+            });
+        summary.child(button)
     }
 }

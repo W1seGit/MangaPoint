@@ -631,3 +631,16 @@ pub fn styled_scrollbar(bar: gpui_component::scroll::Scrollbar) -> impl IntoElem
                 .thumb_active(|t| t.bg(rgb(INK)).width(px(4.)).inset(px(4.)).radius(px(9.)))
         })
 }
+
+pub fn checkbox(on: bool) -> Div {
+    div()
+        .flex_none()
+        .size(px(15.))
+        .rounded(px(4.))
+        .bg(rgb(if on { INK } else { 0x2b2b2b }))
+        .border_1()
+        .border_color(rgb(if on { INK } else { 0x464646 }))
+        .when(on, |el| {
+            el.child(illustrations::icon("check", 0xffffff, 13.))
+        })
+}

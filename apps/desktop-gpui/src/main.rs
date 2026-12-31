@@ -181,6 +181,13 @@ impl Point {
             }
         })
         .detach();
+        let every_n = cx.new(|cx| InputState::new(window, cx).default_value("10"));
+        cx.subscribe(&every_n, |s, _, event: &InputEvent, cx| {
+            if s.page == Export && matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         let preset_name = cx.new(|cx| InputState::new(window, cx).placeholder("New preset name"));
         cx.subscribe(&preset_name, |s, field, e: &InputEvent, cx| {
             if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -406,7 +413,7 @@ impl Point {
             plan: Default::default(),
             exports: Default::default(),
             export_range,
-            every_n: cx.new(|cx| InputState::new(window, cx).default_value("10")),
+            every_n,
             preview: None,
             crop: Default::default(),
 
