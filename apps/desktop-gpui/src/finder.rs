@@ -637,7 +637,12 @@ impl Point {
         total: Option<usize>,
     ) {
         let _ = self.tx.try_send((
-            Command::SaveResult(title, sources, total),
+            Command::SaveResult {
+                title,
+                sources,
+                count: total,
+                announce: true,
+            },
             CancelFlag::new(),
         ));
     }

@@ -34,6 +34,9 @@ pub struct Shelf {
 }
 
 impl Shelf {
+    pub fn remove_series(&mut self, id: &str) {
+        self.dialog = Some(Dialog::Delete(vec![id.to_owned()], false));
+    }
     pub fn invalidate(&mut self) {
         self.indices = None
     }
@@ -576,13 +579,52 @@ impl Point {
                 } else {
                     "The series will be removed from your library."
                 };
-                body=body.child(label(heading)).child(format!("The downloaded chapters ({size}) will be deleted from this computer. {note} Files you already exported are kept."))
-                    .child(row().justify_end().child(button(cx,"Keep",false,|s,_|s.shelf.dialog=None).debug_selector(||"keep-selection".into()))
-                        .child(button(cx,if *downloads{"Delete downloads"}else{"Remove"},false,|s,_|{
-                            if (!s.busy || s.downloading) && let Some(Dialog::Delete(ids,downloads))=s.shelf.dialog.take(){
-                                s.shelf.selected.clear();s.send(Command::Delete(ids,downloads),"Deleting…")
-                            }
-                        }).text_color(rgb(0xf08585))))
+                let detail = if !downloads && let [id] = ids.as_slice() {
+                    let count = self.db.find(id)?.chapters.len();
+                    if count == 0 {
+                        format!(
+                            "{title} will be taken off your list. Nothing is stored on this computer for it."
+                        )
+                    } else {
+                        format!(
+                            "{title} and its {count} downloaded chapters ({size}) will be deleted from this computer. Files you already exported are kept. To keep it in the library, delete just the chapters from the list."
+                        )
+                    }
+                } else {
+                    format!(
+                        "The downloaded chapters ({size}) will be deleted from this computer. {note} Files you already exported are kept."
+                    )
+                };
+                body = body.child(label(heading)).child(detail).child(
+                    row()
+                        .justify_end()
+                        .child(
+                            button(cx, "Keep", false, |s, _| s.shelf.dialog = None)
+                                .debug_selector(|| "keep-selection".into()),
+                        )
+                        .child(
+                            button(
+                                cx,
+                                if *downloads {
+                                    "Delete downloads"
+                                } else {
+                                    "Remove"
+                                },
+                                false,
+                                |s, _| {
+                                    if (!s.busy || s.downloading)
+                                        && let Some(Dialog::Delete(ids, downloads)) =
+                                            s.shelf.dialog.take()
+                                    {
+                                        s.shelf.selected.clear();
+                                        s.send(Command::Delete(ids, downloads), "Deleting…")
+                                    }
+                                },
+                            )
+                            .debug_selector(|| "confirm-library-delete".into())
+                            .text_color(rgb(0xf08585)),
+                        ),
+                )
             }
         }
         Some(

@@ -1,5 +1,7 @@
 //! Shared series overview for catalog results, saved titles and local books.
 use super::*;
+#[path = "series_overview.rs"]
+mod overview;
 use chapter_rules::{SortKey, next_sort, select_by_text};
 use illustrations::icon;
 use scene::*;
@@ -36,6 +38,8 @@ pub struct Table {
     filter: Entity<InputState>,
     sort: (SortKey, bool),
     scroll: UniformListScrollHandle,
+    pub outer: ScrollHandle,
+    table_top: f32,
     pub origin: Page,
     pub workspace: Option<(Page, String)>,
     reset: bool,
@@ -72,6 +76,8 @@ impl Table {
             filter,
             sort: (SortKey::Number, true),
             scroll: UniformListScrollHandle::new(),
+            outer: ScrollHandle::new(),
+            table_top: 401.,
             origin: Library,
             workspace: None,
             reset: true,
@@ -124,6 +130,8 @@ impl Point {
         self.chapter_sources = sources;
         self.series.sort = (SortKey::Number, true);
         self.series.reset = true;
+        self.series.outer.set_offset(Default::default());
+        self.series.table_top = 401.;
         self.series.expanded = false;
         self.series.anchor = None;
         self.series.info = None;
@@ -278,7 +286,7 @@ impl Point {
         }
         selected
     }
-    fn choose_source(&self, selection: &Selection, cx: &Context<Self>) -> Div {
+    fn choose_source(&self, selection: &Selection, max_width: f32, cx: &Context<Self>) -> Div {
         let current = selection
             .single
             .map_or("Adaptive (recommended)", |(_, name, _)| name);
@@ -287,10 +295,28 @@ impl Point {
         })
         .debug_selector(|| "download-source".into())
         .gap_2()
-        .child(icon("layers", INK, 15.))
-        .child(div().max_w(px(173.)).truncate().child(current.to_owned()))
-        .child(icon("chevron-down", INK, 14.));
-        let mut picker = div().relative().child(field);
+        .px_3()
+        .h(px(44.))
+        .bg(rgb(0x383838))
+        .rounded(px(13.))
+        .border_1()
+        .border_color(rgb(0x454545))
+        .w(px(max_width.clamp(56., 230.)))
+        .text_size(px(14.5))
+        .justify_start()
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .child(current.to_owned()),
+        )
+        .child(icon("chevron-down", 0xeeeeee, 14.));
+        let mut picker = row()
+            .relative()
+            .gap_2()
+            .child(icon("layers", 0x817f7f, 15.))
+            .child(field);
         if self.series.picker {
             let choice = |value: pipeline::SourceChoice, id: String, text: String, on: bool| {
                 button_base(cx, id.clone(), on, move |s, _| {
@@ -357,12 +383,12 @@ impl Point {
         }
         picker
     }
-    fn selection_bar(&self, cx: &Context<Self>) -> Div {
+    pub fn selection_bar(&self, w: f32, cx: &Context<Self>) -> Div {
         let selection = self.pending_chapters();
         let new = selection.pending.len();
         let offered = selection.single.map_or(new, |entry| entry.2);
         let have = selection.have;
-        let mut info = Vec::new();
+        let mut info = vec![];
         if have > 0 {
             info.push(format!("{have} downloaded"))
         }
@@ -372,22 +398,43 @@ impl Point {
         let can_delete = have > 0
             && self.db.find(&self.book).is_some_and(|b| !b.is_imported())
             && (!self.busy || self.downloading);
+        let compact = w < 1700. || (can_delete && new > 0 && w < 2450.);
+        let labelled = |b: Stateful<Div>, icon_name: &str, color, text: String| {
+            let tip = text.clone();
+            b.tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                .gap_2()
+                .h(px(38.))
+                .text_size(px(13.775))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(icon(icon_name, color, 16.))
+                .when(compact, |el| el.px_0().w(px(40.)))
+                .when(!compact, |el| el.px(px(18.)).child(text))
+        };
+        let limit = if w <= 1100. { w - 24. } else { w * 0.5 - 140. };
+        let max_width = limit
+            - 260.
+            - if can_delete { 157. } else { 0. }
+            - if offered < new { 120. } else { 0. };
         let mut actions = row()
-            .gap_2()
-            .flex_wrap()
-            .when(selection.coverage.len() >= 2, |r| {
-                r.child(self.choose_source(&selection, cx))
+            .gap(px(10.))
+            .min_w_0()
+            .when(selection.coverage.len() >= 2 && new > 0, |r| {
+                r.child(self.choose_source(&selection, max_width, cx))
             })
             .when(offered < new, |r| {
                 r.child(
                     div()
                         .debug_selector(|| "not-offered".into())
-                        .text_color(rgb(0xe7b36a))
+                        .rounded_full()
+                        .bg(rgb(THIRD))
+                        .px_2()
+                        .text_size(px(11.31))
+                        .text_color(rgb(0xe3b341))
                         .child(format!("{} not offered", new - offered)),
                 )
             })
             .when(can_delete, |r| {
-                r.child(
+                r.child(labelled(
                     button_base(cx, "delete-picked", false, |s, _| {
                         s.series.delete = s
                             .picked
@@ -396,48 +443,56 @@ impl Point {
                             .collect();
                     })
                     .debug_selector(|| "delete-picked".into())
-                    .gap_2()
-                    .text_color(rgb(0xf08585))
-                    .child(icon("trash", 0xf08585, 15.))
-                    .child(format!("Delete {have} downloaded")),
-                )
+                    .text_color(rgb(0xf08585)),
+                    "trash",
+                    0xf08585,
+                    format!("Delete {have} downloaded"),
+                ))
             });
         if offered > 0 {
-            actions = actions.child(
+            actions = actions.child(labelled(
                 button_base(cx, "download-picked", true, |s, _| s.download_chapters())
-                    .debug_selector(|| "download-picked".into())
-                    .gap_2()
-                    .child(icon("download", DARK, 16.))
-                    .child(format!("Add {offered} to downloads")),
-            );
+                    .debug_selector(|| "download-picked".into()),
+                "download",
+                DARK,
+                format!("Add {offered} to downloads"),
+            ));
         } else if selection.queued > 0 {
-            actions = actions.child(
-                button(cx, "View downloads", true, |s, _| s.go(Tasks))
+            actions = actions.child(labelled(
+                button_base(cx, "view-downloads", true, |s, _| s.go(Tasks))
                     .debug_selector(|| "view-downloads".into()),
-            );
+                "download",
+                DARK,
+                "View downloads".into(),
+            ));
         } else if have > 0 {
-            actions = actions.child(
-                button(cx, "Export them", true, |s, _| s.export_chapters())
+            actions = actions.child(labelled(
+                button_base(cx, "export-picked", true, |s, _| s.export_chapters())
                     .debug_selector(|| "export-picked".into()),
-            );
+                "file-down",
+                DARK,
+                "Export them".into(),
+            ));
         }
-        row()
-            .justify_between()
-            .flex_wrap()
-            .flex_none()
+        self.action_bar(w)
+            .debug_selector(|| "chapter-actions".into())
             .child(
                 col()
                     .gap_0()
+                    .mr(px(6.))
+                    .min_w_0()
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::BOLD)
+                            .whitespace_nowrap()
                             .child(format!("{} selected", self.picked.len())),
                     )
-                    .when(!info.is_empty(), |c| {
-                        c.child(
+                    .when(!info.is_empty(), |b| {
+                        b.child(
                             div()
-                                .text_size(px(12.))
-                                .text_color(rgb(0x938883))
+                                .text_size(px(12.47))
+                                .text_color(rgb(0x817f7f))
+                                .truncate()
                                 .child(info.join(" · ")),
                         )
                     }),
@@ -466,6 +521,9 @@ impl Point {
         }
         self.ask_folder = false;
         let selection = self.pending_chapters();
+        let missing = selection
+            .single
+            .map_or(0, |entry| selection.pending.len().saturating_sub(entry.2));
         let mut requests: Vec<_> = selection.pending.into_iter().cloned().collect();
         if selection.single.is_some() {
             requests = pipeline::apply_choice(requests, &self.series.choice, &[]).requests;
@@ -474,21 +532,34 @@ impl Point {
             self.success("No new chapters to download.");
             return;
         }
-        self.keep_result(
-            self.title.clone(),
-            self.chapter_sources.clone(),
-            Some(self.chapters.len()),
-        );
+        let _ = self.tx.try_send((
+            Command::SaveResult {
+                title: self.title.clone(),
+                sources: self.chapter_sources.clone(),
+                count: Some(self.chapters.len()),
+                announce: false,
+            },
+            CancelFlag::new(),
+        ));
         let mut batch = transfers::batch(self.title.clone(), requests, self.series.choice.clone());
         batch.source_names = self
             .chapter_sources
             .iter()
             .map(|s| (s.source_id.clone(), s.source_name.clone()))
             .collect();
-        self.queue.add(batch);
+        let added = self.queue.add(batch);
         self.picked.clear();
         self.save_queue();
-        self.go(Tasks);
+        let suffix = if missing > 0 {
+            format!(", {missing} not offered by that source")
+        } else {
+            String::new()
+        };
+        self.success(format!(
+            "Added {} of {} to the downloads{suffix}.",
+            quantity(added.chapters, "chapter"),
+            self.title
+        ));
         self.start_next()
     }
     fn export_chapters(&mut self) {
@@ -512,261 +583,178 @@ impl Point {
                 .unwrap_or(0);
         }
     }
-    fn series_header(&self, h: f32, cx: &Context<Self>) -> Div {
-        let book = self.db.find(&self.book);
-        let metadata = self
-            .series
-            .info
-            .as_ref()
-            .or_else(|| book.and_then(|b| b.info.as_ref()));
-        let cover = if let Some(image) = &self.series.cover {
-            Some(ImageSource::from(image.clone()))
-        } else if let Some(book) = book {
-            Some(ImageSource::from(
-                service::files(&service::paths(), &self.settings).cover_path(&book.id),
-            ))
-        } else {
-            self.chapter_sources.iter().find_map(|s| {
-                self.covers
-                    .get(s.thumbnail.as_ref()?)?
-                    .as_ref()
-                    .cloned()
-                    .map(ImageSource::from)
-            })
-        };
-        let width = (h * 0.18).clamp(84., 150.);
-        let art = div()
-            .w(px(width))
-            .h(px(width * 1.5))
-            .flex_none()
-            .rounded(px(25.))
-            .bg(rgb(SUB))
-            .overflow_hidden()
-            .when(cover.is_none(), |el| {
-                el.child(illustrations::placeholder().rounded(px(25.)))
-            })
-            .when_some(cover, |el, src| {
-                el.child(
-                    illustrations::cover(src)
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .rounded(px(25.)),
-                )
-            });
-        let heading = row()
-            .justify_between()
-            .child(label(self.title.clone()).min_w_0().truncate())
-            .when(book.is_some_and(|b| b.is_imported()), |r| {
-                r.child(button(cx, "Add pages", false, |s, cx| {
-                    s.file_dialog(false, false, cx)
-                }))
-            })
-            .when(!self.chapter_sources.is_empty(), |r| {
-                r.child(
-                    button_base(cx, "keep-title", false, |s, _| {
-                        s.keep_result(
-                            s.title.clone(),
-                            s.chapter_sources.clone(),
-                            Some(s.chapters.len()),
-                        )
-                    })
-                    .gap_2()
-                    .child(icon(
-                        if book.is_some() {
-                            "bookmark-check"
-                        } else {
-                            "bookmark-plus"
-                        },
-                        INK,
-                        16.,
-                    ))
-                    .child(if book.is_some() {
-                        "In library"
-                    } else {
-                        "Add to library"
-                    }),
-                )
-            });
-        let time = self.time();
-        let mut order = 0;
-        let mut line = |item: Div| {
-            let p = ease(
-                (time - 0.135 - order as f32 * 0.055) / 0.4,
-                [0.2, 0.8, 0.2, 1.],
-            );
-            order += 1;
-            item.relative().top(px(12. * (1. - p))).opacity(p)
-        };
-        let mut info = col().gap_2().flex_1().min_w_0().child(line(heading));
-        let pill = |name: String| {
-            div()
-                .bg(rgb(THIRD))
-                .rounded_full()
-                .px_2()
-                .text_size(px(12.))
-                .child(name)
-        };
-        if let Some(meta) = metadata {
-            if !meta.status.is_empty() {
-                info = info.child(line(row().child(pill(meta.status.clone()))))
-            }
-            let names = [&meta.author, &meta.artist]
-                .into_iter()
-                .filter(|x| !x.is_empty())
-                .map(String::as_str)
-                .collect::<Vec<_>>();
-            if !names.is_empty() {
-                info = info.child(line(div().child(format!("By {}", names.join(" · ")))))
-            }
-            if !meta.genres.is_empty() {
-                info = info.child(line(
-                    row()
-                        .flex_wrap()
-                        .gap_1()
-                        .children(meta.genres.iter().cloned().map(pill)),
-                ))
-            }
-            if !meta.description.is_empty() {
-                info = info.child(line(
-                    div().child(
-                        div()
-                            .id("description")
-                            .text_color(rgb(LIGHT))
-                            .line_height(px(23.))
-                            .mt_2()
-                            .when(!self.series.expanded, |el| el.line_clamp(6))
-                            .cursor_pointer()
-                            .child(meta.description.clone())
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.series.expanded ^= true;
-                                cx.notify()
-                            })),
-                    ),
-                ));
-            }
-        }
-        if let Some(button_state) =
-            book.and_then(|b| reading_progress::read_button(b, self.db.reading_of(&b.id)))
-            && self.page == Book
-        {
-            info = info.child(line(row().child(button(
-                cx,
-                button_state.label,
-                true,
-                move |s, _| {
-                    s.send(
-                        Command::Read(s.book.clone(), button_state.chapter.clone()),
-                        "Opening…",
-                    )
-                },
-            ))))
-        }
-        let rise = |delay| ease((time - delay) / 0.4, [0.2, 0.8, 0.2, 1.]);
-        col()
-            .gap(px(14.))
-            .flex_none()
-            .child(
-                row().child(
-                    button_base(cx, "series-back", false, |s, _| s.go(s.series.origin))
-                        .debug_selector(|| "series-back".into())
-                        .bg(rgb(BG))
-                        .gap_2()
-                        .child(icon("arrow-left", INK, 16.))
-                        .child(if self.series.origin == Search {
-                            "Results"
-                        } else {
-                            "Library"
-                        }),
-                ),
-            )
-            .child(
-                row()
-                    .id("series-overview")
-                    .overflow_y_scroll()
-                    .max_h(px(h * 0.38))
-                    .items_start()
-                    .gap(px(28.))
-                    .child(
-                        art.relative()
-                            .top(px((1. - rise(0.06)) * 16.))
-                            .opacity(rise(0.06)),
-                    )
-                    .child(info),
-            )
-    }
-
     fn table_tools(&self, cx: &Context<Self>) -> Div {
         let b = self.db.find(&self.book);
         let have = b.map_or(0, |b| b.chapters.len());
-        let mut counts = row()
-            .gap_1()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                "{have} of {} downloaded",
-                self.chapters.len().max(have)
-            )));
+        let mut counts = row().gap(px(4.)).mt(px(14.)).line_height(px(18.));
         if let Some(b) = b
             && have > 0
         {
+            let mut details = format!("· {} on this computer", human_bytes(b.bytes()));
+            if b.updated_at > 0 {
+                details.push_str(&format!(
+                    " · last downloaded {}",
+                    wording::ago(service::now(), b.updated_at)
+                ));
+            }
+            counts = counts
+                .child(div().font_weight(FontWeight::BOLD).child(format!(
+                    "{have} of {} downloaded",
+                    self.chapters.len().max(have)
+                )))
+                .child(div().text_color(rgb(0x817f7f)).child(details));
+        } else {
             counts = counts.child(
                 div()
+                    .debug_selector(|| "empty-downloads".into())
                     .text_color(rgb(0x817f7f))
-                    .child(format!("· {} on this computer", human_bytes(b.bytes()))),
-            )
+                    .child("Nothing downloaded yet. Tick chapters and add them to the downloads."),
+            );
         }
-        col().gap_2().flex_none().child(counts).child(
-            row()
-                .gap_2()
-                .flex_wrap()
-                .child(
-                    row()
-                        .w(px(276.))
-                        .h(px(35.))
-                        .gap_1()
-                        .rounded(px(13.))
-                        .px_3()
-                        .bg(rgb(SUB))
-                        .child(icon("list-filter", 0x817f7f, 16.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .debug_selector(|| "chapter-filter".into())
-                                .child(
-                                    Input::new(&self.series.filter)
-                                        .appearance(false)
-                                        .cleanable(true)
-                                        .text_color(rgb(INK)),
-                                ),
-                        ),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .w(px(190.))
-                        .h(px(35.))
-                        .rounded(px(13.))
-                        .bg(rgb(SUB))
-                        .px_2()
-                        .debug_selector(|| "chapter-range".into())
-                        .child(
-                            Input::new(&self.range)
-                                .appearance(false)
-                                .text_color(rgb(INK)),
-                        ),
-                )
-                .child(
-                    button(cx, "Select", false, |s, cx| s.select_range(cx))
-                        .debug_selector(|| "chapter-select".into()),
-                )
-                .when(have > 0, |r| {
-                    r.child(
-                        button_base(cx, "export-chapters", true, |s, _| s.export_chapters())
-                            .gap_2()
-                            .child(icon("file-down", DARK, 16.))
-                            .child("Export…"),
+        let working = self.queue.series_has_work(&self.book);
+        let retry_ids = self
+            .queue
+            .batches
+            .iter()
+            .filter(|b| b.series_id == self.book && !b.status.is_active() && !b.failed.is_empty())
+            .map(|b| b.id)
+            .collect::<Vec<_>>();
+        if working || !retry_ids.is_empty() {
+            counts = counts.child(div().flex_1()).child(
+                button_base(cx, "series-downloads", false, |s, _| s.go(Tasks))
+                    .debug_selector(|| "series-downloads".into())
+                    .h(px(38.))
+                    .gap_2()
+                    .child(icon("download", INK, 16.))
+                    .child("All downloads"),
+            );
+        }
+        if !retry_ids.is_empty() {
+            let failed = self
+                .chapters
+                .iter()
+                .filter_map(|c| c.key.as_ref())
+                .filter(|key| {
+                    !self.series.saved.contains_key(*key)
+                        && self.queue.chapter_state(&self.book, key)
+                            == Some(queue::QueuedChapter::Failed)
+                })
+                .count();
+            if failed > 0 {
+                counts = counts.child(
+                    button_base(cx, "series-retry", false, move |s, _| {
+                        for &id in &retry_ids {
+                            s.queue.retry(id, service::now());
+                        }
+                        s.save_queue();
+                        s.start_next();
+                    })
+                    .debug_selector(|| "series-retry".into())
+                    .h(px(38.))
+                    .gap_2()
+                    .child(icon("rotate-cw", INK, 16.))
+                    .child(format!("Try {} again", quantity(failed, "chapter"))),
+                );
+            }
+        }
+        col()
+            .gap(px(12.))
+            .flex_none()
+            .child(counts)
+            .when_some(
+                self.queue.running().filter(|b| b.series_id == self.book),
+                |body, b| {
+                    let mut line = b.progress.label();
+                    if let Some(v) = b.progress.pages_per_second() {
+                        line.push_str(&format!(" · about {v:.1} pages a second"));
+                    }
+                    if let Some(note) = &b.progress.note {
+                        line.push_str(&format!(" · {note}"));
+                    }
+                    body.child(
+                        col()
+                            .gap(px(6.))
+                            .child(tasks::meter(b.progress.fraction()))
+                            .child(
+                                div()
+                                    .text_color(rgb(0x817f7f))
+                                    .text_size(px(12.47))
+                                    .child(line),
+                            ),
                     )
-                }),
-        )
+                },
+            )
+            .child(
+                row()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        row()
+                            .w(px(280.))
+                            .h(px(35.))
+                            .gap_1()
+                            .rounded(px(13.))
+                            .px_3()
+                            .bg(rgb(SUB))
+                            .child(icon("list-filter", 0x817f7f, 16.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .debug_selector(|| "chapter-filter".into())
+                                    .child(
+                                        Input::new(&self.series.filter)
+                                            .appearance(false)
+                                            .cleanable(true)
+                                            .text_color(rgb(INK)),
+                                    ),
+                            ),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .w(px(190.))
+                            .h(px(35.))
+                            .rounded(px(13.))
+                            .bg(rgb(SUB))
+                            .px_2()
+                            .debug_selector(|| "chapter-range".into())
+                            .child(
+                                Input::new(&self.range)
+                                    .appearance(false)
+                                    .text_color(rgb(INK)),
+                            ),
+                    )
+                    .child(
+                        button(cx, "Select", false, |s, cx| s.select_range(cx))
+                            .text_size(px(13.05))
+                            .font_weight(FontWeight::MEDIUM)
+                            .debug_selector(|| "chapter-select".into()),
+                    )
+                    .when(have > 0, |r| {
+                        r.child(
+                            button_base(cx, "export-chapters", true, |s, _| s.export_chapters())
+                                .gap_2()
+                                .child(icon("file-down", DARK, 16.))
+                                .child("Export…"),
+                        )
+                    }),
+            )
+    }
+    fn status_width(&self, compact: bool) -> f32 {
+        if compact {
+            145.
+        } else if self.series.saved.is_empty() {
+            135.
+        } else if self
+            .db
+            .reading_of(&self.book)
+            .is_some_and(|p| p.chapters.values().any(|c| c.read))
+        {
+            236.
+        } else {
+            190.
+        }
     }
     fn table_head(&self, compact: bool, cx: &Context<Self>) -> Stateful<Div> {
         let all = !self.series.shown.is_empty()
@@ -776,16 +764,19 @@ impl Point {
             .debug_selector(|| "chapter-head".into())
             .h(px(36.))
             .flex_none()
-            .px_4()
+            .px_3()
+            .gap_0()
             .bg(rgb(SUB))
             .text_color(rgb(0x817f7f))
-            .text_size(px(13.))
+            .text_size(px(11.89))
+            .font_weight(FontWeight::SEMIBOLD)
             .child(
                 div()
                     .id("check-all")
                     .debug_selector(|| "check-all".into())
                     .cursor_pointer()
-                    .w(px(30.))
+                    .w(px(43.))
+                    .pl(px(3.))
                     .child(check(all))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         for &i in &s.series.shown {
@@ -799,23 +790,28 @@ impl Point {
                     })),
             );
         for (name, key, width) in [
-            ("No.", Some(SortKey::Number), 68.),
+            ("No.", Some(SortKey::Number), 84.),
             ("Title", Some(SortKey::Name), 0.),
-            ("Status", None, 150.),
-            ("Size", None, 82.),
-            ("Sources", Some(SortKey::Sources), 204.),
-            ("Updated", Some(SortKey::Date), 102.),
+            ("Status", None, self.status_width(compact)),
+            ("Size", None, 90.),
+            ("Sources", Some(SortKey::Sources), 210.),
+            ("Updated", Some(SortKey::Date), 88.),
         ] {
             if compact && matches!(name, "Sources" | "Size") {
                 continue;
             }
-            let mut cell = row().id(name).gap_1().child(name).map(|r| {
-                if width > 0. {
-                    r.w(px(width)).flex_none()
-                } else {
-                    r.flex_1().min_w_0()
-                }
-            });
+            let mut cell = row()
+                .id(name)
+                .gap(px(5.))
+                .when(name == "Size", |c| c.justify_end().pr(px(24.)))
+                .child(name)
+                .map(|r| {
+                    if width > 0. {
+                        r.w(px(width)).flex_none()
+                    } else {
+                        r.flex_1().min_w_0()
+                    }
+                });
             if let Some(key) = key {
                 let current = self.series.sort;
                 let glyph = if current.0 != key {
@@ -828,7 +824,11 @@ impl Point {
                 cell = cell
                     .debug_selector(move || format!("sort-{name}"))
                     .cursor_pointer()
-                    .child(icon(glyph, INK, 13.))
+                    .child(icon(
+                        glyph,
+                        if current.0 == key { INK } else { 0x817f7f },
+                        13.,
+                    ))
                     .when(current.0 == key, |el| el.text_color(rgb(INK)))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.series.sort = next_sort(current, key);
@@ -845,98 +845,198 @@ impl Point {
         let c = &self.series.merged[i];
         let saved = self.saved_chapter(i);
         let checked = self.picked.contains(&i);
-        let mut status = row().w(px(150.)).flex_none().gap_1();
+        let mut status = row().w(px(self.status_width(compact))).flex_none().gap_0();
         let mut bytes = String::new();
+        let chip = |text: String, fg| {
+            div()
+                .rounded_full()
+                .px_2()
+                .py(px(1.))
+                .text_size(px(11.31))
+                .line_height(px(14.))
+                .bg(rgb(THIRD))
+                .text_color(rgb(fg))
+                .child(text)
+        };
         if let Some(local) = saved {
             let key = local.key.clone();
             bytes = human_bytes(local.bytes);
+            let read = self
+                .db
+                .reading_of(&self.book)
+                .and_then(|p| p.chapters.get(&key))
+                .is_some_and(|c| c.read);
+            let from = self
+                .chapter_sources
+                .iter()
+                .find(|s| s.source_id == local.source_id)
+                .map(|s| s.source_name.as_str())
+                .or_else(|| {
+                    self.db
+                        .find(&self.book)?
+                        .info
+                        .as_ref()?
+                        .source_name(&local.source_id)
+                });
+            let tip = from.map_or_else(
+                || "Downloaded".to_owned(),
+                |name| format!("Downloaded from {name}"),
+            );
             status = status
-                .child(
-                    div()
-                        .px_2()
-                        .rounded_full()
-                        .text_size(px(12.))
-                        .bg(rgb(THIRD))
-                        .text_color(rgb(0x7fd18b))
-                        .child("Downloaded"),
-                )
+                .when(!compact, |r| {
+                    r.child(
+                        chip("Downloaded".into(), 0x7fd18b)
+                            .id(("source-used", i))
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                            }),
+                    )
+                })
+                .when(read, |r| r.child(chip("Read".into(), INK)))
                 .child(
                     button_base(cx, format!("read-{i}"), false, move |s, cx| {
                         cx.stop_propagation();
                         s.send(Command::Read(s.book.clone(), key.clone()), "Opening…")
                     })
                     .debug_selector(move || format!("read-{i}"))
-                    .h(px(27.))
-                    .px_2()
-                    .gap_1()
-                    .text_size(px(12.))
-                    .child(icon("book-open", INK, 13.))
+                    .ml(px(8.))
+                    .h(px(28.))
+                    .px(px(9.))
+                    .gap_2()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(11.89))
+                    .child(icon("book-open", INK, 14.))
                     .child("Read"),
-                )
-        } else if let Some(state) = self.chapters[i].key.as_ref().and_then(|key| {
-            self.queue
-                .chapter_state(&library::series_id(&self.title), key)
-        }) {
+                );
+        } else if let Some(state) = self.chapters[i]
+            .key
+            .as_ref()
+            .and_then(|key| self.queue.chapter_state(&self.book, key))
+        {
             status = status.child(match state {
-                crate::queue::QueuedChapter::Failed => "Failed".to_string(),
-                crate::queue::QueuedChapter::Waiting => "Queued".to_string(),
-                crate::queue::QueuedChapter::Downloading {
+                queue::QueuedChapter::Failed => chip("Couldn't download".into(), 0xf08585),
+                queue::QueuedChapter::Waiting => chip("Queued".into(), INK),
+                queue::QueuedChapter::Downloading {
                     pages_done,
                     pages_total,
-                } => format!("{pages_done}/{pages_total}"),
+                } => chip(
+                    if pages_total > 0 {
+                        format!("{pages_done} / {pages_total} pages")
+                    } else {
+                        "Starting…".into()
+                    },
+                    DARK,
+                )
+                .bg(rgb(INK))
+                .font_weight(FontWeight::SEMIBOLD),
             })
         }
+        let names = c
+            .options
+            .iter()
+            .filter_map(|o| self.chapter_sources.get(o.member))
+            .filter(|s| !s.source_name.is_empty())
+            .collect::<Vec<_>>();
+        let tag = |name: String, used: bool| {
+            div()
+                .flex_none()
+                .rounded_full()
+                .px(px(9.))
+                .py(px(2.))
+                .border_1()
+                .line_height(px(14.))
+                .text_size(px(11.31))
+                .text_color(rgb(if used { 0x7fd18b } else { 0x817f7f }))
+                .border_color(if used {
+                    rgba(0x7fd18b73)
+                } else {
+                    rgb(0x5a4739)
+                })
+                .child(name)
+        };
         let sources = row()
-            .gap_1()
-            .w(px(204.))
+            .gap(px(6.))
+            .w(px(210.))
+            .pr(px(24.))
             .flex_none()
             .overflow_hidden()
-            .children(c.options.iter().filter_map(|o| {
-                let source = self.chapter_sources.get(o.member)?;
-                let used = saved.is_some_and(|ch| ch.source_id == source.source_id);
-                Some(
-                    div()
-                        .max_w(px(92.))
-                        .truncate()
-                        .text_size(px(11.))
-                        .rounded_full()
-                        .px_2()
-                        .border_1()
-                        .border_color(rgb(if used { 0x38834e } else { THIRD }))
-                        .when(used, |el| el.text_color(rgb(0x7fd18b)))
-                        .child(source.source_name.clone()),
+            .children(names.iter().take(3).map(|s| {
+                tag(
+                    s.source_name.clone(),
+                    saved.is_some_and(|ch| ch.source_id == s.source_id),
                 )
-            }));
+            }))
+            .when(names.len() > 3, |r| {
+                r.child(tag(format!("+{}", names.len() - 3), false))
+            })
+            .id(("chapter-sources", i))
+            .when(!names.is_empty(), |r| {
+                let tip = names
+                    .iter()
+                    .map(|s| s.source_name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                r.tooltip(move |w, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                })
+            });
+        let name = c.name.clone();
         row()
             .id(("chapter-row", i))
             .w_full()
             .debug_selector(move || format!("chapter-row-{i}"))
             .h(px(42.))
-            .px_4()
+            .px_3()
+            .gap_0()
             .cursor_pointer()
             .border_b_1()
-            .border_color(rgb(0x312823))
+            .border_color(rgb(THIRD))
             .when(checked, |r| r.bg(rgb(SUB)))
-            .hover(|r| r.bg(rgb(0x2c241f)))
-            .child(div().w(px(30.)).flex_none().child(check(checked)))
+            .hover(|r| r.bg(rgb(SUB)))
             .child(
                 div()
-                    .w(px(68.))
+                    .w(px(43.))
+                    .pl(px(3.))
+                    .flex_none()
+                    .child(check(checked)),
+            )
+            .child(
+                div()
+                    .w(px(84.))
                     .flex_none()
                     .truncate()
-                    .child(c.number.map(format_number).unwrap_or_default()),
+                    .child(c.number.map(format_number).unwrap_or_else(|| "–".into())),
             )
-            .child(div().min_w_0().flex_1().truncate().child(c.name.clone()))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .pr_3()
+                    .truncate()
+                    .id(("chapter-name", i))
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(name.clone()).build(w, cx)
+                    })
+                    .child(c.name.clone()),
+            )
             .child(status)
             .when(!compact, |r| {
-                r.child(div().w(px(82.)).text_right().flex_none().child(bytes))
-                    .child(sources)
+                r.child(
+                    div()
+                        .w(px(90.))
+                        .text_color(rgb(0x817f7f))
+                        .pr(px(24.))
+                        .text_right()
+                        .flex_none()
+                        .child(bytes),
+                )
+                .child(sources)
             })
             .child(
                 div()
-                    .w(px(102.))
+                    .w(px(88.))
                     .flex_none()
-                    .text_color(rgb(0x817f7f))
+                    .whitespace_nowrap()
                     .child(format_date(latest_upload(c))),
             )
             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
@@ -944,13 +1044,17 @@ impl Point {
                 cx.notify()
             }))
     }
-    pub fn series_view(&self, w: f32, h: f32, cx: &Context<Self>) -> Div {
+    pub fn series_scroll(&self, h: f32) -> bool {
+        let content = 36. + 42. * self.series.shown.len() as f32;
+        self.series.table_top + content.max(220.) + 140. + 28. > h
+    }
+    pub fn series_view(&self, w: f32, h: f32, window: &Window, cx: &Context<Self>) -> Div {
         let compact = w < 975.;
-        let mut view = col()
-            .size_full()
-            .min_h_0()
-            .gap_3()
-            .child(self.series_header(h, cx))
+        let view = col()
+            .w_full()
+            .flex_none()
+            .gap(px(10.))
+            .child(self.series_header(w, h, window, cx))
             .child(self.table_tools(cx))
             .when(
                 !self.series.warning.is_empty()
@@ -984,9 +1088,16 @@ impl Point {
                 })
             });
         }
+        let rows = self.series.shown.len();
+        let content_height = 36. + 42. * (rows as f32);
+        let height = (h - self.series.table_top - 145.)
+            .floor()
+            .min(content_height)
+            .max(220.);
+        let overflow = content_height > height;
         let list = uniform_list(
             "chapter-list",
-            self.series.shown.len(),
+            rows,
             cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                 range.map(|i| s.chapter_row(i, compact, cx)).collect()
             }),
@@ -995,39 +1106,58 @@ impl Point {
         .w_full()
         .flex_1();
         let table = col()
+            .relative()
+            .debug_selector(|| "chapter-table".into())
             .gap_0()
-            .flex_1()
-            .min_h_0()
+            .flex_none()
+            .h(px(height + 2.))
             .rounded(px(13.))
             .bg(rgb(DARK))
             .overflow_hidden()
             .border_1()
             .border_color(rgb(THIRD))
+            .when(overflow, |t| t.pr(px(12.)))
             .child(self.table_head(compact, cx))
-            .child(list);
-        view = view.child(table);
-        if self.picked.is_empty() {
-            view.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(0x817f7f))
-                    .child(format!(
-                        "Showing {} of {} chapters. Click a heading to sort, a row to tick it.",
-                        self.series.shown.len(),
-                        self.chapters.len()
+            .child(list)
+            .when(overflow, |t| {
+                t.child(
+                    div().absolute().inset_0().child(styled_scrollbar(
+                        gpui_component::scroll::Scrollbar::vertical(&self.series.scroll)
+                            .id("chapter-scroll")
+                            .scroll_size(size(px(0.), px(content_height))),
                     )),
-            )
-        } else {
-            view.child(self.selection_bar(cx))
-        }
+                )
+            });
+        // Account for wrapped titles, extra metadata and the queue controls.
+        // Relative bounds exclude both the page transition and its scroll.
+        let top = self.series.table_top;
+        let entity = cx.weak_entity();
+        let view = view.on_children_prepainted(move |bounds, window, cx| {
+            if bounds.len() >= 2 {
+                let measured = f32::from(bounds[bounds.len() - 2].top() - bounds[0].top()) + 28.;
+                if (measured - top).abs() > 0.5 && measured.is_finite() {
+                    let entity = entity.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = entity.update(cx, |s, cx| {
+                            s.series.table_top = measured;
+                            cx.notify();
+                        });
+                    });
+                }
+            }
+        });
+        view.child(table).child(
+            div().debug_selector(||"chapter-hint".into()).text_size(px(12.47)).line_height(px(18.)).text_color(rgb(0x817f7f))
+                .child(format!("Showing {} of {} chapters. Click a heading to sort, a row to tick it. Hover a source count to see which sources have the chapter.",self.series.shown.len(), self.chapters.len()))
+        )
     }
 }
 fn check(on: bool) -> Div {
     div()
-        .size(px(16.))
-        .rounded(px(3.))
-        .bg(rgb(if on { INK } else { THIRD }))
+        .size(px(15.))
+        .rounded(px(4.))
+        .bg(rgb(if on { INK } else { 0x2b2b2b }))
         .border_1()
-        .border_color(rgb(INK))
-        .when(on, |el| el.child(icon("check", DARK, 14.)))
+        .border_color(rgb(if on { INK } else { 0x464646 }))
+        .when(on, |el| el.child(icon("check", 0xffffff, 13.)))
 }

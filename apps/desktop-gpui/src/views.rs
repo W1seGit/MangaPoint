@@ -282,7 +282,11 @@ impl Point {
                 gaps[gaps.len() * 95 / 100]
             );
         }
+        if std::mem::take(&mut self.focus_page) || window.focused(cx).is_none() {
+            window.focus(&self.page_focus, cx);
+        }
         let mut root = div()
+            .track_focus(&self.page_focus)
             .size_full()
             .relative()
             .overflow_hidden()
@@ -325,6 +329,14 @@ impl Point {
                     cx.notify();
                     return;
                 }
+                if matches!(s.page, Book | Chapters)
+                    && e.keystroke.key == "escape"
+                    && s.shelf.dismiss()
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if matches!(s.page, Book | Chapters) && e.keystroke.key == "escape" {
                     if s.ask_folder {
                         s.ask_folder = false
@@ -348,12 +360,10 @@ impl Point {
                 s.reader_key(e, window, cx);
             }));
         if self.page == Reader {
-            if std::mem::take(&mut self.focus_reader_on_entry) {
-                window.focus(&self.reader_focus, cx);
-            }
-            return root
-                .track_focus(&self.reader_focus)
-                .child(self.reader(w, h, window, cx));
+            return root.child(self.reader(w, h, window, cx));
+        }
+        if std::mem::take(&mut self.strip.owns_fullscreen) && window.is_fullscreen() {
+            window.toggle_fullscreen();
         }
         self.strip.release(cx);
         if self.page == Library || (self.page == Export && self.plan.adding) || self.page == Book {
@@ -408,7 +418,31 @@ impl Point {
                 .child(self.library(self.page == Export, cx));
         } else if matches!(self.page, Book | Chapters) {
             self.sync_table(window, cx);
-            body = body.child(self.series_view(w, h, cx));
+            let gutter = if self.series_scroll(h) { 12. } else { 0. };
+            let margin = (0.5 * (w - gutter - 1560.)).max(36.);
+            let content = body
+                .h_auto()
+                .pl(px(margin))
+                .pr(px(margin + gutter))
+                .pb(px(140.))
+                .child(self.series_view(w, h, window, cx));
+            body = div()
+                .size_full()
+                .relative()
+                .child(
+                    div()
+                        .id("series-page")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.series.outer)
+                        .child(content),
+                )
+                .child(
+                    div().absolute().inset_0().child(styled_scrollbar(
+                        gpui_component::scroll::Scrollbar::vertical(&self.series.outer)
+                            .id("series-scroll"),
+                    )),
+                );
         } else if self.page == Search && self.boot != BootState::Ready {
             body = body.child(self.engine_starting());
         } else if self.page == Search {
@@ -448,6 +482,10 @@ impl Point {
                 r.child(self.results_scrollbar(window.viewport_size()))
             })
             .child(self.dock(w, cx))
+            .when(
+                matches!(self.page, Book | Chapters) && !self.picked.is_empty(),
+                |root| root.child(self.selection_bar(w, cx)),
+            )
             .children(self.reader_prompt(cx))
             .when(
                 self.page == Library && !self.shelf.selected.is_empty(),

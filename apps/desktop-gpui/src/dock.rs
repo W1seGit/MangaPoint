@@ -74,6 +74,7 @@ impl Fill {
 pub(super) struct Motion {
     badge: Option<Instant>,
     chip: Option<Instant>,
+    actions: Option<(Page, Instant)>,
     fill: Fill,
     push: [Hover; 5],
     mounted: Option<Instant>,
@@ -187,6 +188,20 @@ impl Point {
         if self.page == Reader {
             return;
         }
+        let has_selection = match self.page {
+            Book | Chapters => !self.picked.is_empty(),
+            Library => !self.shelf.selected.is_empty(),
+            _ => false,
+        };
+        if !has_selection {
+            self.motion.actions = None;
+        } else if self
+            .motion
+            .actions
+            .is_none_or(|(page, _)| page != self.page)
+        {
+            self.motion.actions = Some((self.page, Instant::now()));
+        }
         let waiting = self.waiting_count();
         let m = &mut self.motion;
         let age = m
@@ -240,6 +255,8 @@ impl Point {
         if m.leaving.is_some()
             || (full
                 && (moving
+                    || m.actions
+                        .is_some_and(|(_, at)| at.elapsed().as_secs_f32() < 0.3)
                     || pressing
                     || filling
                     || m.badge.is_some_and(|t| t.elapsed().as_secs_f32() < 0.3)
@@ -266,6 +283,46 @@ impl Point {
                         .any(|v| v.changed.is_some_and(|at| at.elapsed().as_secs_f32() < 0.2))))
         {
             window.request_animation_frame();
+        }
+    }
+    pub fn action_bar(&self, w: f32) -> Div {
+        let p = if self.settings.animations == library::Animations::Clean {
+            self.motion.actions.map_or(1., |(_, at)| {
+                ease(at.elapsed().as_secs_f32() / 0.3, [0.34, 1.4, 0.64, 1.])
+            })
+        } else {
+            1.
+        };
+        let offset = 40. * (p - 1.);
+        let bar = row()
+            .absolute()
+            .occlude()
+            .border_color(rgb(0x292929))
+            .bg(rgb(DARK))
+            .opacity(p.min(1.));
+        if w <= 1100. {
+            bar.bottom(px(88. + offset))
+                .left(px(12.))
+                .right(px(12.))
+                .min_h(px(64.))
+                .gap(px(8.))
+                .pl(px(20.))
+                .pr(px(10.))
+                .py_2()
+                .justify_between()
+                .rounded(px(32.))
+                .border_1()
+        } else {
+            bar.left_0()
+                .bottom(px(offset))
+                .max_w(px(w * 0.5 - 140.))
+                .h(px(76.))
+                .gap(px(14.))
+                .pl(px(30.))
+                .pr(px(34.))
+                .border_r_1()
+                .border_t_1()
+                .rounded_tr(px(40.))
         }
     }
     pub fn card_hover(&self, i: usize) -> f32 {

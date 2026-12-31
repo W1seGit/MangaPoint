@@ -62,7 +62,12 @@ pub enum Command {
     Extensions(super::source_settings::Action),
     Retest(Vec<(catalog::Source, sources::CheckOptions)>),
     Search(u64, String),
-    SaveResult(String, Vec<library::SavedSource>, Option<usize>),
+    SaveResult {
+        title: String,
+        sources: Vec<library::SavedSource>,
+        count: Option<usize>,
+        announce: bool,
+    },
     Details(String, Box<library::SeriesInfo>, Option<Vec<u8>>),
     Chapters(catalog_search::Lookup),
     ChapterTotal(String, usize, Vec<library::SavedSource>),
@@ -315,7 +320,7 @@ pub fn run(
                         | Command::Details(..)
                         | Command::Chapters(..)
                         | Command::ChapterTotal(..)
-                        | Command::SaveResult(..)
+                        | Command::SaveResult { .. }
                         | Command::Cover(..)
                         | Command::FinishSources
                         | Command::Bookmark(..)
@@ -924,7 +929,12 @@ impl Service {
                 }
                 Ok(String::new())
             }
-            Command::SaveResult(title, sources, count) => {
+            Command::SaveResult {
+                title,
+                sources,
+                count,
+                announce,
+            } => {
                 let (defaults, preset) = self.series_defaults();
                 let id = library::series_id(&title);
                 ensure!(
@@ -938,7 +948,7 @@ impl Service {
                     self.db.set_chapter_total(&id, n);
                 }
                 self.save()?;
-                if !existing {
+                if !existing && announce {
                     self.emit(Event::Success(format!("Added {title} to your library.")))
                 }
                 if let Some(client) = self.connected()
@@ -1276,7 +1286,12 @@ mod tests {
             };
             for _ in 0..2 {
                 s.execute(
-                    Command::SaveResult("Saved book".into(), vec![source.clone()], Some(11)),
+                    Command::SaveResult {
+                        title: "Saved book".into(),
+                        sources: vec![source.clone()],
+                        count: Some(11),
+                        announce: true,
+                    },
                     &flag,
                 )
                 .await?;

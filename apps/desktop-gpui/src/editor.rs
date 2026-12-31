@@ -294,7 +294,7 @@ impl Point {
                         if let Ok(n) = f.read(cx).value().trim().parse::<usize>() {
                             s.jump_preview(n.saturating_sub(1).min(s.ui.count.saturating_sub(1)));
                         }
-                        window.focus(&s.reader_focus, cx);
+                        window.focus(&s.page_focus, cx);
                     }
                     s.ui.editor.displayed = None;
                     cx.notify();

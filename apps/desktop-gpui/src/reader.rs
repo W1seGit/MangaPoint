@@ -89,6 +89,7 @@ impl Layout {
 }
 pub struct Strip {
     pub back: Page,
+    pub owns_fullscreen: bool,
     layout: Layout,
     zoom: u16,
     pinch: f32,
@@ -120,7 +121,7 @@ impl Strip {
                     s.update_zoom_box(window, cx);
                     if matches!(e, InputEvent::PressEnter { .. }) {
                         s.strip.zoom_menu = false;
-                        window.focus(&s.reader_focus, cx);
+                        window.focus(&s.page_focus, cx);
                     }
                 }
                 InputEvent::Change => return,
@@ -130,6 +131,7 @@ impl Strip {
         .detach();
         Self {
             back: Library,
+            owns_fullscreen: false,
             layout: Layout::default(),
             zoom: 100,
             pinch: 100.,
@@ -359,7 +361,7 @@ impl Point {
     fn close_reading_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ui.reader_options = false;
         self.strip.zoom_menu = false;
-        window.focus(&self.reader_focus, cx);
+        window.focus(&self.page_focus, cx);
         cx.notify()
     }
     pub fn reader_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -390,7 +392,7 @@ impl Point {
             }
             if self.strip.zoom_menu {
                 self.strip.zoom_menu = false;
-                window.focus(&self.reader_focus, cx)
+                window.focus(&self.page_focus, cx)
             } else if self.ui.reader_options {
                 self.close_reading_settings(window, cx)
             } else {
@@ -414,8 +416,14 @@ impl Point {
                     self.change_zoom(zoom_step(self.strip.zoom, action == Action::ZoomIn))
                 }
                 Action::ZoomReset => self.change_zoom(100),
-                Action::Fullscreen => window.toggle_fullscreen(),
-                Action::Back if window.is_fullscreen() => window.toggle_fullscreen(),
+                Action::Fullscreen => {
+                    self.strip.owns_fullscreen = !window.is_fullscreen();
+                    window.toggle_fullscreen()
+                }
+                Action::Back if self.strip.owns_fullscreen && window.is_fullscreen() => {
+                    self.strip.owns_fullscreen = false;
+                    window.toggle_fullscreen();
+                }
                 Action::Back => self.go(self.strip.back),
                 Action::ToggleBar => self.show_controls(self.ui.hidden, cx),
             }
@@ -600,7 +608,7 @@ impl Point {
                             s.change_zoom(z);
                             s.update_zoom_box(window, cx);
                             s.strip.zoom_menu = false;
-                            window.focus(&s.reader_focus, cx);
+                            window.focus(&s.page_focus, cx);
                             cx.notify()
                         })),
                 )

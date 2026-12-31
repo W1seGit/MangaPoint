@@ -88,8 +88,8 @@ struct Point {
     setup: setup::Setup,
     close_prompt: Option<lifecycle::ClosePrompt>,
     review: imports::Review,
-    reader_focus: FocusHandle,
-    focus_reader_on_entry: bool,
+    page_focus: FocusHandle,
+    focus_page: bool,
     motion: dock::Motion,
     ui: workspace::Ui,
     drag: Option<(usize, f32, f32)>,
@@ -339,8 +339,8 @@ impl Point {
         Self {
             setup: setup::Setup::new(settings.setup_step),
             review: Default::default(),
-            reader_focus: cx.focus_handle(),
-            focus_reader_on_entry: false,
+            page_focus: cx.focus_handle(),
+            focus_page: true,
             motion: Default::default(),
             drag: None,
             ui: workspace::Ui::new(),
@@ -435,6 +435,9 @@ impl Point {
                 {
                     self.series.workspace = None;
                     self.series.generation += 1;
+                    if matches!(self.page, Book | Chapters) {
+                        self.go(Library);
+                    }
                 }
                 self.db = db;
                 self.refresh_saved_chapters();
@@ -651,8 +654,8 @@ impl Point {
             self.series.workspace = None;
             self.series.generation += 1;
         }
-        self.focus_reader_on_entry = page == Reader && self.page != Reader;
-        if self.focus_reader_on_entry {
+        self.focus_page |= self.page != page;
+        if page == Reader && self.page != Reader {
             self.strip.back = self.page;
         }
         if self.page == Reader && page != Reader {

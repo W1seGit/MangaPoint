@@ -796,6 +796,202 @@ fn online_series(s: &mut Point, cx: &mut gpui::Context<Point>) {
 }
 
 #[gpui::test]
+fn found_series_becomes_a_removable_library_entry_only_after_save(cx: &mut TestAppContext) {
+    use super::{Command, Event};
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            online_series(s, cx);
+            s.db = Default::default();
+            s.queue = Default::default();
+            s.picked.clear();
+            s.refresh_saved_chapters();
+            s.series.info = Some(library::SeriesInfo {
+                author: "A".into(),
+                artist: "B".into(),
+                status: "Ongoing".into(),
+                description: "A short story.".into(),
+                ..Default::default()
+            });
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("best-source").is_some());
+    assert!(cx.debug_bounds("series-status").is_none());
+    assert!(cx.debug_bounds("empty-downloads").is_some());
+    click(cx, "add-series");
+    let (
+        Command::SaveResult {
+            title,
+            sources,
+            count: total,
+            announce: true,
+        },
+        _,
+    ) = rx.try_recv().unwrap()
+    else {
+        panic!("expected save")
+    };
+    assert_eq!(total, Some(5));
+    assert_eq!(title, "North");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let mut db = s.db.clone();
+            db.add_saved(&title, sources, &s.settings.conversion, 100);
+            s.handle(Event::Library(db), cx);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("best-source").is_none());
+    assert!(cx.debug_bounds("series-status").is_some());
+    assert!(cx.debug_bounds("not-downloaded").is_some());
+    click(cx, "remove-series");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("confirm-library-delete").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Chapters);
+    click(cx, "remove-series");
+    click(cx, "keep-selection");
+    assert!(rx.is_empty());
+    click(cx, "remove-series");
+    click(cx, "confirm-library-delete");
+    let id = library::series_id("North");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|(cmd, _)| matches!(cmd, Command::Delete(ids,false) if ids==[id.clone()]))
+    );
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Chapters);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(Event::Library(Default::default()), cx);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Library);
+}
+
+#[gpui::test]
+fn saved_series_can_expand_a_cut_description_without_losing_chapters(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            online_series(s, cx);
+            s.picked.clear();
+            s.series.info = Some(library::SeriesInfo {
+                description: "One line.\n".repeat(10),
+                ..Default::default()
+            });
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let small = cx.debug_bounds("series-description").unwrap();
+    assert!(small.size.height <= px(140.));
+    click(cx, "read-more");
+    let large = cx.debug_bounds("series-description").unwrap();
+    assert!(large.size.height > small.size.height);
+    click(cx, "read-more");
+    assert_eq!(small, cx.debug_bounds("series-description").unwrap());
+    assert!(cx.debug_bounds("chapter-row-0").is_some());
+}
+
+#[gpui::test]
+fn chapter_selection_keeps_its_table_and_avoids_the_dock(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            online_series(s, cx);
+            s.picked.clear();
+        })
+    });
+    cx.run_until_parked();
+    let table = cx.debug_bounds("chapter-head").unwrap();
+    let hint = cx
+        .debug_bounds("chapter-hint")
+        .expect("show the count and how to sort");
+    assert!(cx.debug_bounds("chapter-actions").is_none());
+    click(cx, "chapter-row-1");
+    assert_eq!(cx.debug_bounds("chapter-head").unwrap(), table);
+    assert_eq!(cx.debug_bounds("chapter-hint").unwrap(), hint);
+    let bar = cx.debug_bounds("chapter-actions").unwrap();
+    let add = cx.debug_bounds("download-picked").unwrap();
+    assert_eq!(bar.bottom(), px(900.));
+    assert_eq!(bar.left(), px(0.));
+    assert_eq!(bar.size.height, px(76.));
+    assert!(add.right() <= bar.right());
+    assert!(bar.right() <= px(580.));
+    assert!(add.size.width <= px(42.));
+    cx.simulate_resize(gpui::size(px(840.), px(900.)));
+    cx.run_until_parked();
+    let bar = cx.debug_bounds("chapter-actions").unwrap();
+    assert_eq!(bar.bottom(), px(812.));
+    assert_eq!(bar.left(), px(12.));
+    assert_eq!(bar.right(), px(828.));
+    click(cx, "download-source");
+    click(cx, "use-source-0");
+    assert_eq!(cx.update(|_, cx| view.read(cx).picked.len()), 1);
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("download-picked").unwrap().size.width > px(100.));
+}
+
+#[gpui::test]
+fn long_chapter_tables_fit_and_scroll_independently_of_the_heading(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            online_series(s, cx);
+            s.queue = Default::default();
+            s.picked.clear();
+            s.series.merged = s.series.merged.iter().cycle().take(200).cloned().collect();
+            s.chapters = s.chapters.iter().cycle().take(200).cloned().collect();
+            for (i, ch) in s.series.merged.iter_mut().enumerate() {
+                ch.number = Some((200 - i) as f64)
+            }
+            s.sort_chapters(cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let table = cx.debug_bounds("chapter-table").unwrap();
+    let head = cx.debug_bounds("chapter-head").unwrap();
+    assert_eq!(table.left(), px(36.));
+    assert_eq!(table.right(), px(1392.));
+    assert!((table.bottom() - px(757.)).abs() <= px(1.));
+    let start = gpui::point(table.right() - px(6.), table.top() + px(10.));
+    let end = gpui::point(start.x, table.bottom() - px(2.));
+    use gpui::MouseButton::Left;
+    cx.update(|window, cx| window.simulate_mouse_move(start, cx));
+    cx.simulate_mouse_down(start, Left, Default::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(end, Left, Default::default());
+    cx.simulate_mouse_up(end, Left, Default::default());
+    cx.run_until_parked();
+    assert_eq!(head, cx.debug_bounds("chapter-head").unwrap());
+    assert!(cx.debug_bounds("chapter-row-199").unwrap().bottom() <= table.bottom());
+    cx.simulate_resize(gpui::size(px(840.), px(610.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chapter-table").unwrap().size.height >= px(220.));
+}
+
+#[gpui::test]
+fn series_queue_actions_respond_to_download_state(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| view.update(cx, online_series));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("series-retry").is_none());
+    click(cx, "series-downloads");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Tasks);
+}
+
+#[gpui::test]
 fn dock_restores_the_open_series_until_its_origin_is_clicked_again(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     click(cx, "dock-Library");
@@ -1025,11 +1221,18 @@ fn one_source_shows_unavailable_and_excludes_queued_and_saved(cx: &mut TestAppCo
     assert!(cx.debug_bounds("not-offered").is_none());
     click(cx, "download-source");
     click(cx, "use-source-1");
+    let action = cx.debug_bounds("download-picked").unwrap();
+    assert!(action.right() <= cx.debug_bounds("chapter-actions").unwrap().right());
     click(cx, "download-picked");
     click(cx, "confirm-download");
     cx.update(|_, cx| {
         let s = view.read(cx);
-        assert_eq!(s.page, Page::Tasks);
+        assert_eq!(
+            s.page,
+            Page::Chapters,
+            "adding a chapter leaves the series open"
+        );
+        assert!(s.picked.is_empty());
         assert_eq!(s.queue.batches.len(), 2);
         let pending = &s.queue.batches[1].requests;
         assert_eq!(pending.len(), 1);
@@ -1776,6 +1979,43 @@ fn export_preview_navigation_and_comparison(cx: &mut TestAppContext) {
         let s = view.read(cx);
         assert!(s.preview.is_none());
     });
+}
+
+#[gpui::test]
+fn reader_escape_exits_only_fullscreen_requested_by_the_reader(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|window, cx| {
+        window.toggle_fullscreen();
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            open_sample(s);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert_eq!(view.read(cx).page, Page::Book);
+        assert!(window.is_fullscreen());
+        window.toggle_fullscreen();
+        view.update(cx, |s, cx| {
+            open_sample(s);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("f11");
+    cx.run_until_parked();
+    assert!(cx.update(|w, _| w.is_fullscreen()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!cx.update(|w, _| w.is_fullscreen()));
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Reader);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Book);
 }
 
 #[gpui::test]

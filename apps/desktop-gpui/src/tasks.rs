@@ -21,7 +21,7 @@ fn heading(name: &'static str) -> Div {
         .text_size(px(19.))
         .child(name)
 }
-fn meter(fraction: f32) -> Div {
+pub fn meter(fraction: f32) -> Div {
     div()
         .w_full()
         .h(px(6.))
