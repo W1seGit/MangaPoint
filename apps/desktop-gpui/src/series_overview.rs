@@ -285,6 +285,22 @@ impl Point {
                     )));
             }
         }
+        if saved && metadata.is_none() {
+            if imported {
+                info =
+                    info.child(line(muted().mt_3().text_size(px(12.47)).child(
+                        "There is no description yet. Use Edit details to write one.",
+                    )));
+            } else if self.shelf.loading.contains(&self.book) {
+                info = info.child(line(muted().mt_3().child("Loading the details…")));
+            } else if !self.series.loading {
+                info=info.child(line(muted().mt_3().text_size(px(12.47))
+                    .child("The details of this series haven't been loaded yet. They need the catalog to be running.")))
+                    .child(row().child(button_base(cx,"load-details",false,|s,_|{
+                        let _=s.tx.try_send((Command::RefreshLibrary(Some(s.book.clone())),CancelFlag::new()));
+                    }).debug_selector(||"load-details".into()).gap_2().child(icon("refresh-cw",INK,14.)).child("Load details")));
+            }
+        }
         if let Some(book) = book {
             if book.chapters.is_empty() {
                 info = info.child(line(

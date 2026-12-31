@@ -435,6 +435,19 @@ impl Point {
             Event::InvalidateCover(path) => ImageSource::from(path).remove_asset(cx),
             Event::DetailsSaved(id) => self.finish_details(&id, cx),
             Event::LibraryFolder(path) => cx.open_with_system(&path),
+            Event::LoadingDetails(id, loading) => {
+                if loading {
+                    self.shelf.loading.insert(id);
+                } else {
+                    self.shelf.loading.remove(&id);
+                }
+            }
+            Event::Supplement(entry) => {
+                // Only a live text filter depends on author or genre changes.
+                if entry.apply(&mut self.db) && !self.filter.read(cx).value().trim().is_empty() {
+                    self.shelf.refilter();
+                }
+            }
             Event::Library(db) => {
                 self.shelf.invalidate();
                 if let Some((_, id)) = &self.series.workspace
@@ -526,6 +539,7 @@ impl Point {
                 self.boot = phase;
                 if self.boot == BootState::Ready {
                     self.installed = true;
+                    self.load_saved_information();
                     if self.setup.step == library::SetupStep::Sources && !self.busy {
                         self.send(Command::Sources(None), "Loading sources…");
                     } else {
@@ -692,6 +706,7 @@ impl Point {
             self.refresh_saved_chapters();
         }
         self.page = page;
+        self.load_saved_information();
         self.ui.reader_options = false;
         self.ui.reader_chapters = false;
         self.ui.hidden = false;

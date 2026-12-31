@@ -2277,6 +2277,9 @@ fn scan_fixture(
     s: &mut Point,
     cx: &mut gpui::Context<Point>,
 ) -> async_channel::Receiver<super::service::Request> {
+    // Observe the import commands after Library navigation (which can
+    // independently queue a catalog refresh for older titles).
+    s.go(Page::Library);
     let (tx, rx) = async_channel::unbounded();
     s.tx = tx;
     let input: Vec<_> = s
@@ -2288,7 +2291,6 @@ fn scan_fixture(
             source
         })
         .collect();
-    s.go(Page::Library);
     s.scan_import(input.clone());
     assert!(matches!(rx.try_recv().unwrap().0, super::Command::Scan(..)));
     let mut result = pipeline::import::scan(&input, &pipeline::CancelFlag::new());
@@ -3488,4 +3490,34 @@ fn imported_details_discard_a_draft_and_validate_the_title(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("edit-details").is_some());
+}
+#[gpui::test]
+fn legacy_library_waits_for_the_engine_then_requests_missing_information(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            s.db.add_saved(
+                "Sky Garden",
+                vec![library::SavedSource {
+                    manga_id: 100,
+                    source_id: "1".into(),
+                    ..Default::default()
+                }],
+                &s.settings.conversion,
+                3,
+            );
+            s.handle(super::Event::Installed(true), cx);
+            s.go(Page::Library);
+            assert!(rx.is_empty());
+            s.handle(super::Event::Boot(super::BootState::Ready), cx);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|(command, _)| matches!(command, super::Command::RefreshLibrary(None)))
+    );
 }

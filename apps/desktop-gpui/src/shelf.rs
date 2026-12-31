@@ -91,6 +91,7 @@ mod motion;
 
 #[derive(Default)]
 pub struct Shelf {
+    pub loading: HashSet<String>,
     previous: Option<Arc<Vec<usize>>>,
     reflow: Option<motion::Reflow>,
     view: LibraryView,
@@ -534,6 +535,18 @@ impl Point {
             )
     }
 
+    pub fn load_saved_information(&self) {
+        if self.installed
+            && self.boot == BootState::Ready
+            && !self.db.series.is_empty()
+            && matches!(self.page, Library | Book)
+        {
+            let one = (self.page == Book).then(|| self.book.clone());
+            let _ = self
+                .tx
+                .try_send((Command::RefreshLibrary(one), CancelFlag::new()));
+        }
+    }
     pub fn library_chapters(&mut self, id: &str) {
         if let Some(book) = self.db.find(id)
             && !book.is_imported()

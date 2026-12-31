@@ -14,6 +14,8 @@ use std::{
 
 #[path = "export_jobs.rs"]
 mod export_jobs;
+#[path = "library_refresh.rs"]
+mod library_refresh;
 use mangapoint_desktop_core::drive_identity::DriveIdentity;
 
 pub type Book = library::DownloadedSeries;
@@ -97,7 +99,8 @@ pub enum Command {
         count: Option<usize>,
         announce: bool,
     },
-    Details(String, Box<library::SeriesInfo>, Option<Vec<u8>>),
+    RefreshLibrary(Option<String>),
+    Supplement(Box<library_refresh::Supplement>),
     Chapters(catalog_search::Lookup),
     PlanChapters(u64, Vec<String>),
     ChapterTotal(String, usize, Vec<library::SavedSource>),
@@ -127,6 +130,8 @@ pub enum Command {
     Quit,
 }
 pub enum Event {
+    LoadingDetails(String, bool),
+    Supplement(Box<library_refresh::Supplement>),
     DetailsSaved(String),
     InvalidateCover(PathBuf),
     Presets(library::PresetsDb),
@@ -253,6 +258,7 @@ pub fn files(p: &AppPaths, s: &Settings) -> LibraryFiles {
         .with_other_roots(std::iter::once(p.library_dir()).chain(s.library_dirs.iter().cloned()))
 }
 struct Service {
+    refresh: library_refresh::Refresh,
     worker: async_channel::WeakSender<Request>,
     paths: AppPaths,
     db: LibraryDb,
@@ -273,6 +279,7 @@ pub fn run(
     lock.try_lock()
         .context("This MangaPoint profile is already open")?;
     let mut service = Service {
+        refresh: library_refresh::Refresh::new(),
         worker,
         db: JsonFile::new(paths.library_file()).load(),
         settings,
@@ -367,7 +374,8 @@ pub fn run(
                         | Command::StartEngine
                         | Command::Discover
                         | Command::Search(..)
-                        | Command::Details(..)
+                        | Command::RefreshLibrary(..)
+                        | Command::Supplement(..)
                         | Command::Chapters(..)
                         | Command::PlanChapters(..)
                         | Command::ChapterTotal(..)
@@ -1095,7 +1103,7 @@ impl Service {
                     "That title belongs to an imported book"
                 );
                 let existing = self.db.find(&id).is_some();
-                self.db.add_saved(&title, sources.clone(), &defaults, now());
+                self.db.add_saved(&title, sources, &defaults, now());
                 self.db.adopt_default_preset(&id, &defaults, &preset);
                 if let Some(n) = count.filter(|n| *n > 0) {
                     self.db.set_chapter_total(&id, n);
@@ -1104,39 +1112,15 @@ impl Service {
                 if !existing && announce {
                     self.emit(Event::Success(format!("Added {title} to your library.")))
                 }
-                if let Some(client) = self.connected()
-                    && self.db.find(&id).is_some_and(|b| b.info.is_none())
-                {
-                    let worker = self.worker.clone();
-                    tokio::spawn(async move {
-                        if let Some((info, cover)) =
-                            catalog_search::details(&client, &sources).await
-                            && let Some(tx) = worker.upgrade()
-                        {
-                            let _ = tx.try_send((
-                                Command::Details(id, Box::new(info), cover),
-                                CancelFlag::new(),
-                            ));
-                        }
-                    });
-                }
+                self.refresh_books(Some(&id));
                 Ok(String::new())
             }
-            Command::Details(id, mut info, cover) => {
-                if self
-                    .db
-                    .find(&id)
-                    .is_some_and(|b| !b.is_imported() && b.info.is_none())
-                {
-                    if let Some(bytes) = cover {
-                        let path = files.cover_path(&id);
-                        import::save_cover(&path, &bytes)?;
-                        self.emit(Event::InvalidateCover(path));
-                    }
-                    info.has_cover = files.cover_path(&id).exists();
-                    self.db.set_info(&id, *info);
-                    self.save()?;
-                }
+            Command::RefreshLibrary(id) => {
+                self.refresh_books(id.as_deref());
+                Ok(String::new())
+            }
+            Command::Supplement(update) => {
+                self.supplement(update, &files)?;
                 Ok(String::new())
             }
             Command::PlanChapters(generation, ids) => {
@@ -1268,6 +1252,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let (events, rx) = async_channel::unbounded();
         let mut s = Service {
+            refresh: library_refresh::Refresh::new(),
             paths: AppPaths::new(temp.path()),
             engine: None,
             export: None,
@@ -1385,6 +1370,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let (events, rx) = async_channel::unbounded();
         let mut service = Service {
+            refresh: library_refresh::Refresh::new(),
             worker: async_channel::unbounded().0.downgrade(),
             paths: AppPaths::new(temp.path()),
             db: Default::default(),
@@ -1443,6 +1429,7 @@ mod tests {
     fn deleting_a_selection_preserves_other_chapters_and_the_series() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let mut s = Service {
+            refresh: library_refresh::Refresh::new(),
             worker: async_channel::unbounded().0.downgrade(),
             paths: AppPaths::new(temp.path()),
             db: Default::default(),
@@ -1533,6 +1520,7 @@ mod tests {
     fn linked_presets_persist_without_overwriting_per_book_changes() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let mut service = Service {
+            refresh: library_refresh::Refresh::new(),
             worker: async_channel::unbounded().0.downgrade(),
             paths: AppPaths::new(temp.path()),
             db: Default::default(),
@@ -1594,6 +1582,7 @@ mod tests {
         }
         let (events, rx) = async_channel::unbounded();
         let mut s = Service {
+            refresh: library_refresh::Refresh::new(),
             worker: async_channel::unbounded().0.downgrade(),
             paths,
             db: Default::default(),

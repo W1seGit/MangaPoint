@@ -185,7 +185,10 @@ pub struct Listing {
     pub unreachable: usize,
 }
 
-async fn chapter_lists(client: &impl Catalog, sources: Vec<SavedSource>) -> Result<Listing> {
+pub(super) async fn merged_chapters(
+    client: &impl Catalog,
+    sources: &[SavedSource],
+) -> Result<(Vec<search::MergedChapter>, usize)> {
     let ids = sources.iter().map(|s| s.manga_id).collect::<Vec<_>>();
     let lists = search::fanout::fetch_chapter_lists(client, &ids, Duration::from_secs(60), 6).await;
     let unreachable = lists.iter().filter(|v| v.is_none()).count();
@@ -195,7 +198,11 @@ async fn chapter_lists(client: &impl Catalog, sources: Vec<SavedSource>) -> Resu
         .into_iter()
         .map(Option::unwrap_or_default)
         .collect::<Vec<_>>();
-    let merged = search::merge_chapters(&members);
+    Ok((search::merge_chapters(&members), unreachable))
+}
+
+async fn chapter_lists(client: &impl Catalog, sources: Vec<SavedSource>) -> Result<Listing> {
+    let (merged, unreachable) = merged_chapters(client, &sources).await?;
     let source_ids = sources
         .iter()
         .map(|s| s.source_id.clone())
@@ -211,7 +218,7 @@ async fn chapter_lists(client: &impl Catalog, sources: Vec<SavedSource>) -> Resu
 }
 
 /// Older profiles may only have chapter IDs. Try up to three per source.
-async fn recover(client: &impl Catalog, chapters: &[(String, i64)]) -> Vec<SavedSource> {
+pub(super) async fn recover(client: &impl Catalog, chapters: &[(String, i64)]) -> Vec<SavedSource> {
     let mut names: HashMap<_, _> = client
         .list_sources()
         .await
