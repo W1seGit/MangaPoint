@@ -535,9 +535,12 @@ impl Point {
             .rounded(px(25.))
             .bg(rgb(SUB))
             .overflow_hidden()
+            .when(cover.is_none(), |el| {
+                el.child(illustrations::placeholder().rounded(px(25.)))
+            })
             .when_some(cover, |el, src| {
                 el.child(
-                    img(src)
+                    illustrations::cover(src)
                         .size_full()
                         .object_fit(ObjectFit::Cover)
                         .rounded(px(25.)),

@@ -60,6 +60,35 @@ fn dock_navigation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn empty_screens_link_back_to_search_and_wait_only_while_starting(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    for page in ["dock-Library", "dock-Tasks"] {
+        click(cx, page);
+        click(cx, "find-series");
+        assert!(cx.debug_bounds("query").is_some());
+    }
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(super::Event::Installed(true), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("query").is_none());
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(
+                super::Event::InstalledSources(vec![], Default::default()),
+                cx,
+            );
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("query").is_some());
+}
+
+#[gpui::test]
 fn search_keeps_typed_query_during_source_setup(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     click(cx, "query");
@@ -1029,6 +1058,9 @@ fn export_preview_navigation_and_comparison(cx: &mut TestAppContext) {
     click(cx, "preview-next");
     ready(cx);
     cx.update(|_, cx| assert_eq!(view.read(cx).ui.page, 1));
+    cx.update(|_, cx| assert!(view.read(cx).source.is_some()));
+    click(cx, "preview-compare");
+    ready(cx);
     click(cx, "preview-compare");
     ready(cx);
     cx.update(|_, cx| assert!(view.read(cx).source.is_some()));

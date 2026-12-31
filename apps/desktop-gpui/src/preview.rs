@@ -58,6 +58,13 @@ pub struct Request {
     pub sample: bool,
     pub original: bool,
 }
+static SAMPLE: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+pub fn sample_bytes() -> Option<u64> {
+    SAMPLE
+        .get()
+        .map(|pages| pages.iter().map(|p| p.len() as u64).sum())
+}
+
 impl Cache {
     pub fn invalidate(&self) -> u64 {
         self.revision
@@ -83,8 +90,7 @@ impl Cache {
             ensure!(count > 0, "No saved pages in this chapter.");
             let index = page.min(count - 1);
             let bytes = if sample {
-                static PAGES: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
-                PAGES.get_or_init(pipeline::sample::sample_pages)[index].clone()
+                SAMPLE.get_or_init(pipeline::sample::sample_pages)[index].clone()
             } else {
                 std::fs::read(&files[index])?
             };
@@ -119,7 +125,8 @@ impl Cache {
             let pages = if sample {
                 // The original drawings use only grays. Keep them in memory and
                 // out of the live library, even while experimenting with crops.
-                let decoded = pipeline::sample::sample_pages()
+                let decoded = SAMPLE
+                    .get_or_init(pipeline::sample::sample_pages)
                     .iter()
                     .map(|p| pipeline::decode_page(p))
                     .collect::<Result<Vec<_>, _>>()?;

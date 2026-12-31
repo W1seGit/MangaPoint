@@ -20,6 +20,7 @@ pub struct Plan {
     pub grouping: usize,
     pub as_pdf: bool,
     sample: Book,
+    sample_off: bool,
 }
 struct Item {
     id: String,
@@ -146,6 +147,8 @@ impl Point {
                     chapters: vec![library::DownloadedChapter {
                         key: "c1".into(),
                         name: library::SAMPLE_TITLE.into(),
+                        number: Some(1.),
+                        source_id: "sample".into(),
                         pages: 4,
                         ..Default::default()
                     }],
@@ -263,22 +266,35 @@ impl Point {
     }
     pub fn series_panel(&self, cx: &Context<Self>) -> Div {
         let mut panel = col().gap(px(4.)).p_2();
-        if self.plan.items.is_empty() {
-            return panel.child(div().px_2().child(library::SAMPLE_TITLE));
-        }
-        for (i, item) in self.plan.items.iter().enumerate() {
-            let Some(book) = self.db.find(&item.id) else {
-                continue;
-            };
+        for i in 0..self.plan.items.len().max(1) {
             let active = self.plan.active == i;
-            let selected = if active {
-                self.export_keys.len()
+            let (book, enabled, selected) = if let Some(item) = self.plan.items.get(i) {
+                let Some(book) = self.db.find(&item.id) else {
+                    continue;
+                };
+                (
+                    book,
+                    item.enabled,
+                    if active {
+                        self.export_keys.len()
+                    } else {
+                        item.keys.len()
+                    },
+                )
             } else {
-                item.keys.len()
+                (
+                    &self.plan.sample,
+                    !self.plan.sample_off,
+                    self.export_keys.len(),
+                )
             };
             let toggle = button_base(cx, "include-series", false, move |s, cx| {
                 cx.stop_propagation();
-                s.plan.items[i].enabled ^= true
+                if let Some(item) = s.plan.items.get_mut(i) {
+                    item.enabled ^= true
+                } else {
+                    s.plan.sample_off ^= true
+                }
             })
             .debug_selector(move || format!("include-series-{i}"))
             .px_0()
@@ -287,9 +303,7 @@ impl Point {
             .border_1()
             .border_color(rgb(INK))
             .bg(rgb(DARK))
-            .when(item.enabled, |e| {
-                e.bg(rgb(INK)).child(icon("check", DARK, 13.))
-            });
+            .when(enabled, |e| e.bg(rgb(INK)).child(icon("check", DARK, 13.)));
             panel = panel.child(
                 row()
                     .id(("plan-item", i))
@@ -302,11 +316,18 @@ impl Point {
                     .hover(|el| el.bg(rgb(SUB)))
                     .child(toggle)
                     .child(
-                        img(service::files(&service::paths(), &self.settings).cover_path(&book.id))
-                            .w(px(34.))
-                            .h(px(50.))
-                            .rounded(px(5.))
-                            .object_fit(ObjectFit::Cover),
+                        (if book.is_sample() {
+                            illustrations::placeholder()
+                        } else {
+                            illustrations::cover(
+                                service::files(&service::paths(), &self.settings)
+                                    .cover_path(&book.id),
+                            )
+                        })
+                        .w(px(34.))
+                        .h(px(50.))
+                        .rounded(px(5.))
+                        .object_fit(ObjectFit::Cover),
                     )
                     .child(
                         col()
@@ -327,7 +348,12 @@ impl Point {
                     .child(
                         button_base(cx, "remove-series", false, move |s, cx| {
                             cx.stop_propagation();
-                            s.remove_series(i)
+                            if s.plan.items.is_empty() {
+                                s.plan.sample_off = false;
+                                s.activate_series(0)
+                            } else {
+                                s.remove_series(i)
+                            }
                         })
                         .debug_selector(move || format!("remove-series-{i}"))
                         .px_0()
@@ -387,7 +413,7 @@ impl Point {
             ("Series", count.to_string()),
             ("Chapters", chapters.to_string()),
             ("Pages", pages.to_string()),
-            ("Size, about", format!("{:.1} MB", bytes as f64 / 1048576.)),
+            ("Size, about", wording::human_bytes(bytes)),
         ] {
             summary = summary.child(
                 row()

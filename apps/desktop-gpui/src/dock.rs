@@ -464,6 +464,9 @@ impl Point {
                                     .rounded(px(6.))
                                     .bg(rgb(SUB))
                                     .overflow_hidden()
+                                    .when(!has_cover, |v| {
+                                        v.child(illustrations::placeholder().rounded(px(6.)))
+                                    })
                                     .when(has_cover, |v| {
                                         v.child(
                                             img(service::files(&service::paths(), &self.settings)

@@ -621,6 +621,7 @@ impl Point {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let hit = &self.finder.results[i];
+        let mut art = None;
         let mut picture = div()
             .w_full()
             .h(px(width * 1.5))
@@ -646,14 +647,13 @@ impl Point {
                     .try_send((Command::Cover(url.clone()), CancelFlag::new()));
             }
             if let Some(Some(image)) = self.covers.get(url) {
-                picture = picture.child(
-                    img(image.clone())
-                        .size_full()
-                        .rounded_t(px(25.))
-                        .object_fit(ObjectFit::Cover),
-                )
+                art = Some(illustrations::cover(image.clone()).size_full());
             }
         }
+        picture = picture.child(
+            art.unwrap_or_else(illustrations::placeholder)
+                .rounded_t(px(25.)),
+        );
         let in_library = self.db.find(&library::series_id(&hit.title)).is_some();
         let info = hit.best().enrichment.as_ref();
         let total = info.and_then(|e| e.chapter_count);

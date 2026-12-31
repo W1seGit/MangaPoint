@@ -90,6 +90,7 @@ struct Point {
     preset_name: Entity<InputState>,
     presets: library::PresetsDb,
     installed: bool,
+    starting_catalog: bool,
     filter: Entity<InputState>,
     device_query: Entity<InputState>,
     shelf: shelf::Shelf,
@@ -323,12 +324,13 @@ impl Point {
             motion: Default::default(),
             source: None,
             drag: None,
-            ui: Default::default(),
+            ui: workspace::Ui::new(),
             editor: None,
             pending: None,
             preset_name,
             presets: Default::default(),
             installed: false,
+            starting_catalog: false,
             device_query,
             filter,
             shelf: Default::default(),
@@ -422,7 +424,10 @@ impl Point {
             }
             Event::Queue(q) => self.queue = q,
             Event::Speeds(speeds) => self.speeds = speeds,
-            Event::Warning(msg) => self.status = msg,
+            Event::Warning(msg) => {
+                self.starting_catalog = false;
+                self.status = msg;
+            }
             Event::DownloadProgress(event) => self.progress.note(event),
             Event::ExportStarted(id, title, total) => {
                 self.status = format!("Exporting {title}");
@@ -437,6 +442,7 @@ impl Point {
             Event::Installed(ready) => {
                 self.installed = ready;
                 if ready && !self.setup.active() {
+                    self.starting_catalog = true;
                     self.refresh_search_sources();
                 }
                 if ready && !self.busy && self.setup.step == library::SetupStep::Engine {
@@ -473,6 +479,7 @@ impl Point {
                 self.refresh_search_sources();
             }
             Event::InstalledSources(sources, health) => {
+                self.starting_catalog = false;
                 self.finder.sources = sources;
                 self.finder.health = health;
                 self.finder.reorder();

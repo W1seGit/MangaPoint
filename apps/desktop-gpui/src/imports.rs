@@ -522,6 +522,7 @@ impl Point {
                 .rounded(px(6.))
                 .overflow_hidden()
                 .bg(rgb(THIRD))
+                .when(d.image.is_none(), |v| v.child(illustrations::placeholder()))
                 .when_some(d.image.clone(), |el, image| {
                     el.child(img(image).size_full().object_fit(ObjectFit::Cover))
                 })

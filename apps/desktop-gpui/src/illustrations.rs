@@ -10,6 +10,29 @@ mod icons;
 #[allow(dead_code)]
 mod sprite;
 
+use drawing as mascot;
+#[rustfmt::skip]
+#[path = "../../../crates/ui/src/art/placeholder.rs"]
+mod placeholder;
+
+/// A shared GPU image, including while a remote poster is still in flight.
+pub fn placeholder() -> Img {
+    static ART: OnceLock<Arc<Image>> = OnceLock::new();
+    let art = ART.get_or_init(|| {
+        let svg = placeholder::svg()
+            .replacen("<svg ", r#"<svg width="320" height="480" "#, 1)
+            .replace(r#"class="look-blink""#, r#"opacity="0""#);
+        Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+    });
+    img(art.clone()).size_full().object_fit(ObjectFit::Cover)
+}
+pub fn cover(source: impl Into<ImageSource>) -> Img {
+    img(source)
+        .object_fit(ObjectFit::Cover)
+        .with_loading(|| placeholder().into_any_element())
+        .with_fallback(|| placeholder().into_any_element())
+}
+
 pub fn icon(name: &str, color: u32, side: f32) -> Svg {
     let paths = icons::body(name).expect("unknown Lucide icon");
     let data = format!(
@@ -43,6 +66,28 @@ mod drawing {
         } else {
             s
         }
+    }
+    pub fn tea(nod: bool) -> String {
+        let mut art = waiting().replace(r#"class="m-steam"#, r#"opacity="0" class="m-steam"#);
+        if nod {
+            art = art.replace(r#"class="m-head""#, r#"transform="translate(0 1)""#);
+        }
+        art
+    }
+    pub fn steam() -> String {
+        let mut wisp = String::new();
+        rect(&mut wisp, 0, 0, 1, 3, FUR);
+        rect(&mut wisp, 1, 3, 1, 3, FUR);
+        wisp
+    }
+    pub fn idle(nod: bool, blink: bool) -> String {
+        let mut art = mascot(0, 0, Eyes::Open);
+        let hidden = if blink { "look-open" } else { "look-blink" };
+        art = art.replace(&format!(r#"class="m-eyes {hidden}""#), r#"opacity="0""#);
+        if nod {
+            art = art.replace(r#"class="m-head""#, r#"transform="translate(0 1)""#);
+        }
+        art
     }
     pub fn websites(lit: usize, nod: bool, blink: bool) -> String {
         let mut s = browsing();
@@ -145,23 +190,76 @@ pub fn browsing(ms: u64, width: f32) -> Div {
         .w(px(width))
         .h(px(width * 66. / 126.))
         .child(img(asset.clone()).size_full())
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .w_full()
-                .h(relative(0.16))
-                .bg(linear_gradient(
-                    0.,
-                    linear_color_stop(rgb(scene::BG), 0.),
-                    linear_color_stop(rgba(scene::BG << 8), 1.),
-                )),
-        )
+        .child(bottom_fade())
 }
 pub fn shelf(ms: u64) -> Img {
     static ASSETS: [OnceLock<Arc<Image>>; 2] = [const { OnceLock::new() }; 2];
     let i = (ms / 3000 % 2) as usize;
     let art = ASSETS[i].get_or_init(|| layer(88, 76, drawing::case(i == 1)));
     img(art.clone()).flex_none().w(px(290.)).h(px(250.))
+}
+
+/// Keep the mascot at its two pixel poses. Only the three wisps move between poses.
+pub fn tea(ms: u64) -> Div {
+    static ART: [OnceLock<Arc<Image>>; 2] = [const { OnceLock::new() }; 2];
+    static WISP: OnceLock<Arc<Image>> = OnceLock::new();
+    let i = (ms / 3000 % 2) as usize;
+    let cup = ART[i].get_or_init(|| layer(76, 72, drawing::tea(i == 1)));
+    let pixel = 220. / 76.;
+    let mut view = div()
+        .relative()
+        .flex_none()
+        .w(px(220.))
+        .h(px(72. * pixel))
+        .child(img(cup.clone()).size_full());
+    for (index, x) in [56., 59., 62.].into_iter().enumerate() {
+        let Some(age) = ms.checked_sub(index as u64 * 1500) else {
+            continue;
+        };
+        let phase = (age % 4500) as f32 / 4500.;
+        let ease = |t| scene::ease(t, [0., 0., 0.58, 1.]);
+        let y = 32. - 9. * ease(phase);
+        let opacity = if phase < 0.3 {
+            ease(phase / 0.3)
+        } else {
+            1. - ease((phase - 0.3) / 0.7)
+        };
+        let wisp = WISP.get_or_init(|| layer(2, 6, drawing::steam()));
+        view = view.child(
+            img(wisp.clone())
+                .absolute()
+                .left(px(x * pixel))
+                .top(px(y * pixel))
+                .w(px(2. * pixel))
+                .h(px(6. * pixel))
+                .opacity(opacity * 0.85),
+        );
+    }
+    view.child(bottom_fade())
+}
+
+fn bottom_fade() -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .w_full()
+        .h(relative(0.16))
+        .bg(linear_gradient(
+            0.,
+            linear_color_stop(rgb(scene::BG), 0.),
+            linear_color_stop(rgba(scene::BG << 8), 1.),
+        ))
+}
+
+pub fn idle(ms: u64) -> Img {
+    static ART: [OnceLock<Arc<Image>>; 4] = [const { OnceLock::new() }; 4];
+    let nod = ms / 3000 % 2 == 1;
+    let blink = (6440..6720).contains(&(ms % 7000));
+    let i = usize::from(nod) * 2 + usize::from(blink);
+    let art = ART[i].get_or_init(|| layer(44, 57, drawing::idle(nod, blink)));
+    img(art.clone())
+        .flex_none()
+        .w(px(96.))
+        .h(px(96. * 57. / 44.))
 }

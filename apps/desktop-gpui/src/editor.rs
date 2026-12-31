@@ -254,11 +254,7 @@ impl Point {
             return;
         }
         let narrow = w < 1080.;
-        let canvas = if narrow {
-            w
-        } else {
-            w - 2. * (w * 0.215).clamp(280., 360.)
-        };
+        let (_, canvas, _) = super::panels(w);
         let pane = (canvas - 84. - 44. - if self.ui.compare { 22. } else { 0. })
             / if self.ui.compare { 2. } else { 1. };
         let area = (h - 83. - 56. - 42. - if narrow { 50. } else { 0. }).max(120.);
@@ -669,9 +665,7 @@ impl Point {
                     .min_w_0()
                     .text_center()
                     .truncate()
-                    .when(self.ui.compare, |el| {
-                        el.child("Source section · drag to crop")
-                    }),
+                    .when(self.ui.compare, |el| el.child("Source artwork")),
             )
             .child(div().h_full().child(compare))
             .child(

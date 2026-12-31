@@ -4,16 +4,23 @@ impl Point {
     fn library(&self, export: bool, cx: &Context<Self>) -> Div {
         let content = col().gap(px(8.)).child(self.library_header(export, cx));
         if self.db.series.is_empty() {
-            let ms = if self.settings.animations == library::Animations::Clean {
-                self.started.elapsed().as_millis() as u64
-            } else {
-                0
-            };
-            return content.size_full().child(div().id("empty-library").flex_1().min_h_0().overflow_y_scroll().child(col().min_h_full().items_center().justify_center().text_center()
-                .child(illustrations::shelf(ms))
-                .child(label("Your library is empty"))
-                .child(div().max_w(px(500.)).text_color(rgb(0x817f7f)).child("Find a series and add it to your library. You can download its chapters now or whenever you like."))
-                .child(row().id("empty-actions").child(button(cx,"Find a series",true,|s,_|s.go(Search))).child(button(cx,"Import files",false,|s,cx|s.file_dialog(false,false,cx))))));
+            let enter = ease((self.time() - 0.04) / 0.38, [0.2, 0.8, 0.2, 1.]);
+            let empty=col().items_center().gap_0().pt(px(70.)).pb(px(36.)).text_center()
+                .relative().top(px(12.*(1.-enter))).opacity(enter)
+                .child(illustrations::shelf(self.sprite_time()))
+                .child(div().mt(px(8.)).mb(px(4.)).font_family(PIXEL).text_size(px(16.)).line_height(px(19.)).child("Your library is empty"))
+                .child(div().max_w(px(380.)).line_height(px(21.)).text_color(rgb(0x817f7f)).child("Find a series and add it to your library. You can download its chapters now or whenever you like."))
+                .child(row().id("empty-actions").mt(px(14.)).gap_0().child(find_series(cx)).child(
+                    button_base(cx,"empty-import",false,|s,cx|s.file_dialog(false,false,cx))
+                        .h(px(38.)).gap_2().child(illustrations::icon("file-up",INK,16.)).child("Import files")));
+            return content.size_full().child(
+                div()
+                    .id("empty-library")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(empty),
+            );
         }
         let indices = self.shelf.indices.clone().unwrap_or_default();
         let content = content.child(self.library_filters(cx));
@@ -127,7 +134,7 @@ impl Point {
                     .overflow_hidden()
                     .bg(rgb(SUB))
                     .child(
-                        img(files.cover_path(&id))
+                        illustrations::cover(files.cover_path(&id))
                             .absolute()
                             .left(px(width * (1. - zoom) / 2.))
                             .top(px(height * (1. - zoom) / 2.))
@@ -217,6 +224,12 @@ impl Render for Point {
         let idle = self.page == Search && self.finder.submitted.is_empty();
         if self.page == Search {
             self.search_motion(window)
+        }
+        if self.settings.animations == library::Animations::Clean
+            && ((self.page == Tasks && self.tasks_empty())
+                || (self.page == Search && self.starting_catalog))
+        {
+            window.request_animation_frame();
         }
         if idle && self.time() < 1.2 {
             window.request_animation_frame();
@@ -327,7 +340,8 @@ impl Render for Point {
             .px(px(36.))
             .pt(px(28.))
             .pb(px(96.));
-        let notices = (!self.review.active()
+        let notices = (!(self.page == Search && self.starting_catalog)
+            && !self.review.active()
             && !self.manager.showing()
             && !self.status.is_empty()
             && !(self.page == Tasks && self.busy && self.cancellable)
@@ -379,6 +393,8 @@ impl Render for Point {
         } else if matches!(self.page, Book | Chapters) {
             self.sync_table(window, cx);
             body = body.child(self.series_view(w, h, cx));
+        } else if self.page == Search && self.starting_catalog {
+            body = body.child(self.engine_starting());
         } else if self.page == Search {
             body = body.child(self.search_bar(idle, w, h, cx));
             if !idle {

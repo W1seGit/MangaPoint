@@ -34,19 +34,11 @@ fn meter(fraction: f32) -> Div {
         )
 }
 fn cover(path: PathBuf, w: f32) -> impl IntoElement {
-    img(path)
+    illustrations::cover(path)
         .w(px(w))
         .h(px(w * 1.5))
-        .object_fit(ObjectFit::Cover)
         .rounded(px(10.))
         .flex_none()
-        .with_fallback(|| {
-            div()
-                .size_full()
-                .bg(rgb(SUB))
-                .rounded(px(10.))
-                .into_any_element()
-        })
 }
 impl Point {
     fn pause_download(&mut self) {
@@ -63,6 +55,26 @@ impl Point {
             .debug_selector(move || id.into())
             .child(icon(if paused { "play" } else { "pause" }, INK, 15.))
             .child(if paused { "Resume" } else { "Pause" })
+    }
+    pub fn tasks_empty(&self) -> bool {
+        self.queue.is_empty()
+            && self.history.is_empty()
+            && self.exports.records.is_empty()
+            && !self.downloading
+            && !self.cancellable
+            && self.progress.export.is_none()
+    }
+    fn empty_tasks(&self, cx: &Context<Self>) -> Div {
+        let words=col().gap_0().max_w(px(380.)).min_w_0()
+            .child(div().font_family(PIXEL).text_size(px(16.)).line_height(px(19.)).mb(px(4.)).child("Nothing to do"))
+            .child(div().text_color(rgb(0x817f7f)).line_height(px(21.)).child("Pick chapters in any series and add them to the downloads, or export what you have. They go on in the background while you carry on."))
+            .child(row().mt(px(14.)).child(find_series(cx)));
+        row()
+            .gap(px(36.))
+            .mt(px(6.))
+            .justify_center()
+            .child(illustrations::tea(self.sprite_time()))
+            .child(words)
     }
     pub fn tasks(&self, cx: &Context<Self>) -> Div {
         let pending = self
@@ -100,16 +112,17 @@ impl Point {
                     .child("Cancel all"),
                 )
             });
-        let mut body = col()
-            .gap_3()
-            .child(
-                col().gap_1().child(label("Tasks")).child(
-                    div()
-                        .text_color(rgb(0x817f7f))
-                        .child("Downloads and exports, running and finished."),
-                ),
-            )
-            .child(head);
+        let mut body = col().gap_3().child(
+            col().gap_1().child(label("Tasks")).child(
+                div()
+                    .text_color(rgb(0x817f7f))
+                    .child("Downloads and exports, running and finished."),
+            ),
+        );
+        if self.tasks_empty() {
+            return body.child(self.empty_tasks(cx));
+        }
+        body = body.child(head);
         for (i, (title, items)) in self.queue.iter().enumerate() {
             let running = i == 0 && self.downloading;
             let mut details = col().gap_1().flex_1().min_w_0().child(

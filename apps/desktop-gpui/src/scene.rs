@@ -114,7 +114,22 @@ pub fn button_base(
             cx.notify()
         }))
 }
+pub fn find_series(cx: &Context<Point>) -> Stateful<Div> {
+    button_base(cx, "find-series", true, |s, _| s.go(Search))
+        .debug_selector(|| "find-series".into())
+        .h(px(38.))
+        .gap_2()
+        .child(illustrations::icon("search", DARK, 16.))
+        .child("Find a series")
+}
 impl Point {
+    pub fn sprite_time(&self) -> u64 {
+        if self.settings.animations == library::Animations::Clean {
+            self.started.elapsed().as_millis() as u64
+        } else {
+            0
+        }
+    }
     /// Idle pixel art needs a single wakeup at the next discrete pose. Switching
     /// screens drops the previous task, including a long wait for a cloud step.
     pub fn schedule_sprite(&mut self, cx: &mut Context<Self>) {
@@ -171,6 +186,57 @@ impl Point {
         } else {
             self.started.elapsed().as_secs_f32()
         }
+    }
+    pub fn engine_starting(&self) -> Div {
+        let phase = (self.started.elapsed().as_secs_f32() / 1.1).fract();
+        let advance = if self.settings.animations == library::Animations::Clean {
+            ease(phase, [0.42, 0., 0.58, 1.])
+        } else {
+            0.5
+        };
+        let message = if self.status.is_empty() {
+            "Starting the catalog engine…"
+        } else {
+            self.status.as_str()
+        };
+        col()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(illustrations::idle(self.sprite_time()).mb(px(12.)))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(17.4))
+                    .child("Getting the search ready"),
+            )
+            .child(div().text_color(rgb(0x817f7f)).child(message.to_owned()))
+            .child(
+                div()
+                    .w(px(360.))
+                    .max_w(relative(0.7))
+                    .h(px(6.))
+                    .mt(px(10.))
+                    .mb(px(8.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(rgb(THIRD))
+                    .child(
+                        div()
+                            .h_full()
+                            .bg(rgb(INK))
+                            .relative()
+                            .w(relative(0.35))
+                            .left(relative(1.35 * advance - 0.35)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_color(rgb(0x817f7f))
+                    .text_size(px(12.47))
+                    .child("Your Library and downloads work in the meantime."),
+            )
     }
     pub fn scenery(&self, w: f32, h: f32) -> Div {
         let t = self.time();

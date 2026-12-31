@@ -32,6 +32,24 @@ pub(super) struct Ui {
     pub destination: Option<library::ExportMethod>,
     pub wifi_for: Option<String>,
 }
+impl Ui {
+    pub fn new() -> Self {
+        Self {
+            compare: true,
+            ..Default::default()
+        }
+    }
+}
+// Keep the editor's page geometry and the panel layout in agreement.
+fn panels(w: f32) -> (f32, f32, f32) {
+    if w < 1080. {
+        (w, w, w)
+    } else if w <= 1500. {
+        (290., w - 640., 350.)
+    } else {
+        (340., w - 740., 400.)
+    }
+}
 fn wrap() -> Div {
     row().flex_wrap().gap_2()
 }
@@ -80,7 +98,7 @@ fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
                 .child(
                     div()
                         .font_family(PIXEL)
-                        .text_size(px(16.))
+                        .text_size(px(14.))
                         .text_color(rgb(LIGHT))
                         .child(title.to_uppercase()),
                 )
@@ -521,8 +539,7 @@ impl Point {
             .map(|c| c.pages)
             .sum();
         let narrow = w < 1080.;
-        let side = (w * 0.215).clamp(280., 360.);
-        let middle = if narrow { w } else { w - side * 2. };
+        let (left, middle, right) = panels(w);
         let original = device_profiles::is_original(&self.settings.device);
         let available = middle - 48.;
         let reader = self.settings.device_profile();
@@ -546,7 +563,7 @@ impl Point {
                 col()
                     .gap_0()
                     .bg(rgb(DARK))
-                    .w(px(if narrow { w } else { side }))
+                    .w(px(left))
                     .when(original, |el|{
                         el.child(col().p_4().flex_1().child(section("Original quality"))
                         .child("Pages are kept as downloaded, in color, without resizing or e-ink conversion."))
@@ -578,7 +595,7 @@ impl Point {
                         el.child(
                             div()
                                 .id("series-list")
-                                .max_h(px(h * 0.20))
+                                .h(px((h*0.16).clamp(84.,140.)))
                                 .overflow_y_scroll()
                                 .child(self.series_panel(cx)),
                         )
@@ -715,7 +732,13 @@ impl Point {
                                                 .child("exported"),
                                         )
                                     })
-                                    .child(div().text_xs().child(wording::human_bytes(c.bytes)))
+                                    .child(div().text_xs().child(wording::human_bytes(
+                                        if b.is_sample() {
+                                            preview::sample_bytes().unwrap_or(0)
+                                        } else {
+                                            c.bytes
+                                        },
+                                    )))
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         if s.ui.chapter != i {
                                             s.ui.chapter = i;
@@ -865,7 +888,7 @@ impl Point {
                 col()
                     .bg(rgb(DARK))
                     .gap_0()
-                    .w(px(if narrow { w } else { side }))
+                    .w(px(right))
                     .child(bar(self, 3, cx))
                     .when(!self.plan.folded[3], |el| {
                         el.child(
@@ -925,7 +948,7 @@ impl Point {
                             div()
                                 .id("destination")
                                 .min_h_0()
-                                .when(!self.plan.folded[3], |v| v.max_h(px((h * 0.35).max(155.))))
+                                .when(!self.plan.folded[3], |v| v.max_h(px((h * 0.425).max(155.))))
                                 .overflow_y_scroll()
                                 .child(destination),
                         )
