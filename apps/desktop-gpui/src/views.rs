@@ -213,7 +213,7 @@ impl Render for Point {
             .render_page(window, cx)
             .children(self.toast_host(window, cx));
         if let Some(dialog) = self
-            .close_dialog(window, cx)
+            .close_dialog(cx)
             .or_else(|| self.drive_confirmation(cx))
         {
             return div().relative().size_full().child(content).child(dialog);
@@ -416,6 +416,8 @@ impl Point {
                     }
                 }))
                 .child(self.library(self.page == Export, cx));
+        } else if self.page == Tasks {
+            body = body.p_0().gap_0().child(self.tasks(w, h, window, cx));
         } else if matches!(self.page, Book | Chapters) {
             self.sync_table(window, cx);
             let gutter = if self.series_scroll(h) { 12. } else { 0. };
@@ -462,7 +464,6 @@ impl Point {
             let content = match self.page {
                 Library => self.library(false, cx),
 
-                Tasks => self.tasks(cx),
                 Sources => self.settings_view(cx),
                 Settings => self.settings_view(cx),
 

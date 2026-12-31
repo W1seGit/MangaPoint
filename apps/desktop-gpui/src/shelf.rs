@@ -595,36 +595,40 @@ impl Point {
                         "The downloaded chapters ({size}) will be deleted from this computer. {note} Files you already exported are kept."
                     )
                 };
-                body = body.child(label(heading)).child(detail).child(
-                    row()
-                        .justify_end()
-                        .child(
-                            button(cx, "Keep", false, |s, _| s.shelf.dialog = None)
-                                .debug_selector(|| "keep-selection".into()),
-                        )
-                        .child(
-                            button(
+                let action = if *downloads {
+                    "Delete downloads"
+                } else {
+                    "Remove"
+                };
+                return Some(
+                    self.confirmation(
+                        heading,
+                        detail,
+                        modal_actions()
+                            .child(modal_button(
                                 cx,
-                                if *downloads {
-                                    "Delete downloads"
-                                } else {
-                                    "Remove"
-                                },
-                                false,
+                                "keep-selection",
+                                "Keep",
+                                Tone::Normal,
+                                |s, _| s.shelf.dialog = None,
+                            ))
+                            .child(modal_button(
+                                cx,
+                                "confirm-library-delete",
+                                action,
+                                Tone::Danger,
                                 |s, _| {
                                     if (!s.busy || s.downloading)
                                         && let Some(Dialog::Delete(ids, downloads)) =
                                             s.shelf.dialog.take()
                                     {
                                         s.shelf.selected.clear();
-                                        s.send(Command::Delete(ids, downloads), "Deleting…")
+                                        s.send(Command::Delete(ids, downloads), "Deleting…");
                                     }
                                 },
-                            )
-                            .debug_selector(|| "confirm-library-delete".into())
-                            .text_color(rgb(0xf08585)),
-                        ),
-                )
+                            )),
+                    ),
+                );
             }
         }
         Some(

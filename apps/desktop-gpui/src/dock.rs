@@ -215,15 +215,14 @@ impl Point {
         } else {
             m.badge.get_or_insert_with(Instant::now);
         }
-        let progress = if self.delivery.progress.export.is_some() {
-            &self.delivery.progress
+        let progress = if self.delivery.current.is_some() {
+            Some(&self.delivery.progress)
         } else {
-            &self.progress
+            self.queue.running().map(|b| &b.progress)
         };
-        let active = (progress.export.is_some() || self.downloading)
-            && self.page != Tasks
-            && self.library_width >= 762.;
-        let filling = if active {
+        let filling = if let Some(progress) =
+            progress.filter(|_| self.page != Tasks && self.library_width >= 762.)
+        {
             if m.chip.is_none() {
                 m.chip = Some(Instant::now());
                 m.fill = Fill {
@@ -423,37 +422,39 @@ impl Point {
         if self.page == Tasks || width < 80. {
             return None;
         }
-        let progress = if self.delivery.progress.export.is_some() {
-            &self.delivery.progress
-        } else {
-            &self.progress
-        };
-        let (id, title, verb) = if let Some((id, title)) = &progress.export {
-            (
-                id.clone(),
-                title,
-                if progress.writing {
-                    "Writing"
-                } else {
-                    "Exporting"
-                },
-            )
-        } else if self.downloading {
-            let title = &self.queue.running()?.title;
-            (library::series_id(title), title, "Downloading")
-        } else {
-            return None;
-        };
-        let paused = if progress.export.is_some() {
-            !self.delivery.running()
-        } else {
-            self.flag.is_paused()
-        };
+        let (id, title, verb, progress, paused, done, total) =
+            if let Some((id, title)) = &self.delivery.current {
+                let p = &self.delivery.progress;
+                (
+                    id.clone(),
+                    title,
+                    if p.writing.is_some() {
+                        "Writing"
+                    } else {
+                        "Exporting"
+                    },
+                    p,
+                    !self.delivery.running(),
+                    p.done(),
+                    p.total(),
+                )
+            } else {
+                let b = self.queue.running()?;
+                (
+                    b.series_id.clone(),
+                    &b.title,
+                    "Downloading",
+                    &b.progress,
+                    false,
+                    b.chapters_done(),
+                    b.chapter_count(),
+                )
+            };
         let verb = if paused { "Paused" } else { verb };
-        let caption = if progress.total == 0 || width < 145. {
+        let caption = if total == 0 || width < 145. {
             verb.to_owned()
         } else {
-            format!("{verb} · {} of {}", progress.done, progress.total)
+            format!("{verb} · {done} of {total}")
         };
         let animated = self.settings.animations == library::Animations::Clean;
         let entry = if animated {

@@ -146,40 +146,29 @@ impl Point {
                 "Keep",
             ),
         };
+        let tone = if matches!(self.ui.preset_prompt, Some(Prompt::Delete(..))) {
+            Tone::Danger
+        } else {
+            Tone::Primary
+        };
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(rgba(0x00000099))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    col()
-                        .w(px(480.))
-                        .max_w(relative(0.92))
-                        .bg(rgb(BG))
-                        .rounded(px(25.))
-                        .p_6()
-                        .child(label(title))
-                        .child(note)
-                        .child(
-                            row()
-                                .justify_end()
-                                .child(
-                                    button(cx, cancel, false, |s, _| s.ui.preset_prompt = None)
-                                        .debug_selector(|| "preset-cancel".into()),
-                                )
-                                .child(
-                                    button(cx, action, true, |s, _| s.accept_preset())
-                                        .debug_selector(|| "preset-confirm".into()),
-                                ),
-                        ),
-                ),
+            self.confirmation(
+                title,
+                note,
+                modal_actions()
+                    .child(modal_button(
+                        cx,
+                        "preset-cancel",
+                        cancel,
+                        Tone::Normal,
+                        |s, _| s.ui.preset_prompt = None,
+                    ))
+                    .child(modal_button(cx, "preset-confirm", action, tone, |s, _| {
+                        s.accept_preset()
+                    })),
+            ),
         )
     }
-
     pub(super) fn preset_panel(&self, cx: &Context<Self>) -> Div {
         let last = self
             .exports

@@ -282,67 +282,44 @@ impl Point {
                 "Would you like to save or discard them?",
             )
         };
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(black().opacity(0.6))
-                .occlude()
-                .child(
-                    col()
-                        .rounded_2xl()
-                        .bg(rgb(BG))
-                        .p_6()
-                        .gap_5()
-                        .max_w(px(470.))
-                        .child(label(title))
-                        .child(body)
-                        .child(
-                            row()
-                                .justify_end()
-                                .child(
-                                    button(
-                                        cx,
-                                        if remove { "Keep" } else { "Keep editing" },
-                                        false,
-                                        |s, _| s.pending = None,
-                                    )
-                                    .debug_selector(|| "reader-keep".into()),
-                                )
-                                .child(
-                                    button(
-                                        cx,
-                                        if remove { "Remove" } else { "Discard" },
-                                        false,
-                                        |s, _| {
-                                            if let Some(to) = s.pending.take() {
-                                                s.leave_now(to)
-                                            }
-                                        },
-                                    )
-                                    .text_color(rgb(0xff9494))
-                                    .debug_selector(|| "reader-discard".into()),
-                                )
-                                .when(!remove, |el| {
-                                    el.child(
-                                        button(cx, "Save", true, |s, _| {
-                                            if s.save_editor()
-                                                && let Some(to) = s.pending.take()
-                                            {
-                                                s.leave_now(to)
-                                            }
-                                        })
-                                        .debug_selector(|| "reader-save-leave".into()),
-                                    )
-                                }),
-                        ),
-                ),
-        )
+        let mut actions = modal_actions()
+            .child(modal_button(
+                cx,
+                "reader-keep",
+                if remove { "Keep" } else { "Keep editing" },
+                Tone::Normal,
+                |s, _| s.pending = None,
+            ))
+            .child(modal_button(
+                cx,
+                "reader-discard",
+                if remove { "Remove" } else { "Discard" },
+                Tone::Danger,
+                |s, _| {
+                    if let Some(to) = s.pending.take() {
+                        s.leave_now(to);
+                    }
+                },
+            ));
+        if !remove {
+            actions = actions.child(modal_button(
+                cx,
+                "reader-save-leave",
+                "Save",
+                Tone::Primary,
+                |s, _| {
+                    if s.save_editor()
+                        && let Some(to) = s.pending.take()
+                    {
+                        s.leave_now(to);
+                    }
+                },
+            ));
+        }
+        Some(self.confirmation(title, body, actions))
     }
 }
+
 fn dimensions(e: &Editor, cx: &Context<Point>) -> Div {
     let input_width = |i: usize| {
         (e.size[i].read(cx).value().len() as f32 * 13.5 + 48. + if i == 2 { 20. } else { 0. })

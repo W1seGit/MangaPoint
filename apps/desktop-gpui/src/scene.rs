@@ -1,4 +1,5 @@
 use super::*;
+pub use crate::dialogs::{Tone, modal_actions, modal_button};
 use std::{borrow::Cow, sync::OnceLock};
 pub const BG: u32 = 0x1e1916;
 pub const DARK: u32 = 0x161210;

@@ -962,7 +962,7 @@ fn grid_dimensions(inner: f32) -> (usize, f32) {
     (columns, (inner + 22.) / columns as f32 - 22.)
 }
 
-fn seed_rows(list: &ListState, rows: usize, estimate: Pixels) {
+pub(super) fn seed_rows(list: &ListState, rows: usize, estimate: Pixels) {
     let anchor = list.logical_scroll_top();
     list.reset_with_uniform_height(rows, estimate);
     list.scroll_to(anchor);

@@ -23,6 +23,7 @@ use mangapoint_desktop_core::wording;
 mod crop;
 mod delivery;
 mod devices;
+mod dialogs;
 mod dock;
 mod engine;
 mod export;
@@ -105,7 +106,7 @@ struct Point {
     library_width: f32,
     queue: queue::DownloadQueue,
     speeds: library::SpeedDb,
-    progress: transfers::Progress,
+    download_saved: std::collections::HashSet<String>,
     delivery: delivery::Delivery,
     tasks_view: tasks::TasksView,
     limits: [Entity<InputState>; 2],
@@ -361,7 +362,7 @@ impl Point {
             range,
             queue: Default::default(),
             speeds: Default::default(),
-            progress: Default::default(),
+            download_saved: Default::default(),
             tasks_view: Default::default(),
             limits: preferences::limit_inputs(&settings, window, cx),
             ask_folder: false,
@@ -450,6 +451,7 @@ impl Point {
             }
             Event::Exports(db) => {
                 self.exports = db;
+                self.tasks_view.invalidate();
                 self.ui.exported = self.exports.exported_keys(&self.book);
                 self.shelf.invalidate()
             }
@@ -465,7 +467,7 @@ impl Point {
                     .iter_mut()
                     .find(|b| b.status == queue::BatchStatus::Running)
                 {
-                    batch.progress.apply(&event);
+                    transfers::update_progress(&mut batch.progress, &event);
                     if let pipeline::JobEvent::ChapterSkipped {
                         chapter_index,
                         name,
@@ -477,27 +479,26 @@ impl Point {
                         batch.skipped.push(format!("{name} · {reason}"));
                     }
                 }
-                self.progress.note(event);
             }
             Event::ExportPlan(plan) => self.delivery.plan = *plan,
             Event::ExportStarted(id, title, total) => {
-                self.delivery.message = format!("Exporting {title}");
-                self.delivery.progress.begin(total);
-                self.delivery.progress.export = Some((id, title));
+                self.delivery.current = Some((id, title));
+                self.delivery.progress = logic::JobProgress {
+                    chapter_total: total,
+                    ..Default::default()
+                };
+                self.delivery.error = None;
             }
-            Event::ExportProgress(event) => self
-                .delivery
-                .progress
-                .note_export(event, &mut self.delivery.message),
+            Event::ExportProgress(event) => {
+                transfers::update_progress(&mut self.delivery.progress, &event)
+            }
             Event::DriveChanged(mount, was, now) => {
                 self.delivery.flag = None;
                 self.delivery.changed = Some((mount, was, now));
             }
             Event::ExportFinished(result) => self.finish_export(result),
             Event::SavedChapter(key) => {
-                if self.progress.saved.insert(key) {
-                    self.progress.done += 1;
-                }
+                self.download_saved.insert(key);
             }
             Event::Installed(installed) => {
                 self.installed = installed;
@@ -647,7 +648,7 @@ impl Point {
         if self.page != page {
             self.ask_folder = false;
             self.series.dismiss();
-            self.close_task_dialog();
+            self.tasks_view.leave();
             self.shelf.reset();
         }
         let origin = self.series.origin;
@@ -726,6 +727,17 @@ impl Point {
                 } else {
                     self.problem("Service unavailable");
                 }
+            }
+            return;
+        }
+        if matches!(
+            job,
+            Command::DeleteExportedFiles(..)
+                | Command::ForgetFile(..)
+                | Command::OpenSeriesFolder(..)
+        ) {
+            if self.tx.try_send((job, CancelFlag::new())).is_err() {
+                self.problem("Service unavailable");
             }
             return;
         }

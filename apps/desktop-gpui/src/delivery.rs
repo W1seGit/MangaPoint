@@ -8,8 +8,9 @@ use scene::*;
 pub struct Delivery {
     pub plan: SavedExport,
     pub flag: Option<CancelFlag>,
-    pub message: String,
-    pub progress: transfers::Progress,
+    pub current: Option<(String, String)>,
+    pub error: Option<(String, String, String)>,
+    pub progress: logic::JobProgress,
     pub changed: Option<(PathBuf, DriveIdentity, DriveIdentity)>,
 }
 
@@ -35,7 +36,7 @@ impl Point {
         let flag = CancelFlag::new();
         if self.tx.try_send((command, flag.clone())).is_ok() {
             self.delivery.flag = Some(flag);
-            self.delivery.message = "Preparing…".into();
+            self.delivery.error = None;
             self.delivery.changed = None;
             self.status.clear();
         } else {
@@ -44,13 +45,28 @@ impl Point {
     }
 
     pub fn finish_export(&mut self, result: anyhow::Result<String>) {
+        let failed = result.is_err()
+            && self
+                .delivery
+                .flag
+                .as_ref()
+                .is_none_or(|f| !f.is_cancelled());
+        let current = self.delivery.current.take();
         self.delivery.flag = None;
         self.delivery.progress = Default::default();
         self.completed(result);
-        self.delivery.message.clone_from(&self.status);
+        if failed {
+            let (id, title) = current
+                .or_else(|| {
+                    let id = &self.delivery.plan.items.first()?.series_id;
+                    Some((id.clone(), self.db.find(id)?.title.clone()))
+                })
+                .unwrap_or_else(|| (String::new(), "Export".into()));
+            self.delivery.error = Some((id, title, self.status.clone()));
+        }
     }
 
-    fn toggle_delivery(&mut self) {
+    pub fn toggle_delivery(&mut self) {
         if let Some(flag) = &self.delivery.flag {
             if flag.is_paused() {
                 flag.resume()
@@ -62,122 +78,10 @@ impl Point {
         }
     }
 
-    fn remove_delivery(&mut self, id: &str) {
+    pub fn remove_delivery(&mut self, id: &str) {
         let _ = self
             .tx
             .try_send((Command::RemoveExport(id.to_owned()), CancelFlag::new()));
-    }
-
-    pub fn delivery_queue(&self, cx: &Context<Self>) -> Div {
-        let state = &self.delivery;
-        let paused = !state.running();
-        let mut queue = col().gap(px(10.)).mt(px(24.)).child(
-            div()
-                .font_family(PIXEL)
-                .text_color(white())
-                .text_size(px(19.))
-                .child("Exporting"),
-        );
-        if state.plan.items.is_empty() {
-            if let Some((_, title)) = &state.progress.export {
-                queue = queue.child(self.delivery_row(title.clone(), None, paused, cx));
-            } else {
-                queue = queue.child(state.message.clone());
-            }
-        }
-        for (index, item) in state.plan.items.iter().enumerate() {
-            let id = item.series_id.clone();
-            let title = self
-                .db
-                .find(&id)
-                .map_or_else(|| id.clone(), |book| book.title.clone());
-            if index == 0 {
-                queue = queue.child(self.delivery_row(title, Some(id), paused, cx));
-            } else {
-                queue = queue.child(
-                    row()
-                        .child(div().flex_1().truncate().child(title))
-                        .child(
-                            div()
-                                .text_color(rgb(0x817f7f))
-                                .child(quantity(item.keys.len(), "chapter")),
-                        )
-                        .child(
-                            button_base(cx, format!("drop-waiting-{index}"), false, move |s, _| {
-                                s.remove_delivery(&id)
-                            })
-                            .debug_selector(move || format!("drop-waiting-{index}"))
-                            .child("Remove"),
-                        ),
-                );
-            }
-        }
-        queue
-    }
-
-    fn delivery_row(
-        &self,
-        title: String,
-        id: Option<String>,
-        paused: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let fraction = self.delivery.progress.fraction();
-        col()
-            .gap(px(8.))
-            .child(
-                row()
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        button_base(cx, "pause-export", false, |s, _| s.toggle_delivery())
-                            .debug_selector(|| "pause-export".into())
-                            .gap_2()
-                            .child(illustrations::icon(
-                                if paused { "play" } else { "pause" },
-                                INK,
-                                15.,
-                            ))
-                            .child(if paused { "Resume" } else { "Pause" }),
-                    )
-                    .when_some(id, |r, id| {
-                        r.child(
-                            button_base(cx, "remove-export", false, move |s, _| {
-                                s.remove_delivery(&id)
-                            })
-                            .debug_selector(|| "remove-export".into())
-                            .child(if paused {
-                                "Remove"
-                            } else {
-                                "Cancel"
-                            }),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .h(px(6.))
-                    .w_full()
-                    .rounded_full()
-                    .bg(rgb(THIRD))
-                    .child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .bg(rgb(INK))
-                            .w(relative(fraction)),
-                    ),
-            )
-            .child(div().text_color(rgb(0x817f7f)).child(if paused {
-                "Paused".to_owned()
-            } else {
-                self.delivery.message.clone()
-            }))
     }
 
     pub fn drive_confirmation(&self, cx: &Context<Self>) -> Option<Div> {
@@ -190,43 +94,27 @@ impl Point {
         );
         let expected = now.clone();
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(rgba(0x100d0bc7))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    col()
-                        .w(px(460.))
-                        .p_6()
-                        .bg(rgb(SUB))
-                        .rounded(px(25.))
-                        .child(label("Is this the same drive?"))
-                        .child(message)
-                        .child(
-                            row()
-                                .justify_end()
-                                .child(
-                                    button_base(cx, "cancel-drive", false, |s, _| {
-                                        s.delivery.changed = None
-                                    })
-                                    .debug_selector(|| "cancel-drive".into())
-                                    .child("Cancel"),
-                                )
-                                .child(
-                                    button_base(cx, "confirm-drive", true, move |s, _| {
-                                        s.dispatch_export(Command::ResumeExport(Some(
-                                            expected.clone(),
-                                        )));
-                                    })
-                                    .debug_selector(|| "confirm-drive".into())
-                                    .child("Send anyway"),
-                                ),
-                        ),
-                ),
+            self.confirmation(
+                "Is this the same drive?",
+                message,
+                modal_actions()
+                    .child(modal_button(
+                        cx,
+                        "cancel-drive",
+                        "Cancel",
+                        Tone::Normal,
+                        |s, _| s.delivery.changed = None,
+                    ))
+                    .child(modal_button(
+                        cx,
+                        "confirm-drive",
+                        "Send anyway",
+                        Tone::Primary,
+                        move |s, _| {
+                            s.dispatch_export(Command::ResumeExport(Some(expected.clone())));
+                        },
+                    )),
+            ),
         )
     }
 }

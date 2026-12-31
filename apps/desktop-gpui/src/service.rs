@@ -90,6 +90,8 @@ pub enum Command {
     OpenLibraryFolder,
     ReadingState(PathBuf, bool),
     ForgetFile(String, String, bool),
+    DeleteExportedFiles(String),
+    OpenSeriesFolder(String),
     Delete(Vec<String>, bool),
     DeleteChapters(String, Vec<String>),
     Quit,
@@ -320,6 +322,9 @@ pub fn run(
                     job,
                     Command::Read(..)
                         | Command::RemoveExport(..)
+                        | Command::DeleteExportedFiles(..)
+                        | Command::ForgetFile(..)
+                        | Command::OpenSeriesFolder(..)
                         | Command::SaveQueue(..)
                         | Command::SaveLayout(..)
                         | Command::SaveSeries(..)
@@ -746,22 +751,78 @@ impl Service {
                 });
                 Ok(String::new())
             }
+            Command::DeleteExportedFiles(id) => {
+                let file = JsonFile::<library::ExportsDb>::new(self.paths.exports_file());
+                let entry = file
+                    .load()
+                    .records
+                    .into_iter()
+                    .find(|r| r.id == id)
+                    .context("That export record no longer exists")?;
+                let failed = tokio::task::spawn_blocking(move || {
+                    entry
+                        .files
+                        .into_iter()
+                        .filter_map(|output| {
+                            if output.path.starts_with("http") {
+                                return None;
+                            }
+                            let path = std::path::Path::new(&output.path);
+                            match std::fs::symlink_metadata(path) {
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+                                _ => {}
+                            }
+                            if let Err(error) = library::delete_exported_file(path) {
+                                tracing::warn!("Could not delete {}: {error}", path.display());
+                                return Some(output.path);
+                            }
+                            None
+                        })
+                        .collect::<std::collections::HashSet<_>>()
+                })
+                .await?;
+                // Other exports can finish during the file operations. Mutate
+                // only this record in the latest snapshot on the profile worker.
+                let mut records = file.load();
+                if failed.is_empty() {
+                    records.remove_record(&id);
+                } else if let Some(entry) = records.records.iter_mut().find(|r| r.id == id) {
+                    entry.files.retain(|f| failed.contains(&f.path));
+                }
+                file.save(&records)?;
+                self.emit(Event::Exports(records));
+                ensure!(
+                    failed.is_empty(),
+                    "{} file(s) could not be deleted.",
+                    failed.len()
+                );
+                Ok(String::new())
+            }
             Command::ForgetFile(id, path, delete) => {
                 let file = JsonFile::<library::ExportsDb>::new(self.paths.exports_file());
-                let mut records = file.load();
                 ensure!(
-                    records
+                    file.load()
                         .records
                         .iter()
                         .any(|r| r.id == id && r.files.iter().any(|f| f.path == path)),
                     "That export record no longer exists"
                 );
                 if delete {
-                    library::exports::delete_exported_file(std::path::Path::new(&path))?;
+                    let target = PathBuf::from(&path);
+                    tokio::task::spawn_blocking(move || library::delete_exported_file(&target))
+                        .await??;
                 }
+                let mut records = file.load();
                 records.forget_file(&id, &path);
                 file.save(&records)?;
                 self.emit(Event::Exports(records));
+                Ok(String::new())
+            }
+            Command::OpenSeriesFolder(id) => {
+                let path = files.cover_path(&id);
+                let folder = path.parent().context("No series folder")?.to_owned();
+                std::fs::create_dir_all(&folder)?;
+                self.emit(Event::LibraryFolder(folder));
                 Ok(String::new())
             }
             Command::ReadingState(path, save) => {
@@ -1098,6 +1159,65 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deleting_an_export_retains_files_that_could_not_be_removed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (events, rx) = async_channel::unbounded();
+        let mut service = Service {
+            worker: async_channel::unbounded().0.downgrade(),
+            paths: AppPaths::new(temp.path()),
+            db: Default::default(),
+            settings: Default::default(),
+            events,
+            engine: None,
+            export: None,
+        };
+        let file = JsonFile::<library::ExportsDb>::new(service.paths.exports_file());
+        let good = temp.path().join("finished.xtch");
+        let protected = temp.path().join("notes.txt");
+        let missing = temp.path().join("missing.xtc");
+        std::fs::write(&good, b"export")?;
+        std::fs::write(&protected, b"keep")?;
+        let mut db = library::ExportsDb::default();
+        db.add(library::ExportRecord {
+            id: "r".into(),
+            files: [
+                good.display().to_string(),
+                protected.display().to_string(),
+                missing.display().to_string(),
+                "http://localhost/sent.xtc".into(),
+            ]
+            .into_iter()
+            .map(|path| library::ExportedFileRecord { path, bytes: 5 })
+            .collect(),
+            ..Default::default()
+        });
+        file.save(&db)?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let flag = CancelFlag::new();
+        assert!(
+            rt.block_on(service.execute(Command::DeleteExportedFiles("unknown".into()), &flag))
+                .is_err()
+        );
+        assert!(good.exists());
+        assert!(
+            rt.block_on(service.execute(Command::DeleteExportedFiles("r".into()), &flag))
+                .is_err()
+        );
+        let after = file.load();
+        assert_eq!(after.records[0].files.len(), 1);
+        assert_eq!(
+            after.records[0].files[0].path,
+            protected.display().to_string()
+        );
+        assert!(matches!(rx.try_recv()?, Event::Exports(_)));
+        assert_eq!(std::fs::read(protected)?, b"keep");
+        assert!(!good.exists());
+        Ok(())
+    }
+
     #[test]
     fn deleting_a_selection_preserves_other_chapters_and_the_series() -> Result<()> {
         let temp = tempfile::tempdir()?;

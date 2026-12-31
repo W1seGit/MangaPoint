@@ -1183,6 +1183,60 @@ fn restored_exports_stay_paused_and_recheck_usb_before_resuming(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn export_progress_switches_to_bytes_and_an_error_can_be_dismissed(cx: &mut TestAppContext) {
+    use super::Event;
+    use pipeline::JobEvent;
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            export_in_progress(s, cx);
+            s.go(Page::Tasks);
+            s.handle(
+                Event::ExportProgress(JobEvent::ChapterDone { index: 0 }),
+                cx,
+            );
+            s.handle(
+                Event::ExportProgress(JobEvent::Writing {
+                    file: "one.xtc".into(),
+                }),
+                cx,
+            );
+            s.handle(
+                Event::ExportProgress(JobEvent::Sent {
+                    done: 128,
+                    total: 512,
+                }),
+                cx,
+            );
+            assert_eq!(s.delivery.progress.fraction(), 0.25);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("export-writing").is_some());
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(Event::ExportProgress(JobEvent::Flushing), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("export-flushing").is_some());
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(
+                Event::ExportFinished(Err(anyhow::anyhow!("No space left"))),
+                cx,
+            );
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "dismiss-export-error");
+    assert!(cx.update(|_, cx| view.read(cx).tasks_empty()));
+}
+
+#[gpui::test]
 fn running_export_chip_opens_tasks_and_tracks_pauses(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     cx.update(|_, cx| view.update(cx, export_in_progress));
@@ -1253,6 +1307,11 @@ fn selected_download_deletion_needs_confirmation(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
+    click(cx, "delete-picked");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("keep-picked").is_none());
+    assert!(cx.debug_bounds("delete-picked").is_some());
     click(cx, "delete-picked");
     click(cx, "keep-picked");
     assert!(rx.is_empty());
@@ -1340,6 +1399,205 @@ fn series_sort_range_filter_and_export(cx: &mut TestAppContext) {
     });
 }
 
+fn finished_batch(s: &mut Point) {
+    let book = &s.db.series[0];
+    let mut batch =
+        super::transfers::batch(book.title.clone(), s.chapters.clone(), Default::default());
+    batch.series_id = book.id.clone();
+    let added = s.queue.add(batch);
+    assert!(added.chapters > 0);
+    let id = s.queue.batches.last().unwrap().id;
+    s.queue.finish(
+        id,
+        super::queue::BatchStatus::Done,
+        "Downloaded 1 chapter".into(),
+        vec![],
+        vec![],
+    );
+}
+
+#[gpui::test]
+fn finished_download_actions_distinguish_history_and_saved_files(cx: &mut TestAppContext) {
+    use super::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    let id = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.tx = tx;
+            finished_batch(s);
+            s.go(Page::Tasks);
+            cx.notify();
+            s.book.clone()
+        })
+    });
+    cx.run_until_parked();
+    let cover = cx.debug_bounds("task-cover-1").unwrap();
+    assert_eq!(cover.size, gpui::size(px(54.), px(81.)));
+    assert!(cx.debug_bounds("task-export-hint").is_some());
+    click(cx, "clear-downloads");
+    let confirm = cx.debug_bounds("confirm-tasks").unwrap();
+    let keep = cx.debug_bounds("keep-tasks").unwrap();
+    let viewport = cx.update(|w, _| w.viewport_size());
+    assert_eq!(confirm.right(), viewport.width * 0.5 + px(230. - 24.));
+    assert_eq!(confirm.size.height, px(38.));
+    assert_eq!(confirm.left() - keep.right(), px(10.));
+    // Clicking behind a destructive prompt must not cancel or activate the underlying control.
+    cx.simulate_click(cover.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("keep-tasks").is_some());
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Tasks);
+    click(cx, "keep-tasks");
+    click(cx, "delete-downloads-1");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("confirm-tasks").is_none());
+    assert!(rx.is_empty());
+    click(cx, "delete-downloads-1");
+    click(cx, "confirm-tasks");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|(cmd, _)| matches!(cmd,Command::Delete(ids,true) if ids==[id.clone()]))
+    );
+    click(cx, "clear-downloads");
+    click(cx, "confirm-tasks");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(s.queue.batches.is_empty());
+        assert_eq!(s.db.find(&id).unwrap().chapters.len(), 1);
+    });
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .all(|(cmd, _)| matches!(cmd, Command::SaveQueue(_)))
+    );
+}
+
+#[gpui::test]
+fn task_history_scrolls_to_the_oldest_record_and_recovers_after_clear(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(840.), px(610.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            finished_batch(s);
+            let batch = s.queue.batches[0].clone();
+            for id in 2..=350 {
+                let mut past = batch.clone();
+                past.id = id;
+                s.queue.batches.push(past);
+            }
+            s.go(Page::Tasks);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-cover-350").is_some());
+    assert!(cx.debug_bounds("task-cover-1").is_none());
+    let top = gpui::point(px(834.), px(7.));
+    let end = gpui::point(px(834.), px(609.));
+    use gpui::MouseButton::Left;
+    for (start, stop, selector) in [
+        (top, end, "task-cover-1"),
+        (end - gpui::point(px(0.), px(7.)), top, "task-cover-350"),
+    ] {
+        cx.update(|window, cx| window.simulate_mouse_move(start, cx));
+        cx.simulate_mouse_down(start, Left, Default::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(stop, Left, Default::default());
+        cx.simulate_mouse_up(stop, Left, Default::default());
+        cx.run_until_parked();
+        let cover = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        assert!(cover.top() >= px(0.) && cover.bottom() <= px(610.));
+    }
+    click(cx, "clear-downloads");
+    click(cx, "confirm-tasks");
+    assert!(cx.debug_bounds("find-series").is_some());
+}
+
+#[gpui::test]
+fn task_history_opens_the_series_and_dismisses_single_rows(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            finished_batch(s);
+            finished_batch(s);
+            s.go(Page::Tasks);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("task-cover-2").unwrap().top()
+            < cx.debug_bounds("task-cover-1").unwrap().top()
+    );
+    click(cx, "dismiss-download-2");
+    assert!(cx.debug_bounds("task-cover-2").is_none());
+    click(cx, "task-book-1");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Book);
+}
+
+#[gpui::test]
+fn exported_file_presence_removal_and_preset_menu(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    let local = dir.path().join("present.xtc");
+    std::fs::write(&local, b"saved").unwrap();
+    let gone = dir.path().join("missing.xtc");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            s.exports.add(library::ExportRecord {
+                id: "r".into(),
+                title: "Book".into(),
+                target: "folder /mnt".into(),
+                settings: Some(Default::default()),
+                format: "xtc".into(),
+                files: [&local, &gone]
+                    .into_iter()
+                    .map(|p| library::ExportedFileRecord {
+                        path: p.display().to_string(),
+                        bytes: 5,
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+            s.go(Page::Tasks);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-download-hint").is_some());
+    click(cx, "forget-export-r-1");
+    assert!(
+        matches!(rx.try_recv().unwrap().0,super::Command::ForgetFile(id,path,false) if id=="r" && path==gone.display().to_string())
+    );
+    click(cx, "delete-export-r-0");
+    click(cx, "keep-tasks");
+    assert!(local.exists() && rx.is_empty());
+    for _ in 0..2 {
+        click(cx, "export-menu-r");
+        click(cx, "task-save-preset");
+    }
+    cx.update(|_, cx| {
+        let all = view.read(cx).presets.all();
+        for name in ["Book", "Book 2"] {
+            assert!(all.iter().any(|e| e.preset.name == name));
+        }
+    });
+    click(cx, "export-menu-r");
+    click(cx, "task-delete-export");
+    assert!(cx.debug_bounds("confirm-tasks").is_some());
+    click(cx, "keep-tasks");
+    assert!(local.exists());
+}
+
 #[gpui::test]
 fn failed_chapters_can_be_retried_after_an_out_of_order_save(cx: &mut TestAppContext) {
     use super::{Command, Event};
@@ -1380,7 +1638,7 @@ fn failed_chapters_can_be_retried_after_an_out_of_order_save(cx: &mut TestAppCon
         })
     });
     cx.run_until_parked();
-    click(cx, "failed-details-1");
+    assert!(cx.debug_bounds("failed-detail-1-0").is_some());
     click(cx, "retry-failed-1");
     cx.update(|_, cx| {
         let s = view.read(cx);
@@ -1442,18 +1700,25 @@ fn download_preferences_and_live_progress(cx: &mut TestAppContext) {
             ));
             s.queue.start(1);
             s.queue.batches[0].cancel = s.flag.clone();
-            s.progress.begin(1);
-            s.progress.note(pipeline::JobEvent::ChapterStarted {
-                index: 0,
-                total: 1,
-                name: "First".into(),
-            });
-            s.progress.note(pipeline::JobEvent::PageDone {
-                chapter_index: 0,
-                done: 3,
-                total: 4,
-            });
-            assert_eq!(s.progress.fraction(), 0.75);
+            s.handle(
+                super::Event::DownloadProgress(pipeline::JobEvent::ChapterStarted {
+                    index: 0,
+                    total: 1,
+                    name: "First".into(),
+                }),
+                cx,
+            );
+            s.handle(
+                super::Event::DownloadProgress(pipeline::JobEvent::PageDone {
+                    chapter_index: 0,
+                    done: 3,
+                    total: 4,
+                }),
+                cx,
+            );
+            let progress = &s.queue.running().unwrap().progress;
+            assert_eq!(progress.fraction(), 0.75);
+            assert_eq!(progress.pages_seen, 3);
             cx.notify()
         })
     });

@@ -3,75 +3,28 @@
 use super::*;
 use async_channel::Sender;
 use pipeline::JobEvent;
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
-#[derive(Default)]
-pub struct Progress {
-    pub export: Option<(String, String)>,
-    pub writing: bool,
-    pub total: usize,
-    pub done: usize,
-    pub saved: std::collections::HashSet<String>,
-    pub active: BTreeMap<usize, (String, usize, usize)>,
-    pub pages: usize,
-    pub started: Option<Instant>,
-}
-impl Progress {
-    pub fn begin(&mut self, total: usize) {
-        *self = Self {
-            total,
-            started: Some(Instant::now()),
-            ..Default::default()
-        };
-    }
-    pub fn note_export(&mut self, event: JobEvent, status: &mut String) {
-        match &event {
-            JobEvent::ChapterStarted { index, total, .. } => {
-                self.writing = false;
-                *status = format!("Converting chapter {} of {total}", index + 1)
-            }
-            JobEvent::ChapterDone { .. } => self.done += 1,
-            JobEvent::Writing { file } => {
-                self.writing = true;
-                *status = format!("Writing {file}")
-            }
-            JobEvent::Sent { done, total } => {
-                *status = format!("Sending {}%", done.saturating_mul(100) / (*total).max(1))
-            }
-            JobEvent::Flushing => *status = "Flushing writes…".into(),
-            _ => {}
-        }
-        self.note(event)
-    }
-    pub fn note(&mut self, event: JobEvent) {
-        match event {
-            JobEvent::ChapterStarted { index, name, .. } => {
-                self.active.insert(index, (name, 0, 0));
-            }
-            JobEvent::PageDone {
-                chapter_index,
-                done,
-                total,
-            } => {
-                if let Some((_, previous, pages)) = self.active.get_mut(&chapter_index) {
-                    self.pages += done.saturating_sub(*previous);
-                    *previous = done;
-                    *pages = total;
-                }
-            }
-            JobEvent::ChapterDone { index } => {
-                self.active.remove(&index);
-            }
-            _ => {}
-        }
-    }
-    pub fn fraction(&self) -> f32 {
-        let partial: f32 = self
+/// UI updates are coalesced per chapter, but rate estimates must count
+/// every page. The worker reports cumulative totals including skipped frames.
+pub fn update_progress(progress: &mut logic::JobProgress, event: &JobEvent) {
+    let pages = if let JobEvent::PageDone {
+        chapter_index,
+        done,
+        ..
+    } = event
+    {
+        let previous = progress
             .active
-            .values()
-            .map(|(_, done, total)| *done as f32 / (*total).max(1) as f32)
-            .sum();
-        ((self.done as f32 + partial) / self.total.max(1) as f32).clamp(0., 1.)
+            .get(chapter_index)
+            .map_or(0, |c| c.pages_done);
+        Some(progress.pages_seen + done.saturating_sub(previous))
+    } else {
+        None
+    };
+    progress.apply(event);
+    if let Some(pages) = pages {
+        progress.pages_seen = pages;
     }
 }
 
@@ -316,7 +269,7 @@ impl Point {
                 request.options.retain(|o| &o.source_id == id);
             }
         }
-        self.progress.begin(requests.len());
+        self.download_saved.clear();
         self.send(
             Command::Download {
                 title: b.title.clone(),
@@ -331,6 +284,11 @@ impl Point {
             self.queue.start(id);
             if let Some(b) = self.queue.get_mut(id) {
                 b.cancel = self.flag.clone();
+                b.progress = logic::JobProgress {
+                    chapter_total: b.chapter_count(),
+                    started: Some(Instant::now()),
+                    ..Default::default()
+                };
             }
             self.save_queue();
         }
@@ -341,8 +299,8 @@ impl Point {
             return;
         };
         let id = b.id;
-        if b.pausing && self.progress.saved.len() < b.plan.len() {
-            self.queue.park(id, &self.progress.saved);
+        if b.pausing && self.download_saved.len() < b.plan.len() {
+            self.queue.park(id, &self.download_saved);
             self.status.clear();
             self.save_queue();
             return;
@@ -360,7 +318,7 @@ impl Point {
                 Err(e) => {
                     let msg = format!("{e:#}");
                     for (key, request) in b.plan.iter().zip(&b.requests) {
-                        if !self.progress.saved.contains(key) && !failed.contains(key) {
+                        if !self.download_saved.contains(key) && !failed.contains(key) {
                             failed.push(key.clone());
                             skipped.push(format!("{} · {msg}", request.name));
                         }
@@ -369,19 +327,17 @@ impl Point {
                 }
             }
         };
+        let stats = crate::queue::BatchStats {
+            secs: b.progress.started.map_or(0, |t| t.elapsed().as_secs()),
+            pages: b.progress.pages_seen,
+        };
         if status == BatchStatus::Done {
             self.success(format!("{}: {}", b.title, summary.to_lowercase()));
         } else {
             self.status = summary.clone();
         }
         self.queue.finish(id, status, summary, skipped, failed);
-        self.queue.set_stats(
-            id,
-            crate::queue::BatchStats {
-                secs: self.progress.started.map_or(0, |t| t.elapsed().as_secs()),
-                pages: self.progress.pages,
-            },
-        );
+        self.queue.set_stats(id, stats);
         self.save_queue();
     }
 }

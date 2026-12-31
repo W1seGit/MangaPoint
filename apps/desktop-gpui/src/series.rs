@@ -503,15 +503,15 @@ impl Point {
         if self.series.delete.is_empty() {
             return None;
         }
-        Some(div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(rgba(0x00000099)).child(
-            col().w(px(460.)).max_w(relative(0.94)).p_6().rounded(px(25.)).bg(rgb(BG))
-                .child(label(format!("Delete {}?", quantity(self.series.delete.len(),"downloaded chapter"))))
-                .child(format!("The downloaded pages of the chapters you ticked in {} will be deleted from this computer. The series stays in your library and you can download them again. Files you already exported are kept.",self.title))
-                .child(row().justify_end().child(button(cx,"Keep",false,|s,_|s.series.delete.clear()).debug_selector(||"keep-picked".into()))
-                    .child(button(cx,"Delete",true,|s,_|{
-                        let keys=std::mem::take(&mut s.series.delete);
-                        s.send(Command::DeleteChapters(s.book.clone(),keys),"Deleting downloads…");
-                    }).debug_selector(||"confirm-delete-picked".into()).bg(rgb(0xf08585))))
+        Some(self.confirmation(
+            format!("Delete {}?", quantity(self.series.delete.len(),"downloaded chapter")),
+            format!("The downloaded pages of the chapters you ticked in {} will be deleted from this computer. The series stays in your library and you can download them again. Files you already exported are kept.",self.title),
+            modal_actions()
+                .child(modal_button(cx,"keep-picked","Keep",Tone::Normal,|s,_|s.series.delete.clear()))
+                .child(modal_button(cx,"confirm-delete-picked","Delete",Tone::Danger,|s,_| {
+                    let keys=std::mem::take(&mut s.series.delete);
+                    s.send(Command::DeleteChapters(s.book.clone(),keys),"Deleting downloads…");
+                })),
         ))
     }
     pub fn download_chapters(&mut self) {
