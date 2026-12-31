@@ -477,7 +477,7 @@ impl Point {
         };
         match result {
             Ok(_) => {
-                self.save();
+                self.reader_changed();
                 self.ui.add_device = false;
                 self.confirm = false;
                 self.status.clear();

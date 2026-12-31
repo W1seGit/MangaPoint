@@ -31,6 +31,7 @@ pub enum Command {
 
     Read(String, String, usize),
     Bookmark(String, String, usize, usize, library::ReaderPrefs),
+    CheckWifi(String),
     Settings(Box<Settings>),
     Delete(String),
     Quit,
@@ -284,6 +285,12 @@ impl Service {
                 Ok(String::new())
             }
             Command::Import(paths) => self.import_books(paths, flag),
+            Command::CheckWifi(url) => {
+                pipeline::export::check_webdav(&url)
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                Ok("The reader answered.".into())
+            }
             Command::Settings(s) => {
                 JsonFile::new(self.paths.settings_file()).save(&s)?;
                 let restart = self.settings.browser_support != s.browser_support;

@@ -16,7 +16,8 @@ pub(super) struct Ui {
     generation: u64,
     tab: usize,
     compare: bool,
-    wifi: bool,
+    pub destination: Option<library::ExportMethod>,
+    pub wifi_for: Option<String>,
 }
 fn wrap() -> Div {
     row().flex_wrap().gap_2()
@@ -110,9 +111,38 @@ impl Point {
             });
         }));
     }
+    fn reader_outputs(&self) -> Vec<OutputFormat> {
+        let formats = self.settings.reader_setup().formats;
+        OutputFormat::ALL
+            .into_iter()
+            .filter(|fmt| {
+                self.settings.custom_devices.is_empty()
+                    || formats.is_empty()
+                    || formats.iter().any(|f| f.eq_ignore_ascii_case(fmt.label()))
+            })
+            .collect()
+    }
+    pub fn fit_reader_output(&mut self) {
+        let available = self.reader_outputs();
+        if !available.contains(&self.settings.conversion.output())
+            && let Some(&first) = available.first()
+        {
+            self.settings.conversion.set_output(first);
+        }
+    }
+    pub fn sync_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ui.wifi_for.as_ref() != Some(&self.settings.device) {
+            let setup = self.settings.reader_setup();
+            self.wifi.update(cx, |field, cx| {
+                field.set_value(setup.wifi_url.unwrap_or_default(), window, cx)
+            });
+            self.ui.wifi_for = Some(self.settings.device.clone());
+            self.fit_reader_output();
+        }
+    }
     fn options(&self, cx: &Context<Self>) -> Div {
         let mut formats = wrap();
-        for fmt in OutputFormat::ALL {
+        for fmt in self.reader_outputs() {
             formats = formats.child(button(
                 cx,
                 fmt.label(),
@@ -455,22 +485,61 @@ impl Point {
                 }),
             )
             .flex_1();
+            use library::ExportMethod::{Usb, WiFi};
+            let setup = self.settings.reader_setup();
+            let mut readers = wrap();
+            for device in self.settings.devices() {
+                let id = device.id;
+                readers = readers.child(button(
+                    cx,
+                    device.name,
+                    self.settings.device == id,
+                    move |s, _| {
+                        s.settings.device = id.clone();
+                        s.reader_changed();
+                    },
+                ));
+            }
             let destination = col()
                 .p_3()
                 .child(section("Reader"))
-                .child(button(cx, reader.name, false, |s, _| {
+                .child(readers.child(button(cx, "Edit readers", false, |s, _| {
                     s.ui.section = 0;
                     s.ui.add_device = false;
-                    s.go(Settings)
-                }))
+                    s.go(Settings);
+                })))
+                .child(section("Send to"))
                 .child(
                     wrap()
-                        .child(button(cx, "Folder / USB", !self.ui.wifi, |s, _| {
-                            s.ui.wifi = false
-                        }))
-                        .child(button(cx, "Wi-Fi", self.ui.wifi, |s, _| s.ui.wifi = true)),
+                        .child(button(
+                            cx,
+                            "Folder on this computer",
+                            self.ui.destination.is_none(),
+                            |s, _| s.ui.destination = None,
+                        ))
+                        .when(setup.usb, |el| {
+                            el.child(button(
+                                cx,
+                                "USB",
+                                self.ui.destination == Some(Usb),
+                                |s, _| s.ui.destination = Some(Usb),
+                            ))
+                        })
+                        .when(setup.wifi, |el| {
+                            el.child(button(
+                                cx,
+                                "Wi-Fi",
+                                self.ui.destination == Some(WiFi),
+                                |s, _| s.ui.destination = Some(WiFi),
+                            ))
+                        }),
                 )
-                .when(self.ui.wifi, |el| el.child(Input::new(&self.wifi)))
+                .when(self.ui.destination == Some(WiFi), |el| {
+                    el.child(Input::new(&self.wifi))
+                })
+                .when(self.ui.destination.is_some(), |el| {
+                    el.child(format!("Folder on reader · {}", setup.folder))
+                })
                 .child(format!(
                     "{} · {}",
                     quantity(self.export_keys.len(), "chapter"),
@@ -481,7 +550,7 @@ impl Point {
                     format!("Export {}", self.settings.conversion.output().label()),
                     true,
                     |s, cx| {
-                        if s.ui.wifi {
+                        if s.ui.destination == Some(WiFi) {
                             s.send_wifi(cx)
                         } else {
                             s.file_dialog(true, true, cx)

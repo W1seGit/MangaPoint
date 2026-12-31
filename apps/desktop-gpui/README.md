@@ -14,7 +14,7 @@ On a fresh profile, setup walks through engine installation, optional sources an
 
 - Open Library to import files or a directory. Click a card for its chapters. The reader remembers zoom and reading direction per book. Click either edge or use the arrow keys to turn pages. Home and End jump to the first and last page of a chapter. Use + and − to zoom, 0 to reset, H to toggle controls when allowed, F for fullscreen and Escape to close a panel or return to the book.
 - Sources offers the Suwayomi installation and built-in source extensions. Search queries installed English-language sources. Select individual chapters or enter a range such as `1-12, 15, 20-`.
-- In Settings → Your reader, search for a device or save custom dimensions. In Export select chapters, a preset and an output format. At widths below 1080 logical pixels, switch between Preview, Edit and Send to using the tabs at the top.
+- In Settings → Your reader, add a known reader or type a custom name. Edit the dimensions in inches and the screen density, supported formats, firmware and transfer methods. Save commits those changes to the selected reader. In Export select chapters, a preset and an output format. At widths below 1080 logical pixels, switch between Preview, Edit and Send to using the tabs at the top.
 - Preview updates after edits. Use the arrows to step through source pages in the selected chapters. Compare lets you drag the crop edges for the whole series. The preview shows the first planned output for a single source page in grayscale. Chapter-wide layout, split pages and color output can differ from the final file. Export can target a folder, a mounted drive or a reader WebDAV address.
 - The fonts are decompressed versions of the Inter and Pixelify Sans subsets under [crates/ui/assets/fonts](../../crates/ui/assets/fonts). Retain both OFL licenses when packaging.
 
@@ -26,7 +26,7 @@ Run the normal suite from the workspace root.
 cargo test --locked -p mangapoint-gpui
 ```
 
-The debug suite includes GPUI interaction tests for setup, reader selection, dock navigation and label bounds, typing and submitting a search, and turning pages with the mouse and keyboard. GPUI routes simulated input to its in-process test windows. No display server, GPU, live profile, or source setup is needed for these tests. Use the filter `ui_tests` to run only the UI tests.
+The debug suite includes GPUI interaction tests for setup, reader selection, editing and discarding reader changes, dock navigation and label bounds, typing and submitting a search, and turning pages with the mouse and keyboard. GPUI routes simulated input to its in-process test windows. No display server, GPU, live profile, or source setup is needed for these tests. Use the filter `ui_tests` to run only the UI tests.
 
 ### Optional offscreen screenshots on Linux
 

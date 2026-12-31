@@ -128,6 +128,9 @@ impl Point {
         if self.motion.leaving.is_some() || target == self.page {
             return;
         }
+        if self.guard_editor(devices::Leave::Tab(target)) {
+            return;
+        }
         if self.settings.animations == library::Animations::Clean && calm(self.page) && calm(target)
         {
             self.motion.leaving = Some((target, Instant::now()));

@@ -168,6 +168,100 @@ fn recommended_install_excludes_browser_skipped_and_missing_sources() {
     }
 }
 
+fn add_readers(s: &mut Point) {
+    super::profiles::add_known(&mut s.settings, device_profiles::x4_pro()).unwrap();
+    super::profiles::add_known(
+        &mut s.settings,
+        device_profiles::known("kobo-clara-colour").unwrap(),
+    )
+    .unwrap();
+    s.settings.device = device_profiles::X4_PRO_ID.into();
+}
+
+#[gpui::test]
+fn reader_drafts_and_removal(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    click(cx, "dock-Settings");
+    click(cx, "reader-empty-add");
+    click(cx, "reader-name");
+    cx.simulate_input("X4 Pro");
+    cx.simulate_keystrokes("enter");
+    click(cx, "Color");
+    click(cx, "dock-Library");
+    click(cx, "reader-keep");
+    click(cx, "dock-Library");
+    click(cx, "reader-discard");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Library);
+        assert!(!s.settings.device_profile().color);
+    });
+    click(cx, "dock-Settings");
+    click(cx, "Color");
+    click(cx, "reader-format");
+    cx.simulate_input("cb");
+    cx.simulate_keystrokes("enter");
+    click(cx, "Wi-Fi");
+    click(cx, "USB");
+    click(cx, "Wi-Fi");
+    click(cx, "dock-Search");
+    click(cx, "reader-save-leave");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Search);
+        assert!(s.settings.device_profile().color);
+        let setup = s.settings.reader_setup();
+        assert!(setup.wifi && !setup.usb);
+        assert_eq!(setup.formats, ["XTC", "XTCH", "EPUB", "CBZ"]);
+    });
+    click(cx, "dock-Settings");
+    click(cx, "reader-reset");
+    click(cx, "reader-save");
+    cx.update(|_, cx| assert!(!view.read(cx).settings.device_profile().color));
+    click(cx, "reader-remove");
+    click(cx, "reader-discard");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(s.settings.devices().is_empty());
+        assert!(s.settings.reader_setups.is_empty());
+    });
+}
+
+#[gpui::test]
+fn reader_size_validation(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| view.update(cx, |s, _| add_readers(s)));
+    click(cx, "dock-Settings");
+    click(cx, "reader-width");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("3");
+    click(cx, "reader-save");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        let d = s.settings.device_profile();
+        assert_eq!((d.width, d.height), (660, 1100));
+    });
+    click(cx, "reader-link");
+    click(cx, "reader-width");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("0");
+    click(cx, "reader-save");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.settings.device_profile().width, 660);
+        assert_ne!(s.status, "Reader saved.");
+    });
+    cx.update(|_, cx| view.update(cx, |s, _| s.status.clear()));
+    click(cx, "reader-width");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("4");
+    click(cx, "reader-save");
+    cx.update(|_, cx| {
+        let d = view.read(cx).settings.device_profile();
+        assert_eq!((d.width, d.height), (880, 1100));
+    });
+}
+
 fn sample(s: &mut Point, dir: &std::path::Path) {
     let files = library::LibraryFiles::new(dir.to_owned());
     let key = "chapter-1";
@@ -295,6 +389,9 @@ fn offscreen_screenshots() -> anyhow::Result<()> {
         ] {
             cx.update(|cx| {
                 view.update(cx, |s, cx| {
+                    if page == Page::Settings {
+                        add_readers(s);
+                    }
                     s.go(page);
                     cx.notify()
                 })

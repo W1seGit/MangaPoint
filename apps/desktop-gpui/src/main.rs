@@ -3,6 +3,7 @@
 #[path = "../../../crates/ui/src/logic/chapters.rs"]
 mod chapter_rules;
 mod crop;
+mod devices;
 mod dock;
 mod illustrations;
 mod preferences;
@@ -52,7 +53,8 @@ struct Point {
     ui: workspace::Ui,
     source: Option<(Arc<Image>, f32)>,
     drag: Option<(usize, f32, f32)>,
-    custom: [Entity<InputState>; 3],
+    editor: Option<devices::Editor>,
+    pending: Option<devices::Leave>,
     preset_name: Entity<InputState>,
     presets: library::PresetsDb,
     installed: bool,
@@ -106,8 +108,6 @@ impl Point {
     ) -> Self {
         let range =
             cx.new(|cx| InputState::new(window, cx).placeholder("Chapters e.g. 1-12, 15, 20-"));
-        let custom = ["Reader name", "Width in px", "Height in px"]
-            .map(|hint| cx.new(|cx| InputState::new(window, cx).placeholder(hint)));
         let preset_name = cx.new(|cx| InputState::new(window, cx).placeholder("New preset name"));
         let device_query = cx.new(|cx| InputState::new(window, cx).placeholder("Find a reader"));
         cx.subscribe(&device_query, |s, _, e: &InputEvent, cx| {
@@ -265,7 +265,8 @@ impl Point {
             source: None,
             drag: None,
             ui: Default::default(),
-            custom,
+            editor: None,
+            pending: None,
             preset_name,
             presets: Default::default(),
             installed: false,
@@ -411,26 +412,6 @@ impl Point {
             }
         }
     }
-    fn add_reader(&mut self, cx: &App) {
-        let [name, width, height] = self.custom.each_ref().map(|input| input.read(cx).value());
-        let (Ok(w), Ok(h)) = (width.trim().parse(), height.trim().parse()) else {
-            self.status = "Enter a width and height in pixels".into();
-            return;
-        };
-        match device_profiles::DeviceProfile::custom(&self.settings.custom_devices, &name, w, h) {
-            Ok(profile) => {
-                self.settings
-                    .reader_setups
-                    .insert(profile.id.clone(), profiles::default_setup_for(&profile.id));
-                self.settings.device = profile.id.clone();
-                self.settings.custom_devices.push(profile);
-                self.save();
-                self.ui.add_device = false;
-                self.status = "Reader added".into();
-            }
-            Err(e) => self.status = e.to_string(),
-        }
-    }
     fn save_queue(&mut self) {
         let _ = self
             .tx
@@ -448,6 +429,9 @@ impl Point {
         }
     }
     fn go(&mut self, page: Page) {
+        if page != self.page && self.guard_editor(devices::Leave::Page(page)) {
+            return;
+        }
         if self.page == Export && page != Export {
             self.drag = None;
             self.reset_preview();
@@ -575,7 +559,7 @@ impl Point {
         book.crops.series = Some(self.crop);
         let target = pipeline::ExportTarget::WebDav {
             base_url: url,
-            folder: self.settings.export.device_folder.clone(),
+            folder: self.settings.reader_setup().folder,
         };
         self.go(Tasks);
         self.send(
@@ -603,7 +587,13 @@ impl Point {
             None
         };
         self.busy = true;
-        let dest = self.settings.export.output_dir.clone().filter(|_| export);
+        let usb = export && self.ui.destination == Some(library::ExportMethod::Usb);
+        let setup = self.settings.reader_setup();
+        let dest = if usb {
+            setup.reader_dir
+        } else {
+            self.settings.export.output_dir.clone().filter(|_| export)
+        };
         cx.spawn(async move |this, cx| {
             let mut picker = rfd::AsyncFileDialog::new();
             if let Some(path) = dest {
@@ -629,13 +619,21 @@ impl Point {
                 s.busy = false;
                 if let Some(dest) = paths.first() {
                     if let Some((book, separate)) = job {
+                        let target = if usb {
+                            s.settings
+                                .update_reader_setup(|r| r.reader_dir = Some(dest.clone()));
+                            pipeline::ExportTarget::Device {
+                                mount: dest.clone(),
+                                folder: setup.folder,
+                            }
+                        } else {
+                            s.settings.export.output_dir = Some(dest.clone());
+                            pipeline::ExportTarget::Folder { path: dest.clone() }
+                        };
+                        s.save();
                         s.go(Tasks);
                         s.send(
-                            Command::Export(
-                                Box::new(book),
-                                pipeline::ExportTarget::Folder { path: dest.clone() },
-                                separate,
-                            ),
+                            Command::Export(Box::new(book), target, separate),
                             "Exporting…",
                         )
                     } else {

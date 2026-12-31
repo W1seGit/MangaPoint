@@ -617,6 +617,7 @@ impl Render for Point {
             return self.onboarding(w, h, window, cx);
         }
         self.tick(window);
+        self.sync_editor(window, cx);
         let idle = self.page == Search && self.hits.is_empty();
         if idle && self.time() < 1.2 {
             window.request_animation_frame();
@@ -725,6 +726,7 @@ impl Render for Point {
                     .child(button(cx, "Dismiss", false, |s, _| s.status.clear()))
             });
         if self.page == Export && self.db.find(&self.book).is_some() {
+            self.sync_destination(window, cx);
             self.ensure_preview(cx);
             return root
                 .child(
@@ -858,6 +860,9 @@ impl Render for Point {
                     .child(content),
             );
         }
-        root.child(body).child(self.dock(w, cx)).children(notices)
+        root.child(body)
+            .child(self.dock(w, cx))
+            .children(self.reader_prompt(cx))
+            .children(notices)
     }
 }
