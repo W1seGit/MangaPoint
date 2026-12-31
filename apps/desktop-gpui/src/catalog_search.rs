@@ -20,6 +20,8 @@ mod enrich;
 pub type Key = (String, i64);
 
 pub enum Update {
+    NoSources,
+    NoneSelected,
     Results(Vec<RankedSeries>, usize, usize, Vec<String>),
     Tags(Vec<(Key, Vec<String>)>),
     Finished(Result<()>),
@@ -86,12 +88,15 @@ impl<C: Catalog + 'static> Query<C> {
         let _ = self
             .events
             .try_send(Event::InstalledSources(sources.clone(), health.clone()));
-        ensure!(!sources.is_empty(), "No sources are installed yet.");
+        if sources.is_empty() {
+            self.publish(Update::NoSources);
+            return Ok(());
+        }
         sources.retain(|s| !self.settings.search_excluded_sources.contains(&s.id));
-        ensure!(
-            !sources.is_empty(),
-            "No source is chosen. Open Sources and choose at least one."
-        );
+        if sources.is_empty() {
+            self.publish(Update::NoneSelected);
+            return Ok(());
+        }
         let mut state = SearchState::new(&self.query, sources.len());
         let stream = search::search_stream(
             &self.client,

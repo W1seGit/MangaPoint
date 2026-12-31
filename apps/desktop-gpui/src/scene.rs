@@ -459,7 +459,7 @@ impl Point {
                 col()
                     .w_full()
                     .relative()
-                    .top(px(18. * (1. - arrived)))
+                    .top(px(18. * (1. - arrived) + 8. * (1. - hero)))
                     .opacity(arrived)
                     .max_w(px((1560. - 653. * hero) * (0.97 + 0.03 * arrived)))
                     .gap(px(28.))
@@ -509,4 +509,60 @@ mod tests {
         assert_eq!(ease(1.1, curve), 1.);
         assert!((ease(0.5, curve) - 0.946).abs() < 0.01);
     }
+}
+
+use gpui_component::scroll::{Scrollbar, ScrollbarHandle};
+/// Keep a full-height track beside sticky controls. The list owns its viewport
+/// and scroll position, so dragging stays accurate as virtual rows are measured.
+#[derive(Clone)]
+struct PageScroll(ListState, Size<Pixels>);
+
+impl ScrollbarHandle for PageScroll {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        Bounds::new(gpui::point(px(0.), px(0.)), self.1)
+    }
+    fn offset(&self) -> gpui::Point<Pixels> {
+        self.0.offset()
+    }
+    fn set_offset(&self, offset: gpui::Point<Pixels>) {
+        // The final row may be taller than its estimate. Anchor the end
+        // instead of positioning it with an out-of-date pixel offset.
+        let limit = self.0.max_offset_for_scrollbar().y;
+        if -offset.y >= limit - px(1.) && limit > px(0.) {
+            self.0.scroll_to_end();
+        } else {
+            self.0.set_offset(offset);
+        }
+    }
+    fn content_size(&self) -> Size<Pixels> {
+        let h = self.0.content_size().height - self.0.viewport_bounds().size.height;
+        size(self.1.width, self.1.height + h.max(px(0.)))
+    }
+    fn start_drag(&self) {
+        self.0.start_drag()
+    }
+    fn end_drag(&self) {
+        self.0.end_drag()
+    }
+}
+
+pub fn page_scrollbar(id: &'static str, handle: &ListState, viewport: Size<Pixels>) -> Div {
+    div().absolute().inset_0().child(styled_scrollbar(
+        Scrollbar::vertical(&PageScroll(handle.clone(), viewport)).id(id),
+    ))
+}
+
+pub fn styled_scrollbar(bar: gpui_component::scroll::Scrollbar) -> impl IntoElement {
+    use gpui_component::scroll::ScrollbarMode;
+    bar.mode(ScrollbarMode::Always)
+        .viewport_from_layout()
+        .max_fps(240)
+        .styles(|s| {
+            s.track(|t| t.width(px(12.)).bg(rgba(0).into()))
+                .track_hover(|t| t.width(px(12.)).bg(rgba(0).into()))
+                .track_active(|t| t.width(px(12.)).bg(rgba(0).into()))
+                .thumb(|t| t.bg(rgb(THIRD)).width(px(4.)).inset(px(4.)).radius(px(9.)))
+                .thumb_hover(|t| t.bg(rgb(INK)).width(px(4.)).inset(px(4.)).radius(px(9.)))
+                .thumb_active(|t| t.bg(rgb(INK)).width(px(4.)).inset(px(4.)).radius(px(9.)))
+        })
 }

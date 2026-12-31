@@ -224,7 +224,6 @@ impl Point {
         });
         cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Focus | InputEvent::Blur) {
-                this.finder.focus(matches!(event, InputEvent::Focus));
                 cx.notify();
             }
             if matches!(event, InputEvent::PressEnter { .. })
@@ -820,7 +819,7 @@ fn init_ui(cx: &mut App) {
     theme.font_family = "Inter".into();
     theme.colors.background = rgb(scene::SUB).into();
     theme.colors.foreground = rgb(scene::LIGHT).into();
-    theme.colors.muted_foreground = rgb(scene::INK).into();
+    theme.colors.muted_foreground = rgb(0x63534a).into();
     theme.colors.caret = rgb(scene::LIGHT).into();
     theme.colors.input = rgb(scene::THIRD).into();
     theme.colors.ring = rgb(scene::INK).into();

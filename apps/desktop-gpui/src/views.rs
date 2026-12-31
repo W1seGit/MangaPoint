@@ -249,6 +249,8 @@ impl Point {
         self.sync_editor(window, cx);
         let idle = self.page == Search && self.finder.submitted.is_empty();
         if self.page == Search {
+            self.finder
+                .focus(self.query.read(cx).focus_handle(cx).is_focused(window));
             self.search_motion(window)
         }
         if self.settings.animations == library::Animations::Clean
@@ -434,9 +436,17 @@ impl Point {
         } else if self.page == Search && self.boot != BootState::Ready {
             body = body.child(self.engine_starting());
         } else if self.page == Search {
-            body = body.child(self.search_bar(idle, w, h, cx));
+            let gutter = if self.results_scroll(w, h) { 12. } else { 0. };
+            let inner = (w - 72. - gutter).min(1560.);
+            let pad = (w - gutter - inner) * 0.5;
+            body = body
+                .gap_0()
+                .pl(px(pad))
+                .pr(px(pad + gutter))
+                .pb_0()
+                .child(self.search_bar(idle, w, h, cx));
             if !idle {
-                body = body.child(self.results_grid(w, cx));
+                body = body.child(self.results_grid(inner, window, cx));
             }
         } else {
             let content = match self.page {
@@ -458,6 +468,9 @@ impl Point {
             );
         }
         root.child(body)
+            .when(self.page == Search && self.results_scroll(w, h), |r| {
+                r.child(self.results_scrollbar(window.viewport_size()))
+            })
             .child(self.dock(w, cx))
             .children(self.reader_prompt(cx))
             .children(notices)

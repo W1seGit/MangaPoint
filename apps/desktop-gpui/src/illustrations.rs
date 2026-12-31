@@ -89,6 +89,35 @@ mod drawing {
         }
         art
     }
+    pub fn search_body(nod: bool, blink: bool) -> String {
+        let mut body = posed(4, 8, Eyes::Open, Lift::Right, &[], "");
+        let hidden = if blink { "look-open" } else { "look-blink" };
+        body = body.replace(&format!(r#"class="m-eyes {hidden}""#), r#"opacity="0""#);
+        if nod {
+            body = body.replace(r#"class="m-head""#, r#"transform="translate(0 1)""#);
+        }
+        body
+    }
+    pub fn search_arm() -> String {
+        format!(
+            r#"<g transform="translate(4 8)">{}</g>"#,
+            arm(RIGHT_SHOULDER, (47., 36.))
+        )
+    }
+
+    // GPUI transforms a monochrome vector about its centre. Split the original
+    // pixel art into three masks once, centring the drawing on the paw.
+    pub fn glass_layers() -> [String; 3] {
+        let art = glass(48, 14);
+        [LINE, FUR, CHEEK].map(|color| {
+            let mut pixels = art.replace(color,"white");
+            for other in [LINE,FUR,CHEEK] {
+                pixels = pixels.replace(other,"black");
+            }
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64" shape-rendering="crispEdges"><defs><mask id="channel">{pixels}</mask></defs><rect width="64" height="64" fill="white" mask="url(#channel)"/></svg>"#)
+        })
+    }
+
     pub fn websites(lit: usize, nod: bool, blink: bool) -> String {
         let mut s = browsing();
         for i in 0..3 {
@@ -262,4 +291,60 @@ pub fn idle(ms: u64) -> Img {
         .flex_none()
         .w(px(96.))
         .h(px(96. * 57. / 44.))
+}
+
+/// The dotted track stays fixed. Only the centre of the upright sprite moves.
+pub fn loader(ms: u64, side: f32) -> Div {
+    let angle = std::f32::consts::TAU * ((ms % 4000) as f32 / 4000.);
+    let width = side * 0.28;
+    let height = width * 57. / 44.;
+    div().debug_selector(||"loading-mascot".into()).relative().flex_none().size(px(side))
+        .child(svg().size_full().text_color(rgb(0x5a4739)).data(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><circle cx="60" cy="60" r="35" stroke="white" stroke-width="2" stroke-dasharray="6.11 6.11" fill="none"/></svg>"#))
+        .child(idle(ms).absolute()
+            .w(px(width)).h(px(height))
+            .left(px((0.5 + angle.sin()*0.3)*side - width*0.5))
+            .top(px((0.5 - angle.cos()*0.3)*side - height*0.5)))
+}
+
+pub fn magnifier(ms: u64, animate: bool, width: f32) -> Div {
+    static BODY: [OnceLock<Arc<Image>>; 4] = [const { OnceLock::new() }; 4];
+    static ARM: OnceLock<Arc<Image>> = OnceLock::new();
+    static MASKS: OnceLock<[String; 3]> = OnceLock::new();
+    let nod = ms / 3000 % 2 == 1;
+    let blink = (6440..6720).contains(&(ms % 7000));
+    let body = BODY[usize::from(nod) * 2 + usize::from(blink)]
+        .get_or_init(|| layer(84, 72, drawing::search_body(nod, blink)));
+    let paw = ARM.get_or_init(|| layer(84, 72, drawing::search_arm()));
+    let phase = 1. - ((ms % 9000) as f32 / 4500. - 1.).abs();
+    let angle = if animate {
+        -4. + 9. * scene::ease(phase, [0.42, 0., 0.58, 1.])
+    } else {
+        0.
+    };
+    let pixel = width / 84.;
+    div()
+        .debug_selector(|| "empty-search".into())
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .h(px(pixel * 72.))
+        .child(img(body.clone()).size_full())
+        .children(
+            MASKS
+                .get_or_init(drawing::glass_layers)
+                .iter()
+                .zip([0, scene::INK, scene::SUB])
+                .map(|(art, color)| {
+                    svg()
+                        .data(art.as_bytes())
+                        .text_color(rgb(color))
+                        .absolute()
+                        .left(px(19. * pixel))
+                        .top(px(12. * pixel))
+                        .size(px(64. * pixel))
+                        .with_transformation(Transformation::rotate(radians(angle.to_radians())))
+                }),
+        )
+        .child(img(paw.clone()).absolute().inset_0().size_full())
 }

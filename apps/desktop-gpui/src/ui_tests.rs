@@ -158,11 +158,115 @@ fn catalog_failure_replaces_the_shell_until_retry(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn results_keep_keyboard_focus_and_fill_the_viewport(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let (tx, _commands) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, _| {
+            s.tx = tx;
+            s.installed = true;
+        })
+    });
+    use gpui::Focusable;
+    click(cx, "query");
+    cx.update(|w, cx| w.simulate_mouse_move(gpui::point(px(10.), px(10.)), cx));
+    cx.simulate_input("Sky Garden");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.update(|w, cx| view.read(cx).query.read(cx).focus_handle(cx).is_focused(w)));
+    assert!(
+        cx.debug_bounds("search-filters").is_some(),
+        "the focused input should keep filter and source menus unfolded"
+    );
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).finder.submitted.clone()),
+        "Sky Garden"
+    );
+    cx.update(|window, cx| {
+        view.update(cx, |s, cx| {
+            s.finder = super::finder::Finder::new(window, cx);
+            search_fixture(s, cx);
+            let results = s.finder.results.clone();
+            s.finder.results = results.iter().cycle().take(24).cloned().collect();
+            s.finder.reorder();
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let extent = cx.debug_bounds("results-viewport").unwrap();
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert_eq!(extent.bottom(), viewport.height);
+    let start = gpui::point(viewport.width - px(6.), px(12.));
+    let end = gpui::point(start.x, viewport.height - px(2.));
+    use gpui::MouseButton::Left;
+    cx.update(|window, cx| window.simulate_mouse_move(start, cx));
+    cx.run_until_parked();
+    cx.simulate_mouse_down(start, Left, Default::default());
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).finder.list.is_scrollbar_dragging()));
+    cx.simulate_mouse_move(end, Left, Default::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(end, Left, Default::default());
+    cx.run_until_parked();
+    let last = cx
+        .debug_bounds("result-23")
+        .expect("dragging the thumb reaches the last row");
+    assert!(last.bottom() <= viewport.height - px(139.));
+    assert!(last.bottom() > extent.top());
+    click(cx, "save-result-23");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).page),
+        Page::Search,
+        "saving does not open the chapter list"
+    );
+}
+
+#[gpui::test]
+fn no_sources_and_no_selected_sources_have_distinct_actions(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.installed = true;
+            s.finder.submitted = "Sky Garden".into();
+            s.update_search(0, super::catalog_search::Update::NoSources, cx);
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "add-search-sources");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Sources);
+    click(cx, "dock-Search");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            search_fixture(s, cx);
+            s.settings.search_excluded_sources = vec!["First".into(), "Second".into()];
+            s.update_search(0, super::catalog_search::Update::NoneSelected, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("add-search-sources").is_none());
+    assert!(cx.debug_bounds("none-selected").is_some());
+}
+
+#[gpui::test]
 fn search_keeps_typed_query_during_source_setup(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
+    let (tx, _requests) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, _| {
+            s.tx = tx;
+            s.installed = true;
+        })
+    });
     click(cx, "query");
     cx.simulate_input("manga");
     cx.simulate_keystrokes("enter");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.update_search(1, super::catalog_search::Update::NoSources, cx)
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "add-search-sources");
     assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Sources);
     click(cx, "dock-Search");
     cx.update(|_, cx| {
@@ -226,6 +330,34 @@ fn search_fixture(s: &mut Point, cx: &mut gpui::Context<Point>) {
         )]),
         cx,
     );
+}
+
+#[gpui::test]
+fn search_has_an_orbit_while_waiting_and_magnifier_when_empty(cx: &mut TestAppContext) {
+    use super::catalog_search::Update;
+    let (view, cx) = app(cx);
+    let (tx, _rx) = async_channel::unbounded();
+    cx.update(|_, cx| view.update(cx, |s, _| s.tx = tx));
+    click(cx, "query");
+    cx.simulate_input("Nothing");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("loading-mascot").is_some());
+    assert!(cx.debug_bounds("empty-search").is_none());
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.update_search(1, Update::Results(vec![], 2, 2, vec!["Offline".into()]), cx);
+            s.update_search(1, Update::Finished(Ok(())), cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("loading-mascot").is_none());
+    assert_eq!(
+        cx.debug_bounds("empty-search").unwrap().size.width,
+        px(220.)
+    );
+    click(cx, "check-search-sources");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Sources);
 }
 
 #[gpui::test]
@@ -1753,13 +1885,43 @@ fn offscreen_screenshots() -> anyhow::Result<()> {
                 assert_eq!(scaled.dimensions(), (width * 3 / 2, 1350));
                 scaled.save(output.path().join(format!("{width}-Search-150.png")))?;
                 cx.simulate_window_scale_factor_change(window.into(), 1.);
-                cx.update(|cx| view.update(cx, search_fixture));
+                cx.update(|cx| {
+                    view.update(cx, |s, cx| {
+                        search_fixture(s, cx);
+                        s.finder.results.extend_from_within(..);
+                        s.finder.reorder();
+                        cx.notify();
+                    })
+                });
+                for _ in 0..2 {
+                    cx.run_until_parked();
+                    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+                }
+                let image = cx.capture_screenshot(window.into())?;
+                image.save(output.path().join(format!("{width}-Results.png")))?;
+                let gutter = (width - 12..width)
+                    .filter(|x| image.get_pixel(*x, 64) != image.get_pixel(0, 64))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    gutter,
+                    (width - 8..width - 4).collect::<Vec<_>>(),
+                    "12-pixel gutter with a 4-pixel thumb"
+                );
+                cx.update(|cx| {
+                    view.update(cx, |s, cx| {
+                        s.update_search(
+                            0,
+                            super::catalog_search::Update::Results(vec![], 2, 2, vec![]),
+                            cx,
+                        )
+                    })
+                });
                 for _ in 0..2 {
                     cx.run_until_parked();
                     cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
                 }
                 cx.capture_screenshot(window.into())?
-                    .save(output.path().join(format!("{width}-Results.png")))?;
+                    .save(output.path().join(format!("{width}-Nothing.png")))?;
             }
         }
     }

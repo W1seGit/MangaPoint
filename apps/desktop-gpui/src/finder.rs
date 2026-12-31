@@ -15,7 +15,17 @@ enum Menu {
     Sources,
 }
 
+#[derive(Default, PartialEq)]
+enum Availability {
+    #[default]
+    Unknown,
+    NoSources,
+    NoneSelected,
+    Ready,
+}
+
 pub struct Finder {
+    availability: Availability,
     pub sources: Vec<catalog::Source>,
     pub health: library::HealthDb,
     pub results: Vec<search::RankedSeries>,
@@ -37,7 +47,8 @@ pub struct Finder {
     failures: Vec<String>,
     checking: bool,
     error: Option<String>,
-    list: UniformListScrollHandle,
+    pub(super) list: ListState,
+    grid_width: f32,
 }
 impl Finder {
     pub fn new(window: &mut Window, cx: &mut Context<Point>) -> Self {
@@ -71,7 +82,9 @@ impl Finder {
             failures: vec![],
             checking: false,
             error: None,
-            list: UniformListScrollHandle::new(),
+            grid_width: 0.,
+            list: ListState::new(0, ListAlignment::Top, px(160.)),
+            availability: Default::default(),
         }
     }
     pub fn reorder(&mut self) {
@@ -104,7 +117,9 @@ impl Finder {
         }
     }
     pub fn focus(&mut self, on: bool) {
-        self.set(|s| s.focus = on)
+        if on != self.focus {
+            self.set(|s| s.focus = on)
+        }
     }
     pub fn dismiss(&mut self) {
         self.menu = None;
@@ -126,7 +141,9 @@ impl Finder {
         self.answered = 0;
         self.total = 0;
         self.checking = false;
-        self.list.scroll_to_item(0, ScrollStrategy::Top);
+        self.availability = Availability::Unknown;
+        self.grid_width = 0.;
+        self.list.reset(0);
     }
 }
 fn toggle(list: &mut Vec<String>, value: &str) {
@@ -147,7 +164,10 @@ impl Point {
             return;
         }
         match update {
+            Update::NoSources => f.availability = Availability::NoSources,
+            Update::NoneSelected => f.availability = Availability::NoneSelected,
             Update::Results(ranked, answered, total, failures) => {
+                f.availability = Availability::Ready;
                 f.results = ranked;
                 f.answered = answered;
                 f.total = total;
@@ -183,9 +203,7 @@ impl Point {
             self.started = Instant::now();
             return;
         }
-        if !self.installed {
-            self.go(Sources);
-            self.status = "Set up a source before searching. Your query will be kept.".into();
+        if self.boot != BootState::Ready {
             return;
         }
         self.motion.results = Some(Instant::now());
@@ -220,10 +238,20 @@ impl Point {
     }
     pub fn search_motion(&self, window: &mut Window) {
         if self.settings.animations == library::Animations::Clean
-            && self
+            && (self
                 .finder
                 .transition
                 .is_some_and(|(at, _)| at.elapsed().as_secs_f32() < 0.34)
+                || (!self.finder.submitted.is_empty()
+                    && self.finder.results.is_empty()
+                    && self.finder.error.is_none()
+                    && matches!(
+                        self.finder.availability,
+                        Availability::Ready | Availability::Unknown
+                    ))
+                || (self.finder.checking
+                    && (self.finder.answered < self.finder.total
+                        || self.finder.filters.needs_tags())))
         {
             window.request_animation_frame()
         }
@@ -307,7 +335,7 @@ impl Point {
         let filter = if chosen == 0 {
             "Filters".into()
         } else {
-            format!("Filters ({chosen})")
+            format!("Filters · {chosen}")
         };
         let folded = |name: String, source: bool| {
             div()
@@ -669,6 +697,8 @@ impl Point {
                 .bg(rgb(SUB))
                 .whitespace_nowrap()
                 .text_size(px(12.))
+                .line_height(px(15.))
+                .font_weight(FontWeight::MEDIUM)
                 .child(s)
         };
         let facts = row()
@@ -694,6 +724,7 @@ impl Point {
         .h(px(35.))
         .text_size(px(17.))
         .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(if in_library { INK } else { THIRD }))
         .whitespace_nowrap()
         .when(in_library, |b| b.border_2().border_color(rgb(INK)))
         .child(icon(
@@ -715,6 +746,7 @@ impl Point {
             .debug_selector(move || format!("result-{i}"))
             .gap_0()
             .w(px(width))
+            .relative()
             .flex_none()
             .cursor_pointer()
             .rounded(px(25.))
@@ -724,20 +756,27 @@ impl Point {
             .child(
                 col()
                     .px(px(15.))
-                    .pt_3()
+                    .pt(px(13.))
                     .gap_2()
-                    .h(px(110.))
+                    .pb(px(60.))
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(px(14.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(px(19.))
+                            .line_height(px(18.125))
                             .line_clamp(2)
                             .child(hit.title.clone()),
                     )
                     .child(facts),
             )
-            .child(div().px(px(13.)).pb(px(13.)).child(save))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(13.))
+                    .right(px(13.))
+                    .bottom(px(13.))
+                    .child(save),
+            )
             .on_click(cx.listener(move |s, _, _, cx| {
                 if let Some(hit) = s.finder.results.get(i) {
                     s.open_chapters(hit.title.clone(), saved_sources(hit, 8), true);
@@ -746,65 +785,180 @@ impl Point {
             }));
         self.card_motion(i, order, card, cx)
     }
-    pub fn results_grid(&self, w: f32, cx: &Context<Self>) -> Div {
+    pub fn results_scroll(&self, w: f32, h: f32) -> bool {
+        if self.boot != BootState::Ready || self.finder.order.is_empty() {
+            return false;
+        }
+        let (columns, width) = grid_dimensions((w - 72.).min(1560.));
+        let rows = self.finder.order.len().div_ceil(columns);
+        rows as f32 * (width * 1.5 + 165. + 26.) + 28. + 117. + 28. + 140. - 26. > h
+    }
+
+    pub fn results_scrollbar(&self, viewport: Size<Pixels>) -> Div {
+        page_scrollbar("result-scrollbar", &self.finder.list, viewport)
+    }
+    pub fn results_grid(&mut self, inner: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let previous_width = std::mem::replace(&mut self.finder.grid_width, inner);
         let f = &self.finder;
-        let mut body = col().w_full().flex_1().min_h_0().pt(px(16.));
+        let mut body = col()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .pt(px(22.))
+            .debug_selector(|| "results-viewport".into());
+        let warn = || {
+            row()
+                .flex_wrap()
+                .gap(px(10.))
+                .rounded(px(13.))
+                .mt(px(2.))
+                .px(px(14.))
+                .py(px(10.))
+                .border_1()
+                .border_color(rgba(0xe3b34166))
+                .bg(rgba(0xe3b3411a))
+        };
         if let Some(error) = &f.error {
-            return body.child(row().child(error.clone()).child(button(
+            return body.child(warn().child(error.clone()).child(button(
                 cx,
-                "Add sources",
+                "Try again",
                 false,
-                |s, _| s.go(Sources),
+                Self::search,
             )));
         }
-        if f.checking && (f.total == 0 || f.answered < f.total) {
-            body = body.child(if f.total == 0 {
-                "Searching…".into()
-            } else {
-                format!("Searching · {} of {} sources", f.answered, f.total)
+        match f.availability {
+            Availability::NoSources => return body.child(warn().child("No sources are installed yet.")
+                .child(button_base(cx, "add-search-sources", false, |s, _| s.go(Sources))
+                .debug_selector(||"add-search-sources".into()).gap(px(6.)).child(icon("plus",INK,15.)).child("Add sources"))),
+            Availability::NoneSelected => return body.child(warn().debug_selector(|| "none-selected".into())
+                .child("Every source is turned off for searching. Use the filter button and tick the ones you want.")),
+            _ => {}
+        }
+        let searching = f.checking && (f.total == 0 || f.answered < f.total);
+        if searching {
+            body = body.child(
+                col()
+                    .items_center()
+                    .gap(px(4.))
+                    .py(px(24.))
+                    .child(illustrations::loader(self.sprite_time(), 120.))
+                    .child(format!(
+                        "Searching… {} of {} sources answered",
+                        f.answered, f.total
+                    )),
+            );
+        } else if f.checking {
+            body = body.child("Checking chapter lists to pick the best source for each…");
+        } else if f.results.is_empty() {
+            body = body.child(
+                col()
+                    .items_center()
+                    .text_center()
+                    .gap(px(4.))
+                    .pt(px(44.))
+                    .pb(px(36.))
+                    .child(illustrations::magnifier(self.sprite_time(),self.settings.animations == library::Animations::Clean,220.))
+                    .child(
+                        div()
+                            .mt(px(4.))
+                            .text_size(px(16.))
+                            .font_family(PIXEL)
+                            .child("No results"),
+                    )
+                    .child(div().max_w(px(380.)).text_color(rgb(0x817f7f)).line_height(px(21.)).child(format!(
+                        "It found nothing for “{}”. Try another spelling, or add more sources.",
+                        f.submitted
+                    ))),
+            );
+        }
+        if !f.filters.is_empty() && !f.results.is_empty() && !searching {
+            let pending = f.results.len().min(150).saturating_sub(f.tags.len());
+            body = body.child(
+                row()
+                    .flex_wrap()
+                    .child(format!(
+                        "Showing {} of {} results",
+                        f.order.len(),
+                        f.results.len()
+                    ))
+                    .when(f.filters.needs_tags() && f.checking && pending > 0, |r| {
+                        r.child(illustrations::loader(self.sprite_time(), 36.))
+                            .child(format!("Checking the genres of {pending} more…"))
+                    })
+                    .child(button(cx, "Clear filters", false, |s, _| {
+                        s.finder.filters = SearchFilters::default();
+                        s.finder.reorder();
+                    })),
+            );
+        }
+        if !f.failures.is_empty() && !searching {
+            body = body.child(
+                row()
+                    .flex_wrap()
+                    .child(format!(
+                        "These sources did not answer: {}.",
+                        f.failures.join(", ")
+                    ))
+                    .child(
+                        button_base(cx, "check-search-sources", false, |s, _| s.go(Sources))
+                            .debug_selector(|| "check-search-sources".into())
+                            .gap(px(6.))
+                            .child(icon("refresh-cw", INK, 15.))
+                            .child("Check sources"),
+                    ),
+            );
+        }
+        let (columns, width) = grid_dimensions(inner);
+        let rows = f.order.len().div_ceil(columns);
+        let previous = f.list.item_count();
+        if rows == 0 {
+            f.list.reset(0);
+            return body;
+        }
+        // GPUI invalidates size hints on the first layout at each width.
+        // Seed unmeasured rows after that pass, not on every scroll event.
+        let estimate = px(width * 1.5 + 165. + 26. + 120. / rows as f32);
+        if rows != previous {
+            seed_rows(&f.list, rows, estimate);
+        }
+        if previous_width != inner || previous == 0 {
+            let state = f.list.clone();
+            let entity = cx.entity_id();
+            window.defer(cx, move |_, cx| {
+                if rows == state.item_count() {
+                    seed_rows(&state, rows, estimate);
+                    cx.notify(entity);
+                }
             });
-        } else if !f.failures.is_empty() {
-            body = body.child(format!("No answer from {}", f.failures.join(", ")));
         }
-        if f.filters.needs_tags() && f.checking && f.tags.len() < f.results.len().min(150) {
-            body = body.child("Checking genres…")
-        }
-        if f.order.is_empty() {
-            return if !f.results.is_empty() {
-                body.child("No results match the filters.")
-            } else if f.checking {
-                body
-            } else {
-                body.child(format!("No results for “{}”.", f.submitted))
-            };
-        }
-        let columns = (((w - 72. + 22.) / 212.) as usize).max(1);
-        let width = (w - 72. + 22.) / columns as f32 - 22.;
         body.child(
-            uniform_list(
-                "results",
-                f.order.len().div_ceil(columns),
-                cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .map(|line| {
-                            let mut cards = row().gap(px(22.)).pt(px(6.)).pb(px(20.));
-                            for order in
-                                line * columns..((line + 1) * columns).min(s.finder.order.len())
-                            {
-                                cards = cards.child(s.result_card(
-                                    s.finder.order[order],
-                                    order,
-                                    width,
-                                    cx,
-                                ))
-                            }
-                            cards
-                        })
-                        .collect()
+            list(
+                f.list.clone(),
+                cx.processor(move |s, line: usize, _, cx| {
+                    let mut cards = row()
+                        .items_stretch()
+                        .gap(px(22.))
+                        .pt(px(6.))
+                        .pb(px(if line + 1 == rows { 140. } else { 20. }));
+                    for order in line * columns..((line + 1) * columns).min(s.finder.order.len()) {
+                        cards = cards.child(s.result_card(s.finder.order[order], order, width, cx))
+                    }
+                    cards.into_any_element()
                 }),
             )
-            .track_scroll(&self.finder.list)
-            .flex_1(),
+            .flex_1()
+            .w_full(),
         )
     }
+}
+
+fn grid_dimensions(inner: f32) -> (usize, f32) {
+    let columns = (((inner + 22.) / 212.) as usize).max(1);
+    (columns, (inner + 22.) / columns as f32 - 22.)
+}
+
+fn seed_rows(list: &ListState, rows: usize, estimate: Pixels) {
+    let anchor = list.logical_scroll_top();
+    list.reset_with_uniform_height(rows, estimate);
+    list.scroll_to(anchor);
 }
