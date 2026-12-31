@@ -82,7 +82,8 @@ pub enum Event {
     Offers(Vec<sources::Offer>),
     Search(u64, catalog_search::Update),
     InstalledSources(Vec<catalog::Source>, library::HealthDb),
-    Chapters(String, Vec<library::SavedSource>, Vec<ChapterRequest>),
+    Chapters(String, Vec<ChapterRequest>, Vec<search::MergedChapter>),
+    TitleInfo(String, Box<library::SeriesInfo>, Option<Vec<u8>>),
     Pages(String, String, Vec<PathBuf>, Vec<f32>),
 
     Status(String),
@@ -576,6 +577,16 @@ impl Service {
             }
             Command::Chapters(title, sources) => {
                 let client = self.client().await?;
+                let metadata = client.clone();
+                let for_info = sources.clone();
+                let name = title.clone();
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    if let Some((info, cover)) = catalog_search::details(&metadata, &for_info).await
+                    {
+                        let _ = events.try_send(Event::TitleInfo(name, Box::new(info), cover));
+                    }
+                });
                 let ids: Vec<_> = sources.iter().take(4).map(|m| m.manga_id).collect();
                 let lists =
                     search::fanout::fetch_chapter_lists(&client, &ids, Duration::from_secs(25), 5)
@@ -586,14 +597,14 @@ impl Service {
                     .take(4)
                     .map(|m| m.source_id.clone())
                     .collect();
-                let requests =
-                    pipeline::requests_from_merged(&search::merge_chapters(&members), &source_ids);
+                let merged = search::merge_chapters(&members);
+                let requests = pipeline::requests_from_merged(&merged, &source_ids);
                 ensure!(!requests.is_empty(), "No chapters available");
                 let id = library::series_id(&title);
                 if self.db.set_chapter_total(&id, requests.len()) {
                     self.save()?;
                 }
-                self.emit(Event::Chapters(title, sources, requests));
+                self.emit(Event::Chapters(title, requests, merged));
                 Ok(String::new())
             }
             Command::Download(title, requests) => {

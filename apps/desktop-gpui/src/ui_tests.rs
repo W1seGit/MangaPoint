@@ -404,6 +404,71 @@ fn library_views_menus_and_selection(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Export);
 }
 
+#[gpui::test]
+fn series_sort_range_filter_and_export(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, temp.path());
+            let b = &mut s.db.series[0];
+            b.chapters.push(library::DownloadedChapter {
+                key: "chapter-2".into(),
+                name: "Second".into(),
+                number: Some(2.),
+                pages: 2,
+                ..Default::default()
+            });
+            s.select(s.book.clone());
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).series.shown.clone()),
+        vec![1, 0]
+    );
+    let head = cx.debug_bounds("chapter-head").unwrap();
+    let row = cx.debug_bounds("chapter-row-0").unwrap();
+    assert!(
+        (head.size.width - row.size.width).abs() <= px(1.),
+        "row {row:?}, heading {head:?}"
+    );
+    click(cx, "sort-No.");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).series.shown.clone()),
+        vec![0, 1]
+    );
+    click(cx, "chapter-filter");
+    cx.simulate_input("Second");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).series.shown.clone()),
+        vec![1]
+    );
+    click(cx, "check-all");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).picked.clone()),
+        std::collections::BTreeSet::from([1])
+    );
+    click(cx, "chapter-range");
+    cx.simulate_input("1");
+    click(cx, "chapter-select");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).picked.clone()),
+        std::collections::BTreeSet::from([0])
+    );
+    click(cx, "export-picked");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Export);
+        assert_eq!(
+            s.export_keys,
+            std::collections::BTreeSet::from(["chapter-1".into()])
+        )
+    });
+}
+
 fn open_sample(s: &mut Point) {
     let edges = super::service::page_edges(&s.pages);
     s.open_strip(s.book.clone(), s.chapter.clone(), s.pages.clone(), edges);

@@ -205,190 +205,6 @@ impl Point {
                 cx.notify()
             }))
     }
-    fn book_view(&self, cx: &Context<Self>) -> Div {
-        let Some(book) = self.db.find(&self.book) else {
-            return self.library(false, cx);
-        };
-        let mut view =
-            col()
-                .gap_5()
-                .child(row().child(button(cx, "‹  Library", false, |s, _| s.go(Library))));
-        let cover = service::files(&service::paths(), &self.settings).cover_path(&book.id);
-        let rise = |delay: f32| ease((self.time() - delay) / 0.4, [0.2, 0.8, 0.2, 1.]);
-        let mut details = col()
-            .relative()
-            .top(px(12. * (1. - rise(0.135))))
-            .opacity(rise(0.135))
-            .flex_1()
-            .min_w_0()
-            .child(label(book.title.clone()).truncate());
-        if let Some(info) = &book.info {
-            let credits = [&info.author, &info.artist, &info.status]
-                .into_iter()
-                .filter(|v| !v.is_empty())
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(" · ");
-            if !credits.is_empty() {
-                details = details.child(credits);
-            }
-            if !info.genres.is_empty() {
-                let mut tags = wrap().gap_1();
-                for genre in &info.genres {
-                    tags = tags.child(
-                        div()
-                            .rounded_full()
-                            .px_2()
-                            .text_xs()
-                            .bg(rgb(THIRD))
-                            .child(genre.clone()),
-                    );
-                }
-                details = details.child(tags);
-            }
-            if !info.description.is_empty() {
-                details = details.child(div().line_clamp(4).child(info.description.clone()));
-            }
-        }
-        details = details.child(format!(
-            "{} · {} · {:.1} MB",
-            quantity(book.chapters.len(), "chapter"),
-            quantity(book.page_count(), "page"),
-            book.chapters.iter().map(|c| c.bytes).sum::<u64>() as f64 / 1048576.
-        ));
-        let progress = self.db.reading_of(&self.book);
-        let resume = reading_progress::read_button(book, progress);
-        details = details.child(
-            wrap()
-                .when_some(resume, |el, choice| {
-                    el.child(button(cx, choice.label, true, move |s, _| {
-                        s.send(
-                            Command::Read(s.book.clone(), choice.chapter.clone()),
-                            "Opening…",
-                        )
-                    }))
-                })
-                .when(!book.sources.is_empty(), |r| {
-                    r.child(button(cx, "Get chapters", false, |s, _| {
-                        if let Some(b) = s.db.find(&s.book) {
-                            s.send(
-                                Command::Chapters(b.title.clone(), b.sources.clone()),
-                                "Loading chapters…",
-                            )
-                        }
-                    }))
-                })
-                .child(button(cx, "Export book", false, |s, _| {
-                    s.export_only(s.book.clone());
-                }))
-                .child(button(
-                    cx,
-                    if self.confirm {
-                        "Confirm permanent deletion"
-                    } else {
-                        "Delete book"
-                    },
-                    false,
-                    |s, _| {
-                        if s.confirm {
-                            s.go(Library);
-                            s.send(Command::Delete(vec![s.book.clone()], false), "Deleting…")
-                        } else {
-                            s.confirm = true
-                        }
-                    },
-                ))
-                .when(self.confirm, |r| {
-                    r.child(button(cx, "Keep book", false, |s, _| s.confirm = false))
-                }),
-        );
-        view = view.child(
-            row()
-                .items_start()
-                .gap_6()
-                .child(
-                    div()
-                        .flex_none()
-                        .relative()
-                        .top(px(12. * (1. - rise(0.06))))
-                        .opacity(rise(0.06))
-                        .w(px(200.))
-                        .h(px(300.))
-                        .rounded(px(24.))
-                        .overflow_hidden()
-                        .bg(rgb(SUB))
-                        .child(img(cover).size_full().object_fit(ObjectFit::Cover)),
-                )
-                .child(details),
-        );
-        let mut table = col()
-            .gap_0()
-            .rounded_xl()
-            .overflow_hidden()
-            .bg(rgb(DARK))
-            .child(
-                row()
-                    .bg(rgb(SUB))
-                    .px_4()
-                    .py_2()
-                    .child(div().w(px(50.)).child("No."))
-                    .child(div().flex_1().child("Title"))
-                    .child(div().w(px(96.)).child("Progress"))
-                    .child(div().w(px(90.)).child("Size"))
-                    .child(div().w(px(90.)).child("Pages")),
-            );
-        for (i, c) in book.chapters.iter().enumerate() {
-            let key = c.key.clone();
-            let reading = progress.and_then(|p| p.chapters.get(&key));
-            let state = if reading.is_some_and(|r| r.read) {
-                "Read"
-            } else if reading.is_some() {
-                "Reading"
-            } else {
-                "Unread"
-            };
-            table = table.child(
-                row()
-                    .id(("chapter", i))
-                    .px_4()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(rgb(SUB))
-                    .cursor_pointer()
-                    .hover(|e| e.bg(rgb(THIRD)))
-                    .child(
-                        div().w(px(50.)).truncate().child(
-                            c.number
-                                .map_or_else(|| (i + 1).to_string(), |n| n.to_string()),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .text_color(rgb(LIGHT))
-                            .child(c.name.clone()),
-                    )
-                    .child(div().w(px(96.)).child(state))
-                    .child(
-                        div()
-                            .w(px(90.))
-                            .child(format!("{:.1} MB", c.bytes as f64 / 1048576.)),
-                    )
-                    .child(div().w(px(90.)).child(quantity(c.pages, "page")))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.send(Command::Read(s.book.clone(), key.clone()), "Opening…");
-                        cx.notify()
-                    })),
-            );
-        }
-        view.child(
-            table
-                .relative()
-                .top(px(12. * (1. - rise(0.245))))
-                .opacity(rise(0.245)),
-        )
-    }
     pub fn sources_view(&self, cx: &Context<Self>) -> Div {
         let mut v = col().child(label("Sources")).child(
             wrap()
@@ -522,99 +338,6 @@ impl Point {
         }
         v
     }
-    fn chapters_view(&self, cx: &Context<Self>) -> Div {
-        col()
-            .child(label(self.title.clone()))
-            .child(
-                row()
-                    .child(div().flex_1().child(Input::new(&self.range)))
-                    .child(button(cx, "Select range", false, |s, cx| {
-                        let nums = s.chapters.iter().map(|c| c.number).collect::<Vec<_>>();
-                        match chapter_rules::select_by_text(&s.range.read(cx).value(), &nums) {
-                            Ok(indices) => {
-                                s.picked = indices.into_iter().collect();
-                                s.status.clear()
-                            }
-                            Err(msg) => s.status = msg,
-                        }
-                    })),
-            )
-            .child(
-                wrap()
-                    .child(button(cx, "Back", false, |s, _| s.go(Search)))
-                    .when(
-                        !self.chapter_sources.is_empty()
-                            && self.db.find(&library::series_id(&self.title)).is_none(),
-                        |r| {
-                            r.child(button(cx, "Add to library", false, |s, _| {
-                                s.keep_result(
-                                    s.title.clone(),
-                                    s.chapter_sources.clone(),
-                                    Some(s.chapters.len()),
-                                )
-                            }))
-                        },
-                    )
-                    .child(button(cx, "Select all", false, |s, _| {
-                        s.picked = (0..s.chapters.len()).collect()
-                    }))
-                    .child(button(cx, "Clear", false, |s, _| s.picked.clear()))
-                    .child(button(
-                        cx,
-                        format!("Download ({})", self.picked.len()),
-                        true,
-                        |s, _| {
-                            if s.picked.is_empty() {
-                                return;
-                            }
-                            let requests =
-                                s.picked.iter().map(|&i| s.chapters[i].clone()).collect();
-                            if !s.chapter_sources.is_empty() {
-                                s.keep_result(
-                                    s.title.clone(),
-                                    s.chapter_sources.clone(),
-                                    Some(s.chapters.len()),
-                                )
-                            }
-                            s.go(Tasks);
-                            s.queue.push((s.title.clone(), requests));
-                            s.picked.clear();
-                            s.save_queue();
-                            s.start_next()
-                        },
-                    )),
-            )
-    }
-    fn chapters_list(&self, cx: &Context<Self>) -> UniformList {
-        uniform_list(
-            "chapters",
-            self.chapters.len(),
-            cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|i| {
-                        let c = &s.chapters[i];
-                        row()
-                            .id(("pick", i))
-                            .cursor_pointer()
-                            .h(px(46.))
-                            .px_3()
-                            .rounded_xl()
-                            .hover(|el| el.bg(rgb(THIRD)))
-                            .child(if s.picked.contains(&i) { "✓" } else { "○" })
-                            .child(div().flex_1().truncate().child(c.name.clone()))
-                            .child(format!("{} sources", c.options.len()))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                if !s.picked.insert(i) {
-                                    s.picked.remove(&i);
-                                }
-                                cx.notify()
-                            }))
-                    })
-                    .collect()
-            }),
-        )
-        .flex_1()
-    }
 }
 impl Render for Point {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -663,6 +386,12 @@ impl Render for Point {
             .text_color(rgb(INK))
             .text_size(px(14.5))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                if matches!(s.page, Book | Chapters) && e.keystroke.key == "escape" {
+                    s.back_from_series();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if s.page == Library && e.keystroke.key == "escape" && s.shelf.dismiss() {
                     cx.stop_propagation();
                     cx.notify()
@@ -750,10 +479,9 @@ impl Render for Point {
                     }
                 }))
                 .child(self.library(self.page == Export, cx));
-        } else if self.page == Chapters {
-            body = body
-                .child(self.chapters_view(cx))
-                .child(self.chapters_list(cx));
+        } else if matches!(self.page, Book | Chapters) {
+            self.sync_table(window, cx);
+            body = body.child(self.series_view(w, h, cx));
         } else if self.page == Search {
             body = body.child(self.search_bar(idle, w, h, cx));
             if !idle {
@@ -762,7 +490,7 @@ impl Render for Point {
         } else {
             let content = match self.page {
                 Library => self.library(false, cx),
-                Book => self.book_view(cx),
+
                 Tasks => self.tasks(cx),
                 Sources => self.settings_view(cx),
                 Settings => self.settings_view(cx),

@@ -479,7 +479,7 @@ impl Point {
             Ok(_) => {
                 self.reader_changed();
                 self.ui.add_device = false;
-                self.confirm = false;
+
                 self.status.clear();
                 self.device_query
                     .update(cx, |input, cx| input.set_value("", window, cx));

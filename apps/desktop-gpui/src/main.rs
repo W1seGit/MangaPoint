@@ -32,6 +32,7 @@ mod read_rules;
 mod reading_progress;
 mod reader;
 mod scene;
+mod series;
 mod service;
 mod setup;
 mod shelf;
@@ -114,7 +115,7 @@ struct Point {
     pages: Vec<PathBuf>,
     index: usize,
     strip: reader::Strip,
-    confirm: bool,
+    series: series::Table,
     plan: export::Plan,
     exports: library::ExportsDb,
     every_n: Entity<InputState>,
@@ -131,8 +132,14 @@ impl Point {
         rx: Receiver<Event>,
         settings: library::Settings,
     ) -> Self {
-        let range =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Chapters e.g. 1-12, 15, 20-"));
+        let range = cx.new(|cx| InputState::new(window, cx).placeholder("Range: 1-20, 25, 30-"));
+        cx.subscribe(&range, |s, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                s.select_range(cx);
+                cx.notify()
+            }
+        })
+        .detach();
         let preset_name = cx.new(|cx| InputState::new(window, cx).placeholder("New preset name"));
         let device_query = cx.new(|cx| InputState::new(window, cx).placeholder("Find a reader"));
         cx.subscribe(&device_query, |s, _, e: &InputEvent, cx| {
@@ -299,7 +306,7 @@ impl Point {
             pages: vec![],
             index: 0,
             strip: reader::Strip::new(window, cx),
-            confirm: false,
+            series: series::Table::new(window, cx),
             plan: Default::default(),
             exports: Default::default(),
             every_n: cx.new(|cx| InputState::new(window, cx).default_value("10")),
@@ -329,6 +336,7 @@ impl Point {
             Event::Library(db) => {
                 self.shelf.invalidate();
                 self.db = db;
+                self.refresh_saved_chapters();
                 if self.page == Export && self.export_book().is_none() {
                     self.open_plan()
                 }
@@ -382,12 +390,30 @@ impl Point {
                 }
             }
             Event::Search(generation, update) => self.update_search(generation, update, cx),
-            Event::Chapters(title, sources, chapters) => {
-                self.chapter_sources = sources;
-                self.title = title;
-                self.chapters = chapters;
-                self.picked.clear();
-                self.go(Chapters);
+            Event::Chapters(title, chapters, merged) => {
+                if self.title == title && self.page == Chapters {
+                    let selected = self
+                        .picked
+                        .iter()
+                        .filter_map(|i| self.chapters.get(*i)?.key.as_ref())
+                        .collect::<BTreeSet<_>>();
+                    self.picked = chapters
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, ch)| ch.key.as_ref().is_some_and(|k| selected.contains(k)))
+                        .map(|(i, _)| i)
+                        .collect();
+                    self.chapters = chapters;
+                    self.series.merged = merged;
+                    self.sort_chapters(cx);
+                }
+            }
+            Event::TitleInfo(title, info, cover) => {
+                if self.title == title && self.page == Chapters {
+                    self.series.info = Some(*info);
+                    self.series.cover =
+                        cover.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes)));
+                }
             }
             Event::Pages(id, key, pages, edges) => self.open_strip(id, key, pages, edges),
             Event::Status(msg) => self.status = msg,
@@ -457,7 +483,7 @@ impl Point {
         self.ui.reader_options = false;
         self.ui.reader_chapters = false;
         self.ui.hidden = false;
-        self.confirm = false;
+
         if !same_settings {
             self.started = Instant::now();
         }
@@ -468,6 +494,9 @@ impl Point {
     fn send(&mut self, job: Command, msg: &str) {
         if self.busy {
             return;
+        }
+        if let Command::Chapters(title, sources) = &job {
+            self.start_series(title.clone(), sources.clone(), Chapters);
         }
         self.cancellable = matches!(job, Command::Export(..) | Command::Import(..));
         self.flag = CancelFlag::new();
@@ -487,7 +516,13 @@ impl Point {
     }
     fn select(&mut self, id: String) {
         self.book = id;
-        self.go(Book);
+        if let Some(book) = self.db.find(&self.book) {
+            if !book.is_imported() && !book.sources.is_empty() && !self.busy && self.installed {
+                self.library_chapters(&self.book.clone());
+            } else {
+                self.start_series(book.title.clone(), book.sources.clone(), Book)
+            }
+        }
     }
     fn send_wifi(&mut self, cx: &App) {
         let url = self.wifi.read(cx).value().trim().to_owned();
