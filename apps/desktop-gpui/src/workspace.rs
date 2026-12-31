@@ -6,7 +6,7 @@ use scene::*;
 #[derive(Default)]
 pub(super) struct Ui {
     pub page: usize,
-    chapter: usize,
+    pub chapter: usize,
     cache: preview::Cache,
     count: usize,
     crop_key: Option<(String, String)>,
@@ -35,13 +35,64 @@ fn section(name: &'static str) -> Div {
         .text_size(px(18.))
         .child(name)
 }
-fn bar(name: &'static str) -> Div {
-    section(name)
+fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
+    let (title, asset) = [
+        ("Presets", "layers"),
+        ("Edit", "sliders-horizontal"),
+        ("Series", "book-open"),
+        ("Chapters", "list-checks"),
+        ("Send to", "file-down"),
+    ][i];
+    let closed = s.plan.folded[i];
+    row()
         .bg(rgb(THIRD))
-        .px_4()
-        .py_2()
+        .gap_0()
+        .h(px(40.))
         .w_full()
         .flex_none()
+        .pr_2()
+        .child(
+            row()
+                .id(("panel", i))
+                .debug_selector(move || format!("panel-{i}"))
+                .px_3()
+                .h_full()
+                .flex_1()
+                .gap_2()
+                .cursor_pointer()
+                .child(illustrations::icon(
+                    if closed {
+                        "chevron-right"
+                    } else {
+                        "chevron-down"
+                    },
+                    INK,
+                    14.,
+                ))
+                .child(illustrations::icon(asset, INK, 16.))
+                .child(
+                    div()
+                        .font_family(PIXEL)
+                        .text_size(px(16.))
+                        .text_color(rgb(LIGHT))
+                        .child(title.to_uppercase()),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.plan.folded[i] ^= true;
+                    cx.notify()
+                })),
+        )
+        .when(i == 2, |el| {
+            el.child(
+                button_base(cx, "add-series", false, |s, _| s.plan.adding = true)
+                    .debug_selector(|| "add-series".into())
+                    .gap_1()
+                    .h(px(26.))
+                    .px_2()
+                    .child(illustrations::icon("plus", INK, 14.))
+                    .child("Add"),
+            )
+        })
 }
 fn chapter_at<'a>(
     chapters: &'a [library::DownloadedChapter],
@@ -125,7 +176,7 @@ impl Point {
         {
             return;
         }
-        let Some(book) = self.db.find(&self.book) else {
+        let Some(book) = self.export_book() else {
             return;
         };
         let Some(chapter) = chapter_at(&book.chapters, &self.export_keys, self.ui.chapter) else {
@@ -136,6 +187,7 @@ impl Point {
         let generation = self.ui.generation;
         let request = preview::Request {
             generation,
+            sample: self.book.is_empty(),
             opts: pipeline::process_options_for(
                 &self.settings.device_profile(),
                 &self.edits.conversion,
@@ -155,7 +207,11 @@ impl Point {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let paths = files.page_files(&id, &request.chapter);
+                    let paths = if request.sample {
+                        vec![]
+                    } else {
+                        files.page_files(&id, &request.chapter)
+                    };
                     cache.render(&paths, request)
                 })
                 .await;
@@ -201,6 +257,11 @@ impl Point {
             .collect()
     }
     fn save_edits(&mut self) {
+        if self.book.is_empty() {
+            self.update_sample();
+            self.reset_preview();
+            return;
+        }
         let Some(book) = self.db.series.iter_mut().find(|b| b.id == self.book) else {
             return;
         };
@@ -213,21 +274,22 @@ impl Point {
             .unwrap_or_default();
         self.edits.apply(book);
         let _ = self.tx.try_send((
-            Command::SaveSeries(self.book.clone(), Box::new(self.edits.clone())),
+            Command::SaveSeries(vec![(self.book.clone(), self.edits.clone())]),
             CancelFlag::new(),
         ));
         self.reset_preview();
     }
     pub fn fit_reader_output(&mut self) {
-        if self.book.is_empty() {
+        if self.page != Export || self.book.is_empty() {
             return;
         }
         let available = self.reader_outputs();
-        if !available.contains(&self.edits.conversion.output())
-            && let Some(&first) = available.first()
-        {
-            self.edits.conversion.set_output(first);
-            self.save_edits();
+        if let Some(&first) = available.first() {
+            self.edit_outputs(|conversion| {
+                if !available.contains(&conversion.output()) {
+                    conversion.set_output(first)
+                }
+            });
         }
     }
     pub fn sync_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -240,18 +302,88 @@ impl Point {
             self.fit_reader_output();
         }
     }
+    fn preset_panel(&self, cx: &Context<Self>) -> Div {
+        let mut list = col().gap_1().p_2();
+        let last = self
+            .exports
+            .records
+            .iter()
+            .rev()
+            .find(|r| r.series_id == self.book)
+            .and_then(|r| r.settings.clone());
+        if let Some(settings) = last {
+            list = list.child(
+                button(cx, "Last export", false, move |s, _| {
+                    s.edits.conversion = settings.clone();
+                    s.edits.preset = None;
+                    s.save_edits();
+                    s.fit_reader_output();
+                })
+                .justify_start()
+                .rounded_lg(),
+            );
+        }
+        for entry in self.presets.all() {
+            let p = entry.preset;
+            let active = self.edits.preset.as_ref() == Some(&p.id);
+            list = list.child(
+                button_base(cx, p.id.clone(), false, move |s, _| {
+                    s.edits.preset = Some(p.id.clone());
+                    let format = s.edits.conversion.output();
+                    s.edits.conversion = p.settings.clone();
+                    s.edits.conversion.set_output(format);
+                    s.save_edits()
+                })
+                .justify_start()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(if active { INK } else { THIRD }))
+                .px_3()
+                .bg(rgb(if active { SUB } else { DARK }))
+                .child(div().truncate().child(p.name))
+                .when(!p.description.is_empty(), |e| {
+                    e.tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(p.description.clone()).build(w, cx)
+                    })
+                }),
+            );
+        }
+        list.child(
+            row()
+                .gap_1()
+                .mt_1()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(Input::new(&self.preset_name)),
+                )
+                .child(
+                    button(cx, "Save preset", false, |s, cx| {
+                        s.send(
+                            Command::SavePreset(
+                                s.preset_name.read(cx).value().to_string(),
+                                s.edits.conversion.clone(),
+                            ),
+                            "Saving…",
+                        )
+                    })
+                    .px_2(),
+                ),
+        )
+    }
     fn options(&self, cx: &Context<Self>) -> Div {
         let mut formats = wrap();
         for fmt in self.reader_outputs() {
-            formats = formats.child(button(
-                cx,
-                fmt.label(),
-                self.edits.conversion.output() == fmt,
-                move |s, _| {
-                    s.edits.conversion.set_output(fmt);
-                    s.save_edits()
-                },
-            ));
+            formats = formats.child(
+                button(
+                    cx,
+                    fmt.label(),
+                    self.edits.conversion.output() == fmt,
+                    move |s, _| s.edit_outputs(|conversion| conversion.set_output(fmt)),
+                )
+                .debug_selector(move || fmt.label().into()),
+            );
         }
         let mut options = col()
             .p_3()
@@ -279,41 +411,13 @@ impl Point {
                                 "Black and white",
                                 self.edits.conversion.black_and_white,
                                 |s, _| {
-                                    s.edits.conversion.black_and_white ^= true;
-                                    s.save_edits()
+                                    let gray = !s.edits.conversion.black_and_white;
+                                    s.edit_outputs(|conversion| conversion.black_and_white = gray)
                                 },
                             ))
                         },
-                    )
-                    .child(button(cx, "One file per chapter", self.separate, |s, _| {
-                        s.separate ^= true
-                    })),
+                    ),
             );
-        let mut presets = wrap().id("presets");
-        for entry in self.presets.all() {
-            let p = entry.preset;
-            let active = self.edits.preset.as_ref() == Some(&p.id);
-            presets = presets.child(button(cx, p.name, active, move |s, _| {
-                s.edits.preset = Some(p.id.clone());
-                let format = s.edits.conversion.output();
-                s.edits.conversion = p.settings.clone();
-                s.edits.conversion.set_output(format);
-                s.save_edits()
-            }));
-        }
-        options = options.child(section("Presets")).child(presets).child(
-            row()
-                .child(div().flex_1().child(Input::new(&self.preset_name)))
-                .child(button(cx, "Save preset", false, |s, cx| {
-                    s.send(
-                        Command::SavePreset(
-                            s.preset_name.read(cx).value().to_string(),
-                            s.edits.conversion.clone(),
-                        ),
-                        "Saving…",
-                    )
-                })),
-        );
         let mut spreads = wrap().id("spread");
         use converter::SpreadMode::*;
         for (name, mode) in [("Fit", Fit), ("Split", Split), ("Rotate", Rotate)] {
@@ -457,7 +561,7 @@ impl Point {
         )
     }
     pub fn export_view(&self, w: f32, h: f32, cx: &Context<Self>) -> Div {
-        let Some(book) = self.db.find(&self.book) else {
+        let Some(book) = self.export_book() else {
             return col();
         };
         let total: usize = book
@@ -485,6 +589,7 @@ impl Point {
                         .enumerate()
                         .map(|(i, title)| {
                             button(cx, title, self.ui.tab == i, move |s, _| s.ui.tab = i)
+                                .debug_selector(move || format!("tab-{i}"))
                         }),
                 ),
             );
@@ -496,30 +601,37 @@ impl Point {
                     .gap_0()
                     .bg(rgb(DARK))
                     .w(px(if narrow { w } else { side }))
-                    .child(bar("Edit"))
-                    .child(
-                        div()
-                            .id("edit-panel")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(self.options(cx)),
-                    )
-                    .child(bar("Series"))
-                    .child(
-                        col()
-                            .p_3()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(rgb(LIGHT))
-                                    .child(book.title.clone()),
-                            )
-                            .child(button(cx, "Choose book", false, |s, _| {
-                                s.book.clear();
-                                s.release_preview()
-                            })),
-                    ),
+                    .child(bar(self, 0, cx))
+                    .when(!self.plan.folded[0], |el| {
+                        el.child(
+                            div()
+                                .id("presets")
+                                .max_h(px(h * 0.25))
+                                .overflow_y_scroll()
+                                .child(self.preset_panel(cx)),
+                        )
+                    })
+                    .child(bar(self, 1, cx))
+                    .when(!self.plan.folded[1], |el| {
+                        el.child(
+                            div()
+                                .id("edit-panel")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .child(self.options(cx)),
+                        )
+                    })
+                    .child(bar(self, 2, cx))
+                    .when(!self.plan.folded[2], |el| {
+                        el.child(
+                            div()
+                                .id("series-list")
+                                .max_h(px(h * 0.20))
+                                .overflow_y_scroll()
+                                .child(self.series_panel(cx)),
+                        )
+                    }),
             );
         }
         if !narrow || self.ui.tab == 0 {
@@ -618,7 +730,7 @@ impl Point {
                 "send-chapters",
                 book.chapters.len(),
                 cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                    let Some(b) = s.db.find(&s.book) else {
+                    let Some(b) = s.export_book() else {
                         return vec![];
                     };
                     range
@@ -704,55 +816,75 @@ impl Point {
                 .when(self.ui.destination.is_some(), |el| {
                     el.child(format!("Folder on reader · {}", setup.folder))
                 })
-                .child(format!(
-                    "{} · {}",
-                    quantity(self.export_keys.len(), "chapter"),
-                    quantity(total, "page")
-                ))
-                .child(button(
-                    cx,
-                    format!("Export {}", self.edits.conversion.output().label()),
-                    true,
-                    |s, cx| {
-                        if s.ui.destination == Some(WiFi) {
-                            s.send_wifi(cx)
-                        } else {
-                            s.file_dialog(true, true, cx)
-                        }
-                    },
-                ));
+                .child(section("Files"))
+                .child(
+                    wrap().children(
+                        ["One per series", "One per chapter", "Every N chapters"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, name)| {
+                                button(cx, name, self.plan.grouping == i, move |s, _| {
+                                    s.plan.grouping = i
+                                })
+                                .px_3()
+                            }),
+                    ),
+                )
+                .when(self.plan.grouping == 2, |el| {
+                    el.child(
+                        row()
+                            .child("Chapters per file")
+                            .child(div().w(px(84.)).child(Input::new(&self.every_n))),
+                    )
+                });
             panes = panes.child(
                 col()
                     .bg(rgb(DARK))
                     .gap_0()
                     .w(px(if narrow { w } else { side }))
-                    .child(bar("Chapters"))
-                    .child(row().p_2().child(button(
-                        cx,
-                        if all {
-                            "Clear selection"
-                        } else {
-                            "Every chapter"
-                        },
-                        all,
-                        move |s, _| {
-                            s.export_keys.clear();
-                            if !all && let Some(b) = s.db.find(&s.book) {
-                                s.export_keys
-                                    .extend(b.chapters.iter().map(|c| c.key.clone()));
-                            }
-                            s.first_preview()
-                        },
-                    )))
-                    .child(chapters)
-                    .child(bar("Send to"))
-                    .child(
-                        div()
-                            .id("destination")
-                            .max_h(px((h * 0.50).max(190.)))
-                            .overflow_y_scroll()
-                            .child(destination),
-                    ),
+                    .child(bar(self, 3, cx))
+                    .when(!self.plan.folded[3], |el| {
+                        el.child(
+                            row().p_2().child(
+                                button(
+                                    cx,
+                                    if all {
+                                        "Clear selection"
+                                    } else {
+                                        "Every chapter"
+                                    },
+                                    all,
+                                    move |s, _| {
+                                        s.export_keys = if all {
+                                            BTreeSet::new()
+                                        } else {
+                                            s.export_book()
+                                                .into_iter()
+                                                .flat_map(|b| {
+                                                    b.chapters.iter().map(|c| c.key.clone())
+                                                })
+                                                .collect()
+                                        };
+                                        s.first_preview();
+                                    },
+                                )
+                                .debug_selector(|| "select-all-chapters".into()),
+                            ),
+                        )
+                        .child(chapters)
+                    })
+                    .child(bar(self, 4, cx))
+                    .when(!self.plan.folded[4], |el| {
+                        el.child(
+                            div()
+                                .id("destination")
+                                .min_h_0()
+                                .when(!self.plan.folded[3], |v| v.max_h(px((h * 0.35).max(155.))))
+                                .overflow_y_scroll()
+                                .child(destination),
+                        )
+                    })
+                    .child(self.export_footer(cx)),
             );
         }
         frame.child(panes)

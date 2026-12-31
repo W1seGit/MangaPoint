@@ -14,7 +14,7 @@ On a fresh profile, setup walks through engine installation, optional sources an
 
 - Open Library to import files or a directory. Click a card for its chapters. The reader remembers zoom and reading direction per book. Click either edge or use the arrow keys to turn pages. Home and End jump to the first and last page of a chapter. Use + and − to zoom, 0 to reset, H to toggle controls when allowed, F for fullscreen and Escape to close a panel or return to the book.
 - Sources offers the Suwayomi installation and built-in source extensions. Search queries installed English-language sources. Select individual chapters or enter a range such as `1-12, 15, 20-`.
-- In Settings → Your reader, add a known reader or type a custom name. Edit the dimensions in inches and the screen density, supported formats, firmware and transfer methods. Save commits those changes to the selected reader. In Export select chapters, a preset and an output format. At widths below 1080 logical pixels, switch between Preview, Edit and Send to using the tabs at the top.
+- In Settings → Your reader, add a known reader or type a custom name. Edit the dimensions in inches and the screen density, supported formats, firmware and transfer methods. Save commits those changes to the selected reader. Export opens sample pages if you have no series selected. From Series, click Add to assemble a batch. Select chapters for each series, choose a preset and an output format, and group files by series, chapter or every N chapters. Completed exports appear in Tasks. At widths below 1080 logical pixels, switch between Preview, Edit and Send to using the tabs at the top.
 - Preview follows the converter’s chapter plan, including split pages, webtoon strips and color output. Use the arrows to move between output pages. Compare lets you drag crop edges. In Edit, choose This page, Chapter or Series, then Apply crop. A page crop overrides a chapter or series crop. Conversion settings and applied crops are saved per series. Export can target a folder, a mounted drive or a reader WebDAV address.
 - The fonts are decompressed versions of the Inter and Pixelify Sans subsets under [crates/ui/assets/fonts](../../crates/ui/assets/fonts). Retain both OFL licenses when packaging.
 
@@ -26,7 +26,7 @@ Run the normal suite from the workspace root.
 cargo test --locked -p mangapoint-gpui
 ```
 
-The debug suite includes GPUI interaction tests for setup, reader selection, editing and discarding reader changes, dock navigation and label bounds, typing and submitting a search, and turning pages with the mouse and keyboard. GPUI routes simulated input to its in-process test windows. No display server, GPU, live profile, or source setup is needed for these tests. Use the filter `ui_tests` to run only the UI tests.
+The debug suite includes GPUI interaction tests for setup, reader selection, editing and discarding reader changes, dock navigation and label bounds, typing and submitting a search, turning pages with the mouse and keyboard, selecting series and navigating export previews. GPUI routes simulated input to its in-process test windows. No display server, GPU, live profile, or source setup is needed for these tests. Use the filter `ui_tests` to run only the UI tests.
 
 ### Optional offscreen screenshots on Linux
 
@@ -51,4 +51,4 @@ It checks the screen sequence, sample import, reader pages and export preview. T
 
 ## Remaining migration work
 
-See [the migration plan](../../docs/plans/gpui-desktop.md). The current build is for development. Layout and motion still differ on several screens. It lacks full source management and ranking controls, advanced reader modes and gestures, the full page editor, multi-book planning, full task recovery, update and notification flows, and release packaging. The service serializes long-running jobs. Reading, searching and exporting concurrently still need work. Live extensions, reader delivery, cross-platform rendering and upgrade paths need testing.
+See [the migration plan](../../docs/plans/gpui-desktop.md). The current build is for development. Layout and motion still differ on several screens. It lacks full source management and ranking controls, advanced reader modes and gestures, the full page editor, full task recovery, update and notification flows, and release packaging. The service serializes long-running jobs. Reading, searching and exporting concurrently still need work. Live extensions, reader delivery, cross-platform rendering and upgrade paths need testing.

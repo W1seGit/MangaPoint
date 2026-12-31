@@ -25,6 +25,7 @@ pub mod plan;
 pub mod preview;
 pub mod preview_cache;
 pub mod probe;
+pub mod sample;
 pub mod types;
 
 pub use compose::{export_series, sweep_spool, ExportJob, ExportOutcome, Grouping};

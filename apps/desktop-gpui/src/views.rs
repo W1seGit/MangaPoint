@@ -10,7 +10,12 @@ impl Point {
     fn library(&self, export: bool, cx: &Context<Self>) -> Div {
         let content = col().child(
             wrap()
-                .child(label(if export { "Export" } else { "Library" }))
+                .child(label(if export { "Add series" } else { "Library" }))
+                .when(export, |el| {
+                    el.child(button(cx, "Back to export", false, |s, _| {
+                        s.plan.adding = false
+                    }))
+                })
                 .child(div().flex_1())
                 .child(button(cx, "Import files", true, |s, cx| {
                     s.file_dialog(false, false, cx)
@@ -220,8 +225,7 @@ impl Point {
                         button(cx, action, true, move |s, cx| {
                             cx.stop_propagation();
                             if export {
-                                s.select(open.clone());
-                                s.go(Export)
+                                s.add_series(open.clone());
                             } else if let Some(key) = &key {
                                 s.send(Command::Read(open.clone(), key.clone(), page), "Opening…")
                             }
@@ -232,9 +236,10 @@ impl Point {
                     ),
             )
             .on_click(cx.listener(move |s, _, _, cx| {
-                s.select(id.clone());
                 if export {
-                    s.go(Export)
+                    s.add_series(id.clone())
+                } else {
+                    s.select(id.clone())
                 }
                 cx.notify()
             }))
@@ -312,8 +317,7 @@ impl Point {
                     ))
                 })
                 .child(button(cx, "Export book", false, |s, _| {
-                    s.select(s.book.clone());
-                    s.go(Export)
+                    s.export_only(s.book.clone());
                 }))
                 .child(button(
                     cx,
@@ -515,8 +519,31 @@ impl Point {
                         s.status = "Cancelling…".into()
                     })),
             );
-        } else if !self.busy && self.history.is_empty() && self.queue.is_empty() {
+        } else if !self.busy
+            && self.history.is_empty()
+            && self.queue.is_empty()
+            && self.exports.records.is_empty()
+        {
             v = v.child("No tasks yet")
+        }
+        if !self.exports.records.is_empty() {
+            v = v.child(label("Exports"));
+            for rec in self.exports.records.iter().rev().take(30) {
+                let details = format!(
+                    "{} · {} · {} · {}",
+                    rec.format.to_uppercase(),
+                    quantity(rec.chapters, "chapter"),
+                    quantity(rec.pages, "page"),
+                    rec.target
+                );
+                v = v.child(
+                    col()
+                        .gap_1()
+                        .py_2()
+                        .child(div().text_color(rgb(LIGHT)).child(rec.title.clone()))
+                        .child(div().text_sm().child(details)),
+                );
+            }
         }
         if !self.history.is_empty() {
             v = v.child(
@@ -727,7 +754,7 @@ impl Render for Point {
                     )
                     .child(button(cx, "Dismiss", false, |s, _| s.status.clear()))
             });
-        if self.page == Export && self.db.find(&self.book).is_some() {
+        if self.page == Export && !self.plan.adding {
             self.sync_destination(window, cx);
             self.ensure_preview(cx);
             return root
@@ -740,7 +767,7 @@ impl Render for Point {
                 .child(self.dock(w, cx))
                 .children(notices);
         }
-        if self.page == Library || (self.page == Export && self.db.find(&self.book).is_none()) {
+        if self.page == Library || self.page == Export {
             body = body.child(self.library(self.page == Export, cx));
         } else if self.page == Chapters {
             body = body

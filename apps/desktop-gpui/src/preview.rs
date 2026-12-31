@@ -42,6 +42,7 @@ pub struct Request {
     pub crops: CropOverrides,
     pub draft: Option<CropRect>,
     pub compare: bool,
+    pub sample: bool,
 }
 impl Cache {
     pub fn invalidate(&self) -> u64 {
@@ -58,10 +59,15 @@ impl Cache {
             crops,
             draft,
             compare,
+            sample,
         } = request;
         let cancelled = || generation != self.revision.load(Ordering::Relaxed);
-        ensure!(!files.is_empty(), "No saved pages in this chapter.");
-        let fingerprint = fingerprint_of(&stamp_files(files).map_err(anyhow::Error::msg)?);
+        let fingerprint = if sample {
+            "sample".into()
+        } else {
+            ensure!(!files.is_empty(), "No saved pages in this chapter.");
+            fingerprint_of(&stamp_files(files).map_err(anyhow::Error::msg)?)
+        };
         let shape = shape_options(&opts);
         // Serialize preparations, including those overtaken by a more recent edit.
         let mut cache = self.prepared.lock().unwrap_or_else(|e| e.into_inner());
@@ -73,7 +79,15 @@ impl Cache {
             saved.pages.clone()
         } else {
             *cache = None;
-            let pages = if opts.color {
+            let pages = if sample {
+                // The original drawings use only grays. Keep them in memory and
+                // out of the live library, even while experimenting with crops.
+                let decoded = pipeline::sample::sample_pages()
+                    .iter()
+                    .map(|p| pipeline::decode_page(p))
+                    .collect::<Result<Vec<_>, _>>()?;
+                pipeline::preview::prepare_chapter_owned(decoded, &opts).prepared
+            } else if opts.color {
                 pipeline::prepare_chapter_color(files, &opts, 2)?.prepared
             } else {
                 let mut decoded = Vec::with_capacity(files.len());
@@ -102,7 +116,7 @@ impl Cache {
         let crop = draft
             .or_else(|| crops.effective(&chapter, &key))
             .unwrap_or_default();
-        let (output, source) = if opts.color {
+        let (output, source) = if opts.color && !sample {
             if compare {
                 let draw = pipeline::draw_color_page(
                     &prepared,
@@ -160,6 +174,7 @@ mod tests {
             crops: Default::default(),
             draft: None,
             compare: true,
+            sample: false,
         };
         let first = cache.render(&files, request(0, opts.clone()))?;
         assert_eq!(first.count, 2);

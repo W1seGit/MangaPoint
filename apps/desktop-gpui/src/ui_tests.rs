@@ -302,6 +302,100 @@ fn sample(s: &mut Point, dir: &std::path::Path) {
 }
 
 #[gpui::test]
+fn empty_export_uses_sample_without_writing_to_library(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    click(cx, "dock-Export");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(160));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            assert!(s.export_book().unwrap().is_sample());
+            assert!(s.preview.is_some());
+            assert!(s.db.series.is_empty());
+            assert!(s.export_batch(cx).is_none());
+        })
+    });
+}
+
+#[gpui::test]
+fn multi_series_selection_survives_panel_switches(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let window = cx.windows()[0];
+    cx.simulate_window_resize(window, gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            for name in ["One", "Two"] {
+                s.db.series.push(library::DownloadedSeries {
+                    id: name.into(),
+                    title: name.into(),
+                    chapters: vec![
+                        library::DownloadedChapter {
+                            key: "c1".into(),
+                            pages: 3,
+                            ..Default::default()
+                        },
+                        library::DownloadedChapter {
+                            key: "c2".into(),
+                            pages: 2,
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                });
+            }
+            s.exports.add(library::ExportRecord {
+                series_id: "One".into(),
+                chapter_keys: vec!["c1".into()],
+                ..Default::default()
+            });
+            s.export_only("One".into());
+            s.add_series("Two".into());
+            s.add_series("Two".into());
+            s.plan.grouping = 2;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "panel-0");
+    click(cx, "panel-0");
+    click(cx, "CBZ");
+    click(cx, "plan-item-0");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            assert_eq!(s.book, "One");
+            assert_eq!(s.export_keys.len(), 1);
+            assert!(s.export_keys.contains("c2"));
+            let batch = s.export_batch(cx).unwrap();
+            assert_eq!(batch.books.len(), 2);
+            assert!(
+                batch
+                    .books
+                    .iter()
+                    .all(|b| b.settings.output() == library::OutputFormat::Cbz)
+            );
+            assert_eq!(batch.books[0].chapters.len(), 1);
+            assert_eq!(batch.books[1].chapters.len(), 2);
+            assert_eq!(batch.grouping, pipeline::Grouping::EveryN(10));
+            assert_ne!(s.settings.conversion.output(), library::OutputFormat::Cbz);
+        })
+    });
+    click(cx, "include-series-1");
+    click(cx, "dock-Library");
+    click(cx, "dock-Export");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let batch = s.export_batch(cx).unwrap();
+            assert_eq!(batch.books.len(), 1);
+            assert_eq!(batch.books[0].id, "One");
+        })
+    });
+    click(cx, "remove-series-1");
+    click(cx, "remove-series-0");
+    cx.update(|_, cx| assert!(view.read(cx).export_book().unwrap().is_sample()));
+}
+
+#[gpui::test]
 fn export_preview_navigation_and_comparison(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = app(cx);

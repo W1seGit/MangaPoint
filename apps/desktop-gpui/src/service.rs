@@ -43,7 +43,7 @@ impl Edits {
     }
 }
 pub enum Command {
-    SaveSeries(String, Box<Edits>),
+    SaveSeries(Vec<(String, Edits)>),
     SavePreset(String, library::ConversionSettings),
     SaveQueue(Queue),
     Cover(String),
@@ -55,7 +55,7 @@ pub enum Command {
     Search(String),
     Chapters(search::Cluster),
     Download(String, Vec<ChapterRequest>),
-    Export(Box<Book>, pipeline::ExportTarget, bool),
+    Export(super::export::Batch, pipeline::ExportTarget),
 
     Read(String, String, usize),
     Bookmark(String, String, usize, usize, library::ReaderPrefs),
@@ -73,6 +73,7 @@ pub enum Event {
     Warning(String),
     Cover(String, Vec<u8>),
     Library(LibraryDb),
+    Exports(library::ExportsDb),
     Offers(Vec<sources::Offer>),
     Results(Hits),
     Chapters(String, Vec<ChapterRequest>),
@@ -126,6 +127,9 @@ pub fn run(rx: Receiver<Request>, events: Sender<Event>) -> Result<()> {
         events,
     };
     service.emit(Event::Library(service.db.clone()));
+    service.emit(Event::Exports(
+        JsonFile::new(service.paths.exports_file()).load(),
+    ));
     service.emit(Event::Installed(
         catalog::provision::locate_install(
             &service
@@ -283,14 +287,16 @@ impl Service {
     async fn execute(&mut self, job: Command, flag: &CancelFlag) -> Result<String> {
         let files = files(&self.paths, &self.settings);
         match job {
-            Command::SaveSeries(id, edits) => {
-                let book = self
-                    .db
-                    .series
-                    .iter_mut()
-                    .find(|b| b.id == id)
-                    .context("The book is no longer in the library.")?;
-                edits.apply(book);
+            Command::SaveSeries(changes) => {
+                for (id, edits) in changes {
+                    let book = self
+                        .db
+                        .series
+                        .iter_mut()
+                        .find(|b| b.id == id)
+                        .context("The book is no longer in the library.")?;
+                    edits.apply(book);
+                }
                 JsonFile::new(self.paths.library_file()).save(&self.db)?;
                 Ok(String::new())
             }
@@ -511,44 +517,89 @@ impl Service {
                 }
                 Ok(format!("{title} · {done} chapter(s) downloaded"))
             }
-            Command::Export(book, target, separate) => {
-                let keys = book.chapters.iter().map(|c| c.key.clone()).collect();
-                let mut job = pipeline::ExportJob::new(
-                    *book,
-                    keys,
-                    self.settings.device_profile(),
-                    target,
-                    self.paths.root.join("spool"),
-                );
-                if separate {
-                    job.grouping = pipeline::Grouping::PerChapter;
-                }
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                let events = self.events.clone();
-                let monitor = tokio::spawn(async move {
-                    while let Some(event) = rx.recv().await {
-                        use pipeline::JobEvent::*;
-                        let text = match event {
-                            ChapterStarted { index, total, .. } => {
-                                format!("Converting chapter {} of {total}", index + 1)
-                            }
-                            Writing { file } => format!("Writing {file}"),
-                            Sent { done, total } => {
-                                format!("Sending {}%", done.saturating_mul(100) / total.max(1))
-                            }
-                            Flushing => "Flushing writes…".into(),
-                            _ => continue,
-                        };
-                        let _ = events.try_send(Event::Status(text));
+            Command::Export(batch, target) => {
+                ensure!(!batch.books.is_empty(), "No series selected");
+                let mut pages = 0;
+                let mut written = 0;
+                let history = JsonFile::<library::ExportsDb>::new(self.paths.exports_file());
+                let mut records = history.load();
+                let destination = match &target {
+                    pipeline::ExportTarget::Folder { path } => format!("Folder {}", path.display()),
+                    pipeline::ExportTarget::Device { mount, .. } => {
+                        format!("Reader {}", mount.display())
                     }
-                });
-                let outcome = pipeline::export_series(&files, &job, Some(tx), flag).await;
-                monitor.await?;
-                let out = outcome?;
+                    pipeline::ExportTarget::WebDav { .. } => "Reader over Wi-Fi".into(),
+                };
+                for book in batch.books {
+                    ensure!(!flag.is_cancelled(), "Export cancelled");
+                    let keys = book.chapters.iter().map(|c| c.key.clone()).collect();
+                    let mut job = pipeline::ExportJob::new(
+                        book,
+                        keys,
+                        batch.device.clone(),
+                        target.clone(),
+                        self.paths.root.join("spool"),
+                    );
+                    job.grouping = batch.grouping;
+                    self.status(format!("Exporting {}", job.series.title));
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                    let events = self.events.clone();
+                    let monitor = tokio::spawn(async move {
+                        while let Some(event) = rx.recv().await {
+                            use pipeline::JobEvent::*;
+                            let text = match event {
+                                ChapterStarted { index, total, .. } => {
+                                    format!("Converting chapter {} of {total}", index + 1)
+                                }
+                                Writing { file } => format!("Writing {file}"),
+                                Sent { done, total } => {
+                                    format!("Sending {}%", done.saturating_mul(100) / total.max(1))
+                                }
+                                Flushing => "Flushing writes…".into(),
+                                _ => continue,
+                            };
+                            let _ = events.try_send(Event::Status(text));
+                        }
+                    });
+                    let outcome = pipeline::export_series(&files, &job, Some(tx), flag).await;
+                    monitor.await?;
+                    let out = outcome?;
+                    pages += out.pages;
+                    written += out.files.len();
+                    let series = job.series;
+                    let at = now();
+                    records.add(library::ExportRecord {
+                        id: format!(
+                            "{}-{}",
+                            series.id,
+                            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+                        ),
+                        series_id: series.id,
+                        title: series.title,
+                        chapters: out.chapters,
+                        pages: out.pages,
+                        format: series.settings.output().extension().into(),
+                        files: out
+                            .files
+                            .into_iter()
+                            .map(|f| library::ExportedFileRecord {
+                                path: f.location,
+                                bytes: f.bytes,
+                            })
+                            .collect(),
+                        target: destination.clone(),
+                        preset_id: series.preset_id,
+                        settings: Some(series.settings),
+                        chapter_keys: job.chapter_keys,
+                        at,
+                    });
+                    history.save(&records)?;
+                    self.emit(Event::Exports(records.clone()));
+                }
                 Ok(format!(
                     "Exported {} to {}",
-                    super::quantity(out.pages, "page"),
-                    super::quantity(out.files.len(), "file")
+                    super::quantity(pages, "page"),
+                    super::quantity(written, "file")
                 ))
             }
             Command::Quit => unreachable!(),
@@ -622,7 +673,7 @@ mod tests {
                 left: 0.05,
                 ..Default::default()
             });
-            s.execute(Command::SaveSeries(id.clone(), Box::new(edits)), &flag)
+            s.execute(Command::SaveSeries(vec![(id.clone(), edits)]), &flag)
                 .await?;
             let persisted: LibraryDb = JsonFile::new(s.paths.library_file()).load();
             let saved = persisted.find(&id).unwrap();
@@ -636,9 +687,12 @@ mod tests {
                 std::fs::create_dir_all(&path)?;
                 s.execute(
                     Command::Export(
-                        Box::new(book.clone()),
+                        crate::export::Batch {
+                            books: vec![book.clone()],
+                            device: s.settings.device_profile(),
+                            grouping: pipeline::Grouping::Single,
+                        },
                         pipeline::ExportTarget::Folder { path: path.clone() },
-                        false,
                     ),
                     &flag,
                 )
@@ -652,6 +706,14 @@ mod tests {
             }
             s.execute(Command::Delete(id), &flag).await?;
             assert!(s.db.series.is_empty());
+            let records: library::ExportsDb = JsonFile::new(s.paths.exports_file()).load();
+            assert_eq!(records.records.len(), 4);
+            assert!(
+                records
+                    .records
+                    .iter()
+                    .all(|r| r.pages > 0 && r.chapter_keys.len() == 1)
+            );
             Ok(())
         })
     }

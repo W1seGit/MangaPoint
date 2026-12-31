@@ -5,6 +5,7 @@ mod chapter_rules;
 mod crop;
 mod devices;
 mod dock;
+mod export;
 mod illustrations;
 mod preferences;
 mod preview;
@@ -95,7 +96,9 @@ struct Point {
     zoom: f32,
     rtl: bool,
     confirm: bool,
-    separate: bool,
+    plan: export::Plan,
+    exports: library::ExportsDb,
+    every_n: Entity<InputState>,
     preview: Option<Arc<Image>>,
     crop: library::CropRect,
     sort: bool,
@@ -271,7 +274,9 @@ impl Point {
             zoom: 1.,
             rtl: false,
             confirm: false,
-            separate: false,
+            plan: Default::default(),
+            exports: Default::default(),
+            every_n: cx.new(|cx| InputState::new(window, cx).default_value("10")),
             preview: None,
             crop: Default::default(),
             sort: false,
@@ -294,7 +299,13 @@ impl Point {
                     *slot = Some(Arc::new(Image::from_bytes(fmt, bytes)));
                 }
             }
-            Event::Library(db) => self.db = db,
+            Event::Library(db) => {
+                self.db = db;
+                if self.page == Export && self.export_book().is_none() {
+                    self.open_plan()
+                }
+            }
+            Event::Exports(db) => self.exports = db,
             Event::Queue(q) => self.queue = q,
             Event::Warning(msg) => self.status = msg,
             Event::SavedChapter => {
@@ -399,7 +410,11 @@ impl Point {
         if page != self.page && self.guard_editor(devices::Leave::Page(page)) {
             return;
         }
+        if page == Export && self.page != Export {
+            self.open_plan();
+        }
         if self.page == Export && page != Export {
+            self.park_export();
             self.drag = None;
             self.release_preview();
         }
@@ -461,13 +476,6 @@ impl Point {
     }
     fn select(&mut self, id: String) {
         self.book = id;
-        self.first_preview();
-        self.export_keys.clear();
-        if let Some(b) = self.db.find(&self.book) {
-            self.export_keys
-                .extend(b.chapters.iter().map(|c| c.key.clone()));
-            self.edits = service::Edits::from(b);
-        }
         self.go(Book);
     }
     fn remember(&mut self) {
@@ -513,40 +521,25 @@ impl Point {
             self.status = "Enter the reader URL including http:// or https://".into();
             return;
         }
-        let Some(mut book) = self.db.find(&self.book).cloned() else {
+        let Some(batch) = self.export_batch(cx) else {
             return;
         };
-        book.chapters.retain(|c| self.export_keys.contains(&c.key));
-        if book.chapters.is_empty() {
-            self.status = "Choose chapters to export".into();
-            return;
-        }
-        self.edits.apply(&mut book);
         let target = pipeline::ExportTarget::WebDav {
             base_url: url,
             folder: self.settings.reader_setup().folder,
         };
         self.go(Tasks);
-        self.send(
-            Command::Export(Box::new(book), target, self.separate),
-            "Exporting over Wi-Fi…",
-        );
+        self.send(Command::Export(batch, target), "Exporting over Wi-Fi…");
     }
     fn file_dialog(&mut self, folder: bool, export: bool, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         let job = if export {
-            let Some(mut book) = self.db.find(&self.book).cloned() else {
+            let Some(batch) = self.export_batch(cx) else {
                 return;
             };
-            book.chapters.retain(|c| self.export_keys.contains(&c.key));
-            if book.chapters.is_empty() {
-                self.status = "Choose chapters to export".into();
-                return;
-            }
-            self.edits.apply(&mut book);
-            Some((book, self.separate))
+            Some(batch)
         } else {
             None
         };
@@ -582,7 +575,14 @@ impl Point {
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 if let Some(dest) = paths.first() {
-                    if let Some((book, separate)) = job {
+                    if let Some(batch) = job {
+                        if batch.device != s.settings.device_profile() {
+                            s.status =
+                                "The selected reader changed. Choose the export destination again."
+                                    .into();
+                            cx.notify();
+                            return;
+                        }
                         let target = if usb {
                             s.settings
                                 .update_reader_setup(|r| r.reader_dir = Some(dest.clone()));
@@ -596,10 +596,7 @@ impl Point {
                         };
                         s.save();
                         s.go(Tasks);
-                        s.send(
-                            Command::Export(Box::new(book), target, separate),
-                            "Exporting…",
-                        )
+                        s.send(Command::Export(batch, target), "Exporting…")
                     } else {
                         s.send(Command::Import(paths), "Scanning files…")
                     }
