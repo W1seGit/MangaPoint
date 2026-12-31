@@ -973,6 +973,37 @@ fn empty_export_uses_sample_without_writing_to_library(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn export_uses_the_visible_location_without_a_second_dialog(cx: &mut TestAppContext) {
+    use super::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            sample(s, dir.path());
+            s.settings.export.output_dir = Some(dir.path().join("output"));
+            s.go(Page::Export);
+            s.ui.destination = Some(library::ExportMethod::Usb);
+            s.start_export(cx);
+            assert_eq!(s.page, Page::Export);
+            assert!(s.status.contains("Connect"));
+            s.ui.destination = None;
+            s.start_export(cx);
+            assert_eq!(s.page, Page::Tasks);
+        })
+    });
+    let targets: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|(cmd, _)| match cmd {
+            Command::Export(_, target) => Some(target),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(targets.as_slice(),[pipeline::ExportTarget::Folder{path}] if path==&dir.path().join("output"))
+    );
+}
+#[gpui::test]
 fn resize_export_columns_and_panels(cx: &mut TestAppContext) {
     use gpui::MouseButton::Left;
     let (view, cx) = app(cx);

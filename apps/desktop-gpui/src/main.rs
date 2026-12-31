@@ -594,6 +594,7 @@ impl Point {
         }
         if self.page == Export && page != Export {
             self.end_resize();
+            self.stop_drive_scan();
             self.close_preset_prompt();
             self.park_export();
             self.drag = None;
@@ -690,41 +691,16 @@ impl Point {
             }
         }
     }
-    fn send_wifi(&mut self, cx: &App) {
-        let url = self.wifi.read(cx).value().trim().to_owned();
-        if !url.starts_with("http://") && !url.starts_with("https://") {
-            self.status = "Enter the reader URL including http:// or https://".into();
-            return;
-        }
-        let Some(batch) = self.export_batch(cx) else {
-            return;
-        };
-        let target = pipeline::ExportTarget::WebDav {
-            base_url: url,
-            folder: self.settings.reader_setup().folder,
-        };
-        self.go(Tasks);
-        self.send(Command::Export(batch, target), "Exporting over Wi-Fi…");
-    }
-    fn file_dialog(&mut self, folder: bool, export: bool, cx: &mut Context<Self>) {
+    fn file_dialog(&mut self, folder: bool, mount: bool, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let job = if export {
-            let Some(batch) = self.export_batch(cx) else {
-                return;
-            };
-            Some(batch)
+        self.busy = true;
+        let reader = self.settings.device.clone();
+        let dest = if mount {
+            self.settings.reader_setup().reader_dir
         } else {
             None
-        };
-        self.busy = true;
-        let usb = export && self.ui.destination == Some(library::ExportMethod::Usb);
-        let setup = self.settings.reader_setup();
-        let dest = if usb {
-            setup.reader_dir
-        } else {
-            self.settings.export.output_dir.clone().filter(|_| export)
         };
         cx.spawn(async move |this, cx| {
             let mut picker = rfd::AsyncFileDialog::new();
@@ -750,28 +726,13 @@ impl Point {
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 if let Some(dest) = paths.first() {
-                    if let Some(batch) = job {
-                        if batch.device != s.settings.device_profile() {
-                            s.status =
-                                "The selected reader changed. Choose the export destination again."
-                                    .into();
-                            cx.notify();
-                            return;
-                        }
-                        let target = if usb {
-                            s.settings
-                                .update_reader_setup(|r| r.reader_dir = Some(dest.clone()));
-                            pipeline::ExportTarget::Device {
-                                mount: dest.clone(),
-                                folder: setup.folder,
-                            }
+                    if mount {
+                        if s.settings.device == reader {
+                            s.set_mount(dest.clone());
                         } else {
-                            s.settings.export.output_dir = Some(dest.clone());
-                            pipeline::ExportTarget::Folder { path: dest.clone() }
-                        };
-                        s.save();
-                        s.go(Tasks);
-                        s.send(Command::Export(batch, target), "Exporting…")
+                            s.status =
+                                "The selected reader changed. Choose its drive again.".into();
+                        }
                     } else {
                         s.scan_import(paths)
                     }

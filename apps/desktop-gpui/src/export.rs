@@ -435,11 +435,7 @@ impl Point {
                 true,
                 move |s, cx| {
                     if !disabled {
-                        if s.ui.destination == Some(library::ExportMethod::WiFi) {
-                            s.send_wifi(cx)
-                        } else {
-                            s.file_dialog(true, true, cx)
-                        }
+                        s.start_export(cx);
                     }
                 },
             )

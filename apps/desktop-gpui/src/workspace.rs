@@ -4,6 +4,8 @@ use super::*;
 use scene::*;
 #[path = "conversion.rs"]
 mod conversion;
+#[path = "destination.rs"]
+mod destination;
 #[path = "editor.rs"]
 mod editor;
 #[path = "presets.rs"]
@@ -17,6 +19,7 @@ pub(super) struct Ui {
     pub page: usize,
     editor: editor::Editor,
     split: split::Split,
+    target: destination::Destination,
     controls: conversion::Controls,
     preset_prompt: Option<presets::Prompt>,
     renaming: Option<String>,
@@ -344,8 +347,27 @@ impl Point {
         }
     }
     pub fn sync_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_drives(cx);
         if self.ui.wifi_for.as_ref() != Some(&self.settings.device) {
             let setup = self.settings.reader_setup();
+            if self.ui.target.folder.is_none() {
+                let field = cx.new(|cx| InputState::new(window, cx));
+                for input in [&field, &self.wifi] {
+                    cx.subscribe(input, |s, _, e: &InputEvent, cx| {
+                        if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. })
+                            && s.page == Export
+                        {
+                            s.save_reader_target(cx);
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                }
+                self.ui.target.folder = Some(field);
+            }
+            if let Some(field) = &self.ui.target.folder {
+                field.update(cx, |f, cx| f.set_value(setup.folder, window, cx));
+            }
             self.wifi.update(cx, |field, cx| {
                 field.set_value(setup.wifi_url.unwrap_or_default(), window, cx)
             });
@@ -677,8 +699,6 @@ impl Point {
                 }),
             )
             .flex_1();
-            use library::ExportMethod::{Usb, WiFi};
-            let setup = self.settings.reader_setup();
             let mut readers = col().gap_1().child(
                 button_base(cx, "original-quality", original, |s, _| {
                     s.settings.device = device_profiles::PHONE_ORIGINAL_ID.into();
@@ -736,11 +756,13 @@ impl Point {
             }
             let destination = col()
                 .p_3()
+                .child(div().text_xs().child("Reader"))
                 .child(readers.child(button(cx, "+  New device", false, |s, _| {
                     s.ui.section = 0;
                     s.ui.add_device = true;
                     s.go(Settings);
                 })))
+                .child(self.destination_picker(cx))
                 .when(original, |el| {
                     el.child(section("File format")).child(
                         wrap()
@@ -754,38 +776,6 @@ impl Point {
                     )
                 })
                 .when(!original, |el| el.child(self.output_format(cx)))
-                .child(section("Destination"))
-                .child(
-                    wrap()
-                        .child(button(
-                            cx,
-                            "Folder on this computer",
-                            self.ui.destination.is_none(),
-                            |s, _| s.ui.destination = None,
-                        ))
-                        .when(setup.usb, |el| {
-                            el.child(button(
-                                cx,
-                                "USB",
-                                self.ui.destination == Some(Usb),
-                                |s, _| s.ui.destination = Some(Usb),
-                            ))
-                        })
-                        .when(setup.wifi, |el| {
-                            el.child(button(
-                                cx,
-                                "Wi-Fi",
-                                self.ui.destination == Some(WiFi),
-                                |s, _| s.ui.destination = Some(WiFi),
-                            ))
-                        }),
-                )
-                .when(self.ui.destination == Some(WiFi), |el| {
-                    el.child(Input::new(&self.wifi))
-                })
-                .when(self.ui.destination.is_some(), |el| {
-                    el.child(format!("Folder on reader · {}", setup.folder))
-                })
                 .child(section("Files"))
                 .child(
                     wrap().children(

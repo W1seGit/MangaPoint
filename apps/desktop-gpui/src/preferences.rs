@@ -356,7 +356,7 @@ impl Point {
         }
         self.save()
     }
-    fn pick_storage(&self, export: bool, cx: &mut Context<Self>) {
+    pub fn pick_storage(&self, export: bool, cx: &mut Context<Self>) {
         let dir = if export {
             self.settings
                 .export
