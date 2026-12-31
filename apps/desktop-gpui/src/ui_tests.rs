@@ -12,7 +12,11 @@ fn test_view(window: &mut gpui::Window, cx: &mut gpui::App) -> Entity<Point> {
         setup_step: library::SetupStep::Done,
         ..Default::default()
     };
-    cx.new(|cx| Point::new(window, cx, tx, rx, settings))
+    cx.new(|cx| {
+        let mut point = Point::new(window, cx, tx, rx, settings);
+        point.boot = super::BootState::Ready;
+        point
+    })
 }
 
 fn app(cx: &mut TestAppContext) -> (Entity<Point>, &mut VisualTestContext) {
@@ -77,10 +81,75 @@ fn empty_screens_link_back_to_search_and_wait_only_while_starting(cx: &mut TestA
     assert!(cx.debug_bounds("query").is_none());
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
+            s.handle(super::Event::Boot(super::BootState::Ready), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("query").is_some());
+}
+
+#[gpui::test]
+fn catalog_pending_survives_unrelated_warnings_and_navigation(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(super::Event::Installed(true), cx);
+            s.handle(super::Event::Warning("Trouble writing settings".into()), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("query").is_none());
+    click(cx, "dock-Library");
+    click(cx, "dock-Search");
+    assert!(cx.debug_bounds("query").is_none());
+}
+
+#[gpui::test]
+fn catalog_pending_on_finish_without_a_running_engine(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            setup_fixture(s, SetupStep::Reader);
+            s.handle(super::Event::Installed(false), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "setup-Finish");
+    assert!(cx.debug_bounds("query").is_none());
+    click(cx, "dock-Library");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Library);
+}
+
+#[gpui::test]
+fn catalog_failure_replaces_the_shell_until_retry(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            s.handle(super::Event::Installed(true), cx);
             s.handle(
-                super::Event::InstalledSources(vec![], Default::default()),
+                super::Event::Boot(super::BootState::Failed("Startup failed".into())),
                 cx,
             );
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("dock-Library").is_none());
+    click(cx, "retry-engine");
+    assert!(matches!(
+        rx.try_recv().unwrap().0,
+        super::Command::StartEngine
+    ));
+    assert!(cx.debug_bounds("retry-engine").is_none());
+    assert!(cx.debug_bounds("query").is_none());
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(super::Event::Boot(super::BootState::Ready), cx);
             cx.notify();
         })
     });
@@ -200,6 +269,11 @@ fn setup_fixture(s: &mut Point, step: SetupStep) {
     s.settings.setup_step = step;
     s.setup = super::setup::Setup::new(step);
     s.installed = step != SetupStep::Engine;
+    s.boot = if s.installed {
+        super::BootState::Ready
+    } else {
+        super::BootState::NeedsEngine
+    };
     s.offers = sources::DEFAULTS
         .iter()
         .map(|default| sources::Offer {
@@ -230,6 +304,7 @@ fn setup_preserves_progress_and_device_defaults(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
             s.installed = true;
+            s.boot = super::BootState::Ready;
             cx.notify()
         })
     });

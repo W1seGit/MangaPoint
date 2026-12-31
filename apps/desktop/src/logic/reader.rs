@@ -8,7 +8,9 @@ use library::{
 };
 pub use mangapoint_ui::logic::reader::*;
 
-pub use library::reading::{default_direction, export_rtl};
+pub use library::reading::export_rtl;
+#[cfg(test)]
+use library::reading::default_direction;
 #[cfg(test)]
 use library::{DownloadedSeries, PageDirection, ReadProgress, SeriesInfo};
 

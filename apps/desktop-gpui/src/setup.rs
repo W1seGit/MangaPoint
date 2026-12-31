@@ -33,7 +33,6 @@ pub fn load_settings(paths: &library::AppPaths) -> library::Settings {
 pub struct Setup {
     pub step: SetupStep,
     slide: Option<(SetupStep, Instant)>,
-    pub percent: Option<u8>,
     pub highlight: usize,
     pub picker_focused: bool,
     added: Option<Instant>,
@@ -46,7 +45,6 @@ impl Setup {
         Self {
             step,
             slide: None,
-            percent: None,
             highlight: 0,
             picker_focused: false,
             added: None,
@@ -125,7 +123,7 @@ impl Point {
         let previous = self.setup.step;
         if self.busy
             || self.setup.slide.is_some()
-            || (previous == Engine && (!self.installed || !forward))
+            || (previous == Engine && (self.boot != BootState::Ready || !forward))
             || previous == Done
         {
             return;
@@ -163,11 +161,11 @@ impl Point {
 
     fn engine_step(&self, cx: &Context<Self>) -> Div {
         let mut body = step_body().max_w(px(1184.)).gap_1();
-        if self.busy {
+        if let BootState::Starting { message, percent } = &self.boot {
             body = body
                 .child(heading("Getting the engine ready"))
-                .child(help(self.status.clone()));
-            if let Some(percent) = self.setup.percent {
+                .child(help(message.clone()));
+            if let Some(percent) = *percent {
                 body = body.child(
                     div()
                         .w(px(320.))
@@ -188,15 +186,14 @@ impl Point {
                 help("This only happens once. You can leave the window open and come back.")
                     .text_sm(),
             )
-        } else if self.installed {
+        } else if self.boot == BootState::Ready {
             body.child(heading("The engine is ready"))
                 .child(help("Nothing more to install."))
         } else {
             body.child(heading("Install the catalog engine"))
              .child(help("MangaPoint finds manga and downloads chapters through a helper program, the catalog engine (Suwayomi). Searching and downloading cannot work without it. It is a one-time 340 MB download from GitHub, kept in MangaPoint’s own folder, that only runs while the app is open.").max_w(px(480.)))
              .child(action(cx,"Install the engine","download",true,|s,_|{
-                 s.setup.percent=None;
-                 s.send(Command::StartEngine,"Preparing…")
+                 s.start_engine()
              }))
         }
     }
@@ -455,7 +452,7 @@ impl Point {
             }));
         }
         nav = nav.child(div().flex_1());
-        if step != Engine || self.installed {
+        if step != Engine || self.boot == BootState::Ready {
             let end = step == SetupStep::Reader;
             nav = nav.child(action(
                 cx,

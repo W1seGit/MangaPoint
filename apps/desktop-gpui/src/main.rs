@@ -18,6 +18,7 @@ mod wording;
 mod crop;
 mod devices;
 mod dock;
+mod engine;
 mod export;
 mod illustrations;
 mod imports;
@@ -55,6 +56,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
 };
 use library::{LibraryDb, OutputFormat};
+use mangapoint_desktop_core::BootState;
 use pipeline::{CancelFlag, ChapterRequest};
 use service::{Command, Event, Request};
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Instant};
@@ -89,7 +91,7 @@ struct Point {
     preset_name: Entity<InputState>,
     presets: library::PresetsDb,
     installed: bool,
-    starting_catalog: bool,
+    boot: BootState,
     filter: Entity<InputState>,
     device_query: Entity<InputState>,
     shelf: shelf::Shelf,
@@ -335,7 +337,10 @@ impl Point {
             preset_name,
             presets: Default::default(),
             installed: false,
-            starting_catalog: false,
+            boot: BootState::Starting {
+                message: "Preparing…".into(),
+                percent: None,
+            },
             device_query,
             filter,
             shelf: Default::default(),
@@ -431,7 +436,6 @@ impl Point {
             Event::Layout(layout) => self.restore_layout(layout),
             Event::Speeds(speeds) => self.speeds = speeds,
             Event::Warning(msg) => {
-                self.starting_catalog = false;
                 self.status = msg;
             }
             Event::DownloadProgress(event) => {
@@ -466,24 +470,31 @@ impl Point {
                     self.progress.done += 1;
                 }
             }
-            Event::Installed(ready) => {
-                self.installed = ready;
-                if ready && !self.setup.active() {
-                    self.starting_catalog = true;
-                    self.refresh_search_sources();
-                }
-                if ready && !self.busy && self.setup.step == library::SetupStep::Engine {
-                    self.installed = false;
-                    self.send(Command::StartEngine, "Starting Suwayomi…");
-                } else if self.setup.step == library::SetupStep::Sources && !self.busy {
-                    if ready {
+            Event::Installed(installed) => {
+                self.installed = installed;
+                self.boot = if installed {
+                    BootState::Starting {
+                        message: "Preparing…".into(),
+                        percent: None,
+                    }
+                } else {
+                    BootState::NeedsEngine
+                };
+            }
+            Event::Boot(phase) => {
+                self.boot = phase;
+                if self.boot == BootState::Ready {
+                    self.installed = true;
+                    if self.setup.step == library::SetupStep::Sources && !self.busy {
                         self.send(Command::Sources(None), "Loading sources…");
                     } else {
-                        self.setup.step = library::SetupStep::Engine;
+                        self.refresh_search_sources();
+                    }
+                    if !self.setup.active() {
+                        self.start_next();
                     }
                 }
             }
-            Event::EngineProgress(percent) => self.setup.percent = percent,
             Event::Presets(presets) => self.presets = presets,
             Event::SourceList(items) => self.manager.installed = items,
             Event::Store(ext, stores) => self.manager.receive(ext, stores, cx),
@@ -506,16 +517,9 @@ impl Point {
                 self.refresh_search_sources();
             }
             Event::InstalledSources(sources, health) => {
-                if self.starting_catalog && !self.setup.active() {
-                    self.start_next();
-                }
-                self.starting_catalog = false;
                 self.finder.sources = sources;
                 self.finder.health = health;
                 self.finder.reorder();
-                if self.status == "Starting Suwayomi…" && !self.busy {
-                    self.status.clear();
-                }
             }
             Event::Search(generation, update) => self.update_search(generation, update, cx),
             Event::Chapters(generation, result) => {
@@ -650,6 +654,21 @@ impl Point {
             self.status.clear();
         }
     }
+    fn start_engine(&mut self) {
+        self.boot = BootState::Starting {
+            message: "Preparing…".into(),
+            percent: None,
+        };
+        if self
+            .tx
+            .try_send((Command::StartEngine, CancelFlag::new()))
+            .is_err()
+        {
+            self.boot = BootState::Failed(
+                "Could not reach the catalog service. Please restart MangaPoint.".into(),
+            );
+        }
+    }
     fn send(&mut self, job: Command, msg: &str) {
         if self.downloading
             && let Command::Read(id, key) = job
@@ -757,6 +776,19 @@ fn init_ui(cx: &mut App) {
     scene::load_fonts(cx);
 }
 fn main() {
+    // Take ownership before opening a window or reading any mutable state.
+    let _instance = match mangapoint_desktop_core::acquire_instance_lock(service::paths().root()) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("MangaPoint: {error}");
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("MangaPoint")
+                .set_description(error.to_string())
+                .show();
+            return;
+        }
+    };
     let (tx, rx) = async_channel::unbounded();
     let (events, updates) = async_channel::unbounded();
     let worker_tx = tx.downgrade();

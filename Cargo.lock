@@ -5511,6 +5511,7 @@ dependencies = [
  "futures-util",
  "image",
  "library",
+ "mangapoint-desktop-core",
  "mangapoint-ui",
  "notify-rust",
  "pipeline",
@@ -5521,12 +5522,22 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "sources",
- "sysinfo 0.39.6",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "web-engine",
  "winresource",
+]
+
+[[package]]
+name = "mangapoint-desktop-core"
+version = "2.0.0"
+dependencies = [
+ "catalog",
+ "library",
+ "sysinfo 0.39.6",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -5545,6 +5556,7 @@ dependencies = [
  "gpui_renderer_wgpu",
  "image",
  "library",
+ "mangapoint-desktop-core",
  "notify-rust",
  "pipeline",
  "rfd",

@@ -187,17 +187,107 @@ impl Point {
             self.started.elapsed().as_secs_f32()
         }
     }
-    pub fn engine_starting(&self) -> Div {
+    fn engine_meter(&self) -> Div {
         let phase = (self.started.elapsed().as_secs_f32() / 1.1).fract();
         let advance = if self.settings.animations == library::Animations::Clean {
             ease(phase, [0.42, 0., 0.58, 1.])
         } else {
             0.5
         };
-        let message = if self.status.is_empty() {
-            "Starting the catalog engine…"
-        } else {
-            self.status.as_str()
+        let progress = match self.boot {
+            BootState::Starting { percent, .. } => percent,
+            _ => None,
+        };
+        div()
+            .w_full()
+            .h(px(6.))
+            .rounded_full()
+            .overflow_hidden()
+            .bg(rgb(THIRD))
+            .child(
+                div()
+                    .h_full()
+                    .bg(rgb(INK))
+                    .relative()
+                    .w(relative(progress.map_or(0.35, |p| f32::from(p) / 100.)))
+                    .when(progress.is_none(), |bar| {
+                        bar.left(relative(1.35 * advance - 0.35))
+                    }),
+            )
+    }
+
+    pub fn engine_screen(&self, cx: &Context<Self>) -> Div {
+        let title = |text: &'static str| {
+            div()
+                .font_family(PIXEL)
+                .text_color(rgb(0xffffff))
+                .text_size(px(27.55))
+                .line_height(px(33.))
+                .mb(px(4.))
+                .child(text)
+        };
+        let mut body = col()
+            .w(px(420.))
+            .max_w_full()
+            .items_center()
+            .gap_0()
+            .p(px(30.))
+            .text_center()
+            .line_height(px(21.))
+            .text_color(rgb(0x817f7f));
+        match &self.boot {
+            BootState::Failed(message) => {
+                body = body
+                    .child(title("Something went wrong"))
+                    .child(
+                        div()
+                            .w_full()
+                            .rounded(px(13.))
+                            .my(px(10.))
+                            .px(px(15.))
+                            .py(px(11.))
+                            .border_1()
+                            .border_color(rgba(0xf0787866))
+                            .bg(rgba(0xf078781a))
+                            .text_color(rgb(0xf07878))
+                            .child(message.clone()),
+                    )
+                    .child(
+                        button_base(cx, "retry-engine", true, |s, _| s.start_engine())
+                            .debug_selector(|| "retry-engine".into())
+                            .child("Try again"),
+                    );
+            }
+            BootState::Starting { message, .. } => {
+                body = body.child(illustrations::walker(self.sprite_time(), 360.))
+                    .child(title("MangaPoint"))
+                    .child(div().mb(px(10.)).child(message.clone()))
+                    .child(self.engine_meter().mt(px(18.)))
+                    .child(div().mt(px(16.)).mb(px(10.)).text_size(px(12.47)).line_height(px(18.))
+                        .child("The first start downloads the catalog engine (about 340 MB). This only happens once."));
+            }
+            _ => unreachable!("the shell or onboarding displays other startup states"),
+        }
+        col()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .font_family("Inter")
+            .text_size(px(14.5))
+            .bg(rgb(BG))
+            .child(
+                div()
+                    .id("engine-screen")
+                    .max_h_full()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+    }
+
+    pub fn engine_starting(&self) -> Div {
+        let message = match &self.boot {
+            BootState::Starting { message, .. } => message.as_str(),
+            _ => "Starting the catalog engine…",
         };
         col()
             .size_full()
@@ -213,23 +303,11 @@ impl Point {
             )
             .child(div().text_color(rgb(0x817f7f)).child(message.to_owned()))
             .child(
-                div()
+                self.engine_meter()
                     .w(px(360.))
                     .max_w(relative(0.7))
-                    .h(px(6.))
                     .mt(px(10.))
-                    .mb(px(8.))
-                    .rounded_full()
-                    .overflow_hidden()
-                    .bg(rgb(THIRD))
-                    .child(
-                        div()
-                            .h_full()
-                            .bg(rgb(INK))
-                            .relative()
-                            .w(relative(0.35))
-                            .left(relative(1.35 * advance - 0.35)),
-                    ),
+                    .mb(px(8.)),
             )
             .child(
                 div()

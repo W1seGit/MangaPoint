@@ -7,6 +7,7 @@ license = "MIT"
 repository = "https://github.com/W1seGit/MangaPoint"
 
 [dependencies]
+mangapoint-desktop-core = { path = "../../crates/desktop-core" }
 dioxus = { version = "0.7", features = ["desktop"] }
 catalog = { path = "../../crates/catalog" }
 library = { path = "../../crates/library" }
@@ -25,7 +26,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 base64 = "0.23"
 sha2 = "0.11"
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 rfd = "0.17"
 notify-rust = "4"
 serde = { version = "1", features = ["derive"] }

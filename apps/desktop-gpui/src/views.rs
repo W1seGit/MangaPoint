@@ -213,6 +213,19 @@ impl Render for Point {
         let w = f32::from(size.width);
         self.library_width = w - 72.;
         let h = f32::from(size.height);
+        if matches!(self.boot, BootState::Failed(_)) {
+            self.sprite_timer = None;
+            return self.engine_screen(cx);
+        }
+        if !self.setup.active()
+            && !self.installed
+            && matches!(self.boot, BootState::Starting { .. })
+        {
+            if self.settings.animations == library::Animations::Clean {
+                window.request_animation_frame();
+            }
+            return self.engine_screen(cx);
+        }
         if self.setup.active() {
             self.schedule_sprite(cx);
             return self.onboarding(w, h, window, cx);
@@ -227,7 +240,7 @@ impl Render for Point {
         }
         if self.settings.animations == library::Animations::Clean
             && ((self.page == Tasks && self.tasks_empty())
-                || (self.page == Search && self.starting_catalog))
+                || (matches!(self.page, Search | Sources) && self.boot != BootState::Ready))
         {
             window.request_animation_frame();
         }
@@ -343,7 +356,7 @@ impl Render for Point {
             .px(px(36.))
             .pt(px(28.))
             .pb(px(96.));
-        let notices = (!(self.page == Search && self.starting_catalog)
+        let notices = (!(self.page == Search && self.boot != BootState::Ready)
             && !self.review.active()
             && !self.manager.showing()
             && !self.status.is_empty()
@@ -399,7 +412,7 @@ impl Render for Point {
         } else if matches!(self.page, Book | Chapters) {
             self.sync_table(window, cx);
             body = body.child(self.series_view(w, h, cx));
-        } else if self.page == Search && self.starting_catalog {
+        } else if self.page == Search && self.boot != BootState::Ready {
             body = body.child(self.engine_starting());
         } else if self.page == Search {
             body = body.child(self.search_bar(idle, w, h, cx));

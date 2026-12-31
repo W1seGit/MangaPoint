@@ -182,10 +182,8 @@ impl Point {
         }
     }
     pub fn sources_view(&self, cx: &Context<Self>) -> Div {
-        if !self.installed {
-            return col().child(label("Sources")).child("MangaPoint uses Suwayomi to search for and download chapters. The one-time installation downloads about 340 MB. You can also read and convert local books.")
-                .child(row().flex_wrap().child(button(cx,"Install the engine",true,|s,_|s.send(Command::Sources(None),"Loading sources…")))
-                    .child(button(cx,"Open Library",false,|s,_|s.go(Library))));
+        if self.boot != BootState::Ready {
+            return self.engine_starting();
         }
         let m = &self.manager;
         let mut list = col().child(

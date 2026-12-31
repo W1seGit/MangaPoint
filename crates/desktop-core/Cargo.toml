@@ -1,0 +1,12 @@
+[package]
+name = "mangapoint-desktop-core"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+
+[dependencies]
+catalog = { path = "../catalog" }
+library = { path = "../library" }
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+tokio = { version = "1", features = ["macros", "time"] }
+tracing = "0.1"

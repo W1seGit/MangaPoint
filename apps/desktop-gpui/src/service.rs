@@ -1,9 +1,10 @@
 //! A single owner serializes writes to the native profile. No catalog, conversion,
 //! or library I/O runs on the window thread.
+use super::engine::Engine;
 use super::{catalog_search, import_rules, imports::Reviewed, quantity};
 use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender};
-use catalog::{RunningServer, ServerConfig, SuwayomiClient};
+use catalog::SuwayomiClient;
 use library::{AppPaths, JsonFile, LibraryDb, LibraryFiles, Settings, SourceState};
 use pipeline::{CancelFlag, ChapterRequest, import};
 use std::{
@@ -81,7 +82,7 @@ pub enum Command {
 pub enum Event {
     Presets(library::PresetsDb),
     Installed(bool),
-    EngineProgress(Option<u8>),
+    Boot(super::BootState),
     Queue(DownloadQueue),
     Layout(super::workspace::Layout),
     Speeds(library::SpeedDb),
@@ -195,7 +196,7 @@ struct Service {
     paths: AppPaths,
     db: LibraryDb,
     settings: Settings,
-    server: Option<RunningServer>,
+    engine: Option<Engine>,
     events: Sender<Event>,
 }
 pub fn run(
@@ -213,21 +214,12 @@ pub fn run(
         db: JsonFile::new(paths.library_file()).load(),
         settings: JsonFile::new(paths.settings_file()).load(),
         paths,
-        server: None,
+        engine: None,
         events,
     };
     service.emit(Event::Library(service.db.clone()));
     service.emit(Event::Exports(
         JsonFile::new(service.paths.exports_file()).load(),
-    ));
-    service.emit(Event::Installed(
-        catalog::provision::locate_install(
-            &service
-                .paths
-                .suwayomi_dir()
-                .join(format!("suwayomi-{}", catalog::release::VERSION_TAG)),
-        )
-        .is_ok(),
     ));
     service.emit(Event::Presets(
         JsonFile::new(service.paths.presets_file()).load(),
@@ -244,6 +236,11 @@ pub fn run(
         .enable_all()
         .build()?
         .block_on(tokio::task::LocalSet::new().run_until(async move {
+            service.engine = Some(Engine::new(
+                service.paths.clone(),
+                &service.settings,
+                service.events.clone(),
+            ));
             let mut active: Option<CancelFlag> = None;
             let mut closing = false;
             let mut write_error = None;
@@ -277,6 +274,7 @@ pub fn run(
                         | Command::SaveSeries(..)
                         | Command::SavePresets(..)
                         | Command::Retest(_)
+                        | Command::StartEngine
                         | Command::Discover
                         | Command::Search(..)
                         | Command::Details(..)
@@ -306,8 +304,8 @@ pub fn run(
                     service.emit(Event::Warning(error.to_string()))
                 }
             }
-            if let Some(server) = service.server.take() {
-                let _ = server.stop().await;
+            if let Some(engine) = service.engine.take() {
+                engine.stop().await;
             }
         }));
     Ok(())
@@ -349,49 +347,15 @@ impl Service {
         self.emit(Event::Library(self.db.clone()));
         Ok(())
     }
+    fn connected(&self) -> Option<SuwayomiClient> {
+        self.engine.as_ref()?.current()
+    }
     async fn client(&mut self) -> Result<SuwayomiClient> {
-        if self.server.as_mut().is_some_and(|s| s.has_exited()) {
-            self.server = None;
-        }
-        if self.server.is_none() {
-            self.status("Starting Suwayomi…");
-            let mut last = None;
-            let install = catalog::provision(
-                &self.paths.suwayomi_dir(),
-                &catalog::release::current_asset()?,
-                |progress| {
-                    use catalog::provision::Progress::*;
-                    let (text, percent) = match progress {
-                        Downloading { done, total } => {
-                            let pct = total
-                                .filter(|&n| n > 0)
-                                .map(|n| (done.saturating_mul(100) / n).min(100) as u8);
-                            let mb = done / 1048576;
-                            if last == Some((mb, pct)) {
-                                return;
-                            }
-                            last = Some((mb, pct));
-                            (format!("Downloading Suwayomi · {mb} MB"), pct)
-                        }
-                        Verifying => ("Verifying the download…".into(), None),
-                        Extracting => ("Unpacking Suwayomi…".into(), None),
-                        Done => ("Starting Suwayomi…".into(), None),
-                    };
-                    self.emit(Event::EngineProgress(percent));
-                    self.status(&text);
-                },
-            )
-            .await?;
-            self.server = Some(
-                RunningServer::start(&ServerConfig {
-                    install,
-                    data_dir: self.paths.server_data_dir(),
-                    browser_support: self.settings.browser_support,
-                })
-                .await?,
-            );
-        }
-        Ok(self.server.as_ref().unwrap().client.clone())
+        self.engine
+            .as_mut()
+            .context("Catalog is unavailable")?
+            .client()
+            .await
     }
     fn series_defaults(&self) -> (library::ConversionSettings, Option<String>) {
         let presets = JsonFile::<library::PresetsDb>::new(self.paths.presets_file()).load();
@@ -648,8 +612,7 @@ impl Service {
                 Ok(String::new())
             }
             Command::Cover(url) => {
-                if let Some(server) = &self.server {
-                    let client = server.client.clone();
+                if let Some(client) = self.connected() {
                     let events = self.events.clone();
                     static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(5);
                     tokio::spawn(async move {
@@ -685,8 +648,8 @@ impl Service {
                 JsonFile::new(self.paths.settings_file()).save(&s)?;
                 let restart = self.settings.browser_support != s.browser_support;
                 self.settings = *s;
-                if restart && let Some(server) = self.server.take() {
-                    server.stop().await?;
+                if restart && let Some(engine) = &self.engine {
+                    engine.start(self.settings.browser_support);
                 }
                 Ok(String::new())
             }
@@ -783,20 +746,22 @@ impl Service {
                 .into())
             }
             Command::StartEngine => {
-                self.client().await?;
-                self.emit(Event::Installed(true));
+                self.engine
+                    .as_ref()
+                    .context("Catalog is unavailable")?
+                    .start(self.settings.browser_support);
                 Ok(String::new())
             }
             Command::FinishSources => {
                 let file = JsonFile::<SourceState>::new(self.paths.sources_file());
                 let mut state = file.load();
-                if let Some(server) = &self.server
+                if let Some(client) = self.connected()
                     && state
                         .choices
                         .values()
                         .any(|c| *c == library::Choice::Install)
                 {
-                    sources::SourceManager::new(&server.client).finish_onboarding(&mut state);
+                    sources::SourceManager::new(&client).finish_onboarding(&mut state);
                     file.save(&state)?;
                 }
                 Ok(String::new())
@@ -919,10 +884,9 @@ impl Service {
                 if !existing {
                     self.status(format!("Added {title} to your library."))
                 }
-                if let Some(server) = &self.server
+                if let Some(client) = self.connected()
                     && self.db.find(&id).is_some_and(|b| b.info.is_none())
                 {
-                    let client = server.client.clone();
                     let worker = self.worker.clone();
                     tokio::spawn(async move {
                         if let Some((info, cover)) =
@@ -1149,7 +1113,7 @@ mod tests {
             db: Default::default(),
             settings: Default::default(),
             events: async_channel::unbounded().0,
-            server: None,
+            engine: None,
         };
         let files = files(&s.paths, &s.settings);
         let id = library::series_id("Book");
@@ -1238,7 +1202,7 @@ mod tests {
             db: Default::default(),
             settings: Default::default(),
             events: async_channel::unbounded().0,
-            server: None,
+            engine: None,
         };
         let rt = tokio::runtime::Builder::new_current_thread().build()?;
         let flag = CancelFlag::new();
@@ -1298,7 +1262,7 @@ mod tests {
             db: Default::default(),
             settings: Default::default(),
             events,
-            server: None,
+            engine: None,
         };
         let flag = CancelFlag::new();
         let mut scan = s.scan(std::slice::from_ref(&folder), None, &flag);

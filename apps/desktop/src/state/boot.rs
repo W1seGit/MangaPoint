@@ -4,19 +4,7 @@ use catalog::SuwayomiClient;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// The steps within an open series.
-#[derive(Clone, PartialEq, Debug)]
-pub enum BootState {
-    Starting {
-        message: String,
-        percent: Option<u8>,
-    },
-    Ready,
-    /// The first run: the catalog engine is not on this computer, and nothing is
-    /// downloaded until the user says so.
-    NeedsEngine,
-    Failed(String),
-}
+pub use mangapoint_desktop_core::BootState;
 
 /// The running catalog server.
 #[derive(Clone)]
@@ -36,7 +24,10 @@ pub enum UpdatePhase {
     /// The installer is running and this program is about to close.
     Replacing,
     /// The file was opened or shown; what to do next.
-    Handed { path: String, command: Option<String> },
+    Handed {
+        path: String,
+        command: Option<String>,
+    },
     /// It did not work; this says why.
     Failed(String),
 }
