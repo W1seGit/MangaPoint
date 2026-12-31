@@ -476,6 +476,82 @@ fn online_series(s: &mut Point, cx: &mut gpui::Context<Point>) {
 }
 
 #[gpui::test]
+fn dock_restores_the_open_series_until_its_origin_is_clicked_again(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    click(cx, "dock-Library");
+    cx.update(|_, cx| view.update(cx, online_series));
+    cx.run_until_parked();
+    let label = cx.debug_bounds("dock-label").unwrap();
+    assert!(
+        (label.center().x - cx.debug_bounds("dock-Library").unwrap().center().x).abs() <= px(1.)
+    );
+    click(cx, "dock-Export");
+    click(cx, "dock-Library");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Chapters);
+        assert_eq!(s.picked.len(), 5);
+        assert_eq!(s.book, library::series_id("North"));
+    });
+    click(cx, "dock-Library");
+    click(cx, "dock-Settings");
+    click(cx, "dock-Library");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Library);
+}
+
+fn export_in_progress(s: &mut Point, cx: &mut gpui::Context<Point>) {
+    use super::Event;
+    use pipeline::JobEvent;
+    s.busy = true;
+    s.cancellable = true;
+    s.handle(Event::ExportStarted("north".into(), "North".into(), 2), cx);
+    s.handle(
+        Event::ExportProgress(JobEvent::ChapterStarted {
+            index: 0,
+            total: 2,
+            name: "One".into(),
+        }),
+        cx,
+    );
+    s.handle(
+        Event::ExportProgress(JobEvent::PageDone {
+            chapter_index: 0,
+            done: 3,
+            total: 4,
+        }),
+        cx,
+    );
+    assert_eq!(s.progress.fraction(), 0.375);
+    cx.notify();
+}
+
+#[gpui::test]
+fn running_export_chip_opens_tasks_and_tracks_pauses(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| view.update(cx, export_in_progress));
+    cx.run_until_parked();
+    let chip = cx.debug_bounds("task-chip").unwrap();
+    assert!(chip.left() > cx.debug_bounds("dock-Export").unwrap().right());
+    assert!(cx.debug_bounds("task-fill").unwrap().size.width > px(0.));
+    click(cx, "task-chip");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Tasks);
+    assert!(cx.debug_bounds("task-chip").is_none());
+    click(cx, "pause-export");
+    assert!(cx.update(|_, cx| view.read(cx).flag.is_paused()));
+    click(cx, "pause-export");
+    assert!(!cx.update(|_, cx| view.read(cx).flag.is_paused()));
+    click(cx, "dock-Library");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(super::Event::Finished(Ok("Done".into())), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-chip").is_none());
+}
+
+#[gpui::test]
 fn one_source_shows_unavailable_and_excludes_queued_and_saved(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     cx.update(|_, cx| view.update(cx, online_series));
@@ -1124,13 +1200,23 @@ fn offscreen_screenshots() -> anyhow::Result<()> {
             );
             image.save(output.path().join(format!("{width}-{page:?}.png")))?;
             if page == Page::Chapters {
-                cx.update(|cx| view.update(cx, online_series));
+                cx.update(|cx| {
+                    view.update(cx, |s, cx| {
+                        online_series(s, cx);
+                        export_in_progress(s, cx);
+                    })
+                });
                 for _ in 0..2 {
                     cx.run_until_parked();
                     cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
                 }
                 cx.capture_screenshot(window.into())?
                     .save(output.path().join(format!("{width}-Selection.png")))?;
+                cx.update(|cx| {
+                    view.update(cx, |s, cx| {
+                        s.handle(super::Event::Finished(Ok(String::new())), cx);
+                    })
+                });
             }
             if page == Page::Library {
                 let _rx = cx.update(|cx| view.update(cx, scan_fixture));

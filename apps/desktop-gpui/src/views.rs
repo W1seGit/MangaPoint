@@ -330,26 +330,27 @@ impl Render for Point {
         let notices = (!self.review.active()
             && !self.manager.showing()
             && !self.status.is_empty()
-            && !(self.page == Tasks && self.busy && self.cancellable))
-            .then(|| {
-                row()
-                    .absolute()
-                    .bottom(px(92.))
-                    .right(px(24.))
-                    .max_w(px((w - 48.).min(570.)))
-                    .rounded_xl()
-                    .shadow_lg()
-                    .bg(rgb(THIRD))
-                    .px_4()
-                    .py_2()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_color(rgb(LIGHT))
-                            .child(self.status.clone()),
-                    )
-                    .child(button(cx, "Dismiss", false, |s, _| s.status.clear()))
-            });
+            && !(self.page == Tasks && self.busy && self.cancellable)
+            && !(w >= 834. && (self.downloading || self.progress.export.is_some())))
+        .then(|| {
+            row()
+                .absolute()
+                .bottom(px(92.))
+                .right(px(24.))
+                .max_w(px((w - 48.).min(570.)))
+                .rounded_xl()
+                .shadow_lg()
+                .bg(rgb(THIRD))
+                .px_4()
+                .py_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(rgb(LIGHT))
+                        .child(self.status.clone()),
+                )
+                .child(button(cx, "Dismiss", false, |s, _| s.status.clear()))
+        });
         if self.page == Export && !self.plan.adding {
             self.sync_destination(window, cx);
             self.ensure_preview(cx);

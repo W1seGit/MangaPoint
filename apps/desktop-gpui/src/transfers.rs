@@ -7,6 +7,8 @@ use std::{collections::BTreeMap, time::Duration};
 
 #[derive(Default)]
 pub struct Progress {
+    pub export: Option<(String, String)>,
+    pub writing: bool,
     pub total: usize,
     pub done: usize,
     pub active: BTreeMap<usize, (String, usize, usize)>,
@@ -20,6 +22,25 @@ impl Progress {
             started: Some(Instant::now()),
             ..Default::default()
         };
+    }
+    pub fn note_export(&mut self, event: JobEvent, status: &mut String) {
+        match &event {
+            JobEvent::ChapterStarted { index, total, .. } => {
+                self.writing = false;
+                *status = format!("Converting chapter {} of {total}", index + 1)
+            }
+            JobEvent::ChapterDone { .. } => self.done += 1,
+            JobEvent::Writing { file } => {
+                self.writing = true;
+                *status = format!("Writing {file}")
+            }
+            JobEvent::Sent { done, total } => {
+                *status = format!("Sending {}%", done.saturating_mul(100) / (*total).max(1))
+            }
+            JobEvent::Flushing => *status = "Flushing writes…".into(),
+            _ => {}
+        }
+        self.note(event)
     }
     pub fn note(&mut self, event: JobEvent) {
         match event {
@@ -50,6 +71,33 @@ impl Progress {
             .map(|(_, done, total)| *done as f32 / (*total).max(1) as f32)
             .sum();
         ((self.done as f32 + partial) / self.total.max(1) as f32).clamp(0., 1.)
+    }
+}
+
+/// Limit page updates while preserving chapter, completion and failure events.
+#[derive(Default)]
+pub struct PageThrottle(std::collections::HashMap<usize, Instant>);
+impl PageThrottle {
+    pub fn show(&mut self, event: &JobEvent) -> bool {
+        if let JobEvent::PageDone {
+            chapter_index,
+            done,
+            total,
+        } = event
+        {
+            if done == total {
+                self.0.remove(chapter_index);
+            } else if self
+                .0
+                .get(chapter_index)
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(50))
+            {
+                return false;
+            } else {
+                self.0.insert(*chapter_index, Instant::now());
+            }
+        }
+        true
     }
 }
 
@@ -138,31 +186,17 @@ impl<C: catalog::Catalog> Transfer<C> {
             &self.flag,
         );
         let monitor = async {
-            let mut last = std::collections::HashMap::<usize, Instant>::new();
+            let mut limit = PageThrottle::default();
             while let Some(event) = rx.recv().await {
-                match event {
-                    JobEvent::ChapterSaved { chapter } => {
-                        let _ = self.worker.try_send((
-                            Command::StoreChapter(self.title.clone(), chapter),
-                            self.flag.clone(),
-                        ));
-                        continue;
-                    }
-                    JobEvent::PageDone {
-                        chapter_index,
-                        done,
-                        total,
-                    } => {
-                        if done != total
-                            && last
-                                .get(&chapter_index)
-                                .is_some_and(|at| at.elapsed() < Duration::from_millis(50))
-                        {
-                            continue;
-                        }
-                        last.insert(chapter_index, Instant::now());
-                    }
-                    _ => {}
+                if let JobEvent::ChapterSaved { chapter } = event {
+                    let _ = self.worker.try_send((
+                        Command::StoreChapter(self.title.clone(), chapter),
+                        self.flag.clone(),
+                    ));
+                    continue;
+                }
+                if !limit.show(&event) {
+                    continue;
                 }
                 let _ = self.events.try_send(Event::DownloadProgress(event));
             }

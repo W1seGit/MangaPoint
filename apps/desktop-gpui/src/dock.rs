@@ -13,10 +13,9 @@ const ITEMS: [(Page, &str); 5] = [
     (Tasks, "Tasks"),
     (Settings, "Settings"),
 ];
-fn owner(page: Page) -> Page {
+pub fn owner(page: Page, origin: Page) -> Page {
     match page {
-        Book => Library,
-        Chapters => Search,
+        Book | Chapters => origin,
         Sources => Settings,
         p => p,
     }
@@ -50,7 +49,33 @@ impl Hover {
     }
 }
 #[derive(Default)]
+struct Fill {
+    from: f32,
+    target: f32,
+    changed: Option<Instant>,
+}
+impl Fill {
+    fn value(&self) -> f32 {
+        self.changed.map_or(self.target, |at| {
+            self.from + (self.target - self.from) * ease(at.elapsed().as_secs_f32() / 0.4, FADE)
+        })
+    }
+    fn update(&mut self, target: f32) -> bool {
+        if self.target != target {
+            self.from = self.value();
+            self.target = target;
+            self.changed = Some(Instant::now());
+        }
+        self.changed
+            .is_some_and(|t| t.elapsed().as_secs_f32() < 0.4)
+    }
+}
+#[derive(Default)]
 pub(super) struct Motion {
+    badge: Option<Instant>,
+    chip: Option<Instant>,
+    fill: Fill,
+    push: [Hover; 5],
     mounted: Option<Instant>,
     selected: Option<(Page, Instant)>,
     leaving: Option<(Page, Instant)>,
@@ -63,8 +88,8 @@ impl Motion {
     pub fn change(&mut self, from: Page, to: Page) {
         self.leaving = None;
         self.cards.clear();
-        if owner(from) != owner(to) {
-            self.selected = Some((owner(from), Instant::now()));
+        if from != to {
+            self.selected = Some((from, Instant::now()));
         }
         if to == Reader {
             self.hover = Default::default();
@@ -143,6 +168,13 @@ impl Point {
             self.ui.section = 0;
             self.ui.add_device = false;
         }
+        if !matches!(self.page, Book | Chapters)
+            && target == self.series.origin
+            && let Some((page, _)) = self.series.workspace.as_ref()
+        {
+            self.go(*page);
+            return;
+        }
         self.go(target);
     }
     pub fn tick(&mut self, window: &mut Window) {
@@ -162,6 +194,34 @@ impl Point {
             .elapsed()
             .as_secs_f32();
         let full = self.settings.animations == library::Animations::Clean;
+        if self.queue.is_empty() {
+            m.badge = None;
+        } else {
+            m.badge.get_or_insert_with(Instant::now);
+        }
+        let active = (self.progress.export.is_some() || self.downloading)
+            && self.page != Tasks
+            && self.library_width >= 762.;
+        let filling = if active {
+            if m.chip.is_none() {
+                m.chip = Some(Instant::now());
+                m.fill = Fill {
+                    target: self.progress.fraction(),
+                    ..Default::default()
+                };
+            }
+            m.fill.update(self.progress.fraction())
+        } else {
+            m.chip = None;
+            false
+        };
+        let mut pressing = false;
+        for (i, push) in m.push.iter_mut().enumerate() {
+            push.set(m.pressed == Some(i));
+            pressing |= push
+                .changed
+                .is_some_and(|t| t.elapsed().as_secs_f32() < 0.18);
+        }
         m.cards.retain(|_, v| {
             v.over
                 || v.changed
@@ -174,6 +234,12 @@ impl Point {
         if m.leaving.is_some()
             || (full
                 && (moving
+                    || pressing
+                    || filling
+                    || m.badge.is_some_and(|t| t.elapsed().as_secs_f32() < 0.3)
+                    || m.chip.is_some_and(|t| t.elapsed().as_secs_f32() < 0.3)
+                    || m.selected
+                        .is_some_and(|(_, t)| t.elapsed().as_secs_f32() < 0.44)
                     || age < 0.66
                     || self.time()
                         < match self.page {
@@ -288,6 +354,135 @@ impl Point {
     pub fn pressed(&self, i: usize) -> bool {
         self.motion.pressed == Some(i)
     }
+    fn task_chip(&self, viewport: f32, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        // Reserve both groups of icons and the gap to the centre dock.
+        let width = (viewport * 0.5 - 337.).min(220.);
+        if self.page == Tasks || width < 80. {
+            return None;
+        }
+        let progress = &self.progress;
+        let (id, title, verb) = if let Some((id, title)) = &progress.export {
+            (
+                id.clone(),
+                title,
+                if progress.writing {
+                    "Writing"
+                } else {
+                    "Exporting"
+                },
+            )
+        } else if self.downloading {
+            let (title, _) = self.queue.first()?;
+            (library::series_id(title), title, "Downloading")
+        } else {
+            return None;
+        };
+        let paused = self.flag.is_paused();
+        let verb = if paused { "Paused" } else { verb };
+        let caption = if progress.total == 0 || width < 145. {
+            verb.to_owned()
+        } else {
+            format!("{verb} · {} of {}", progress.done, progress.total)
+        };
+        let animated = self.settings.animations == library::Animations::Clean;
+        let entry = if animated {
+            self.motion.chip.map_or(1., |t| {
+                ease(t.elapsed().as_secs_f32() / 0.3, [0.34, 1.4, 0.64, 1.])
+            })
+        } else {
+            1.
+        };
+        let fill = if animated {
+            self.motion.fill.value()
+        } else {
+            progress.fraction()
+        };
+        let scale = 0.4 + 0.6 * entry;
+        let content = col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(6. * scale))
+            .child(
+                col()
+                    .gap_0()
+                    .child(
+                        div()
+                            .text_size(px(13. * scale))
+                            .line_height(px(16. * scale))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11. * scale))
+                            .line_height(px(14. * scale))
+                            .opacity(0.7)
+                            .truncate()
+                            .child(caption),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(rgba(0xffffff1f))
+                    .child(
+                        div()
+                            .debug_selector(|| "task-fill".into())
+                            .h_full()
+                            .w(relative(fill))
+                            .rounded_full()
+                            .bg(rgb(INK))
+                            .opacity(if paused { 0.5 } else { 1. }),
+                    ),
+            );
+        Some(
+            row()
+                .id("running")
+                .debug_selector(|| "task-chip".into())
+                .cursor_pointer()
+                .w(px(width))
+                .h(px(50.))
+                .justify_center()
+                .opacity(entry.min(1.))
+                .hover(|el| el.text_color(rgb(0xfff2ea)))
+                .child(
+                    row()
+                        .w(px(width * scale))
+                        .when(width >= 180., |r| {
+                            let has_cover = self
+                                .db
+                                .find(&id)
+                                .and_then(|b| b.info.as_ref())
+                                .is_some_and(|i| i.has_cover);
+                            r.child(
+                                div()
+                                    .w(px(30. * scale))
+                                    .h(px(44. * scale))
+                                    .rounded(px(6.))
+                                    .bg(rgb(SUB))
+                                    .overflow_hidden()
+                                    .when(has_cover, |v| {
+                                        v.child(
+                                            img(service::files(&service::paths(), &self.settings)
+                                                .cover_path(&id))
+                                            .size_full()
+                                            .object_fit(ObjectFit::Cover)
+                                            .rounded(px(6.)),
+                                        )
+                                    }),
+                            )
+                        })
+                        .child(content),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.pick(Tasks);
+                    cx.notify()
+                })),
+        )
+    }
     pub fn dock(&self, w: f32, cx: &Context<Self>) -> Div {
         let full = self.settings.animations == library::Animations::Clean;
         let age = if full {
@@ -330,24 +525,7 @@ impl Point {
                 .bottom(px((entry - 1.) * 80.));
             if side {
                 dock = dock.absolute().right_0();
-                if w >= 1130.
-                    && self.downloading
-                    && let Some((title, _)) = self.queue.first()
-                {
-                    dock = dock.child(
-                        col()
-                            .gap_0()
-                            .w(px(220.))
-                            .id("running")
-                            .cursor_pointer()
-                            .child(div().truncate().child(title.clone()))
-                            .child(div().truncate().text_xs().child(self.status.clone()))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.pick(Tasks);
-                                cx.notify()
-                            })),
-                    );
-                }
+                dock = dock.children(self.task_chip(w, cx));
             } else {
                 dock = dock.rounded_tr(px(40.)).border_r_1();
             }
@@ -356,11 +534,17 @@ impl Point {
                 .enumerate()
                 .filter(|(i, _)| (*i >= 3) == side)
             {
-                let on = owner(self.page) == page;
+                let on = owner(self.page, self.series.origin) == page;
                 let hover = if on { 0. } else { self.hover_scale(i) };
-                let press = !on && self.pressed(i);
+                let press = if on {
+                    0.
+                } else if full {
+                    self.motion.push[i].value()
+                } else {
+                    f32::from(self.pressed(i))
+                };
                 let pop = if on { ease(elapsed / 0.4, POP) } else { 1. };
-                let scale = if press { 0.94 } else { 1. + 0.12 * hover };
+                let scale = 1. + 0.12 * hover * (1. - press) - 0.06 * press;
                 let size = 32. * scale * (0.4 + 0.6 * pop);
                 let fade = ease(elapsed / 0.3, FADE);
                 let bg = if on {
@@ -379,7 +563,7 @@ impl Point {
                     .rounded_full()
                     .bg(rgba(INK << 8 | (255. * bg) as u32))
                     .when(!on, |e| e.cursor_pointer());
-                let y = if press { 0. } else { -3. * hover };
+                let y = -3. * hover * (1. - press);
                 let tint = rgb(INK)
                     .blend(rgba(LIGHT << 8 | (255. * hover) as u32))
                     .blend(rgba(DARK << 8 | (255. * bg) as u32));
@@ -428,20 +612,31 @@ impl Point {
                 }
                 if page == Tasks && !self.queue.is_empty() {
                     let (ink, paper) = if on { (INK, DARK) } else { (DARK, INK) };
+                    let pop = if full {
+                        self.motion
+                            .badge
+                            .map_or(1., |t| ease(t.elapsed().as_secs_f32() / 0.3, POP))
+                    } else {
+                        1.
+                    };
+                    let k = (0.4 + 0.6 * pop) * scale;
                     item = item.child(
                         div()
+                            .debug_selector(|| "dock-badge".into())
                             .absolute()
-                            .top(px(-9.))
-                            .right(px(-11.))
+                            .opacity(pop.min(1.))
+                            .top(px(1.5 - 10.5 * k + y))
+                            .right(px(3.5 - 14.5 * k))
                             .bg(rgb(paper))
                             .text_color(rgb(ink))
                             .border_2()
                             .border_color(rgb(ink))
                             .rounded_full()
-                            .min_w(px(21.))
-                            .px_1()
-                            .line_height(px(17.))
-                            .text_size(px(11.))
+                            .min_w(px(29. * k))
+                            .px(px(4. * k))
+                            .line_height(px(17. * k))
+                            .text_size(px(11. * k))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_center()
                             .child(self.queue.len().to_string()),
                     );
@@ -485,13 +680,14 @@ mod tests {
     }
     #[test]
     fn child_screens_keep_their_dock_selection() {
-        assert_eq!(owner(Book), Library);
-        assert_eq!(owner(Chapters), Search);
-        assert_eq!(owner(Sources), Settings);
+        assert_eq!(owner(Book, Library), Library);
+        assert_eq!(owner(Chapters, Library), Library);
+        assert_eq!(owner(Chapters, Search), Search);
+        assert_eq!(owner(Sources, Search), Settings);
         let mut m = Motion::default();
-        m.change(Library, Book);
+        m.change(Library, owner(Book, Library));
         assert!(m.selected.is_none());
-        m.change(Book, Export);
+        m.change(owner(Book, Library), Export);
         assert_eq!(m.selected.unwrap().0, Library);
     }
 }

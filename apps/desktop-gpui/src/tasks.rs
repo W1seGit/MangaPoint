@@ -198,14 +198,31 @@ impl Point {
             );
         }
         if self.busy && self.cancellable && !self.downloading {
-            body = body.child(
-                row()
-                    .child(div().flex_1().truncate().child(self.status.clone()))
-                    .child(button(cx, "Cancel", false, |s, _| {
-                        s.flag.cancel();
-                        s.status = "Cancelling…".into()
-                    })),
-            );
+            body = body
+                .when_some(self.progress.export.as_ref(), |v, (_, title)| {
+                    v.child(
+                        col()
+                            .gap_2()
+                            .child(heading("Exporting"))
+                            .child(div().truncate().child(title.clone()))
+                            .child(meter(self.progress.fraction())),
+                    )
+                })
+                .child(
+                    row()
+                        .child(div().flex_1().truncate().child(self.status.clone()))
+                        .when(self.progress.export.is_some(), |r| {
+                            r.child(
+                                self.pause_button("pause-export", cx)
+                                    .debug_selector(|| "pause-export".into()),
+                            )
+                        })
+                        .child(button(cx, "Cancel", false, |s, _| {
+                            s.flag.cancel();
+                            s.flag.resume();
+                            s.status = "Cancelling…".into()
+                        })),
+                );
         } else if pending == 0 {
             body = body.child(
                 div()

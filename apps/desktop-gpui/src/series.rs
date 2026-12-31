@@ -36,7 +36,8 @@ pub struct Table {
     filter: Entity<InputState>,
     sort: (SortKey, bool),
     scroll: UniformListScrollHandle,
-    origin: Page,
+    pub origin: Page,
+    pub workspace: Option<(Page, String)>,
     reset: bool,
     expanded: bool,
     anchor: Option<usize>,
@@ -72,6 +73,7 @@ impl Table {
             sort: (SortKey::Number, true),
             scroll: UniformListScrollHandle::new(),
             origin: Library,
+            workspace: None,
             reset: true,
             expanded: false,
             anchor: None,
@@ -110,13 +112,14 @@ impl Point {
         self.series.loading = false;
         self.series.warning.clear();
         self.series.origin = match self.page {
-            Search => Search,
+            Search if page == Chapters => Search,
             Book | Chapters => self.series.origin,
             _ => Library,
         };
         if page == Chapters {
             self.book = library::series_id(&title)
         }
+        self.series.workspace = Some((page, self.book.clone()));
         self.title = title;
         self.chapter_sources = sources;
         self.series.sort = (SortKey::Number, true);

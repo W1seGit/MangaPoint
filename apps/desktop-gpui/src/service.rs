@@ -86,6 +86,8 @@ pub enum Event {
     Speeds(library::SpeedDb),
     SavedChapter(String),
     DownloadProgress(pipeline::JobEvent),
+    ExportStarted(String, String, usize),
+    ExportProgress(pipeline::JobEvent),
     Warning(String),
     Cover(String, Vec<u8>),
     Scanned(import::ScanResult),
@@ -1013,24 +1015,28 @@ impl Service {
                             job.series.info.as_ref(),
                         ),
                     });
-                    self.status(format!("Exporting {}", job.series.title));
+                    self.emit(Event::ExportStarted(
+                        job.series.id.clone(),
+                        job.series.title.clone(),
+                        job.series.chapters.len(),
+                    ));
                     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
                     let events = self.events.clone();
                     let monitor = tokio::spawn(async move {
+                        let mut limit = super::transfers::PageThrottle::default();
+                        let mut sent = None;
                         while let Some(event) = rx.recv().await {
-                            use pipeline::JobEvent::*;
-                            let text = match event {
-                                ChapterStarted { index, total, .. } => {
-                                    format!("Converting chapter {} of {total}", index + 1)
+                            if !limit.show(&event) {
+                                continue;
+                            }
+                            if let pipeline::JobEvent::Sent { done, total } = &event {
+                                let percent = done.saturating_mul(100) / (*total).max(1);
+                                if sent == Some(percent) {
+                                    continue;
                                 }
-                                Writing { file } => format!("Writing {file}"),
-                                Sent { done, total } => {
-                                    format!("Sending {}%", done.saturating_mul(100) / total.max(1))
-                                }
-                                Flushing => "Flushing writes…".into(),
-                                _ => continue,
-                            };
-                            let _ = events.try_send(Event::Status(text));
+                                sent = Some(percent);
+                            }
+                            let _ = events.try_send(Event::ExportProgress(event));
                         }
                     });
                     let outcome = pipeline::export_series(&files, &job, Some(tx), flag).await;

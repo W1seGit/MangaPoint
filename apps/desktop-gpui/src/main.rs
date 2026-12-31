@@ -402,6 +402,13 @@ impl Point {
             Event::LibraryFolder(path) => cx.open_with_system(&path),
             Event::Library(db) => {
                 self.shelf.invalidate();
+                if let Some((_, id)) = &self.series.workspace
+                    && self.db.find(id).is_some()
+                    && db.find(id).is_none()
+                {
+                    self.series.workspace = None;
+                    self.series.generation += 1;
+                }
                 self.db = db;
                 self.refresh_saved_chapters();
                 if self.page == Export && self.export_book().is_none() {
@@ -417,6 +424,12 @@ impl Point {
             Event::Speeds(speeds) => self.speeds = speeds,
             Event::Warning(msg) => self.status = msg,
             Event::DownloadProgress(event) => self.progress.note(event),
+            Event::ExportStarted(id, title, total) => {
+                self.status = format!("Exporting {title}");
+                self.progress.begin(total);
+                self.progress.export = Some((id, title));
+            }
+            Event::ExportProgress(event) => self.progress.note_export(event, &mut self.status),
             Event::SavedChapter(key) => {
                 transfers::acknowledge(&mut self.queue, &key);
                 self.progress.done += 1;
@@ -517,6 +530,7 @@ impl Point {
             Event::Pages(id, key, pages, edges) => self.open_strip(id, key, pages, edges),
             Event::Status(msg) => self.status = msg,
             Event::Finished(result) => {
+                self.progress.export = None;
                 self.busy = false;
                 self.cancellable = false;
                 self.review.finish(&result);
@@ -581,7 +595,13 @@ impl Point {
             self.close_task_dialog();
             self.shelf.reset();
         }
-        self.motion.change(self.page, page);
+        let origin = self.series.origin;
+        self.motion
+            .change(dock::owner(self.page, origin), dock::owner(page, origin));
+        if matches!(self.page, Book | Chapters) && page == origin {
+            self.series.workspace = None;
+            self.series.generation += 1;
+        }
         self.focus_reader_on_entry = page == Reader && self.page != Reader;
         if self.focus_reader_on_entry {
             self.strip.back = self.page;
@@ -589,6 +609,14 @@ impl Point {
         if self.page == Reader && page != Reader {
             self.flush_reader();
             self.strip.close();
+        }
+        // Export and Reader have their own active book. Restore the open table
+        // only after their edits and reading position have been saved.
+        if matches!(page, Book | Chapters)
+            && let Some((_, id)) = &self.series.workspace
+        {
+            self.book.clone_from(id);
+            self.refresh_saved_chapters();
         }
         self.page = page;
         self.ui.reader_options = false;
