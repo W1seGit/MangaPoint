@@ -209,7 +209,9 @@ impl Point {
 }
 impl Render for Point {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = self.render_page(window, cx);
+        let content = self
+            .render_page(window, cx)
+            .children(self.toast_host(window, cx));
         if let Some(dialog) = self
             .close_dialog(window, cx)
             .or_else(|| self.drive_confirmation(cx))
@@ -377,31 +379,6 @@ impl Point {
             .px(px(36.))
             .pt(px(28.))
             .pb(px(96.));
-        let notices = (!(self.page == Search && self.boot != BootState::Ready)
-            && !self.review.active()
-            && !self.manager.showing()
-            && !self.status.is_empty()
-            && !(self.page == Tasks && self.busy && self.cancellable)
-            && !(w >= 834. && (self.downloading || self.delivery.active())))
-        .then(|| {
-            row()
-                .absolute()
-                .bottom(px(92.))
-                .right(px(24.))
-                .max_w(px((w - 48.).min(570.)))
-                .rounded_xl()
-                .shadow_lg()
-                .bg(rgb(THIRD))
-                .px_4()
-                .py_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_color(rgb(LIGHT))
-                        .child(self.status.clone()),
-                )
-                .child(button(cx, "Dismiss", false, |s, _| s.status.clear()))
-        });
         if self.page == Export && !self.plan.adding {
             self.sync_destination(window, cx);
             self.sync_preset_name(window, cx);
@@ -417,7 +394,6 @@ impl Point {
                         .child(self.export_view(w, h, cx)),
                 )
                 .child(self.dock(w, cx))
-                .children(notices)
                 .children(self.editor_overview(cx))
                 .children(self.preset_prompt(cx));
         }
@@ -473,7 +449,6 @@ impl Point {
             })
             .child(self.dock(w, cx))
             .children(self.reader_prompt(cx))
-            .children(notices)
             .when(
                 self.page == Library && !self.shelf.selected.is_empty(),
                 |root| root.child(self.selected_bar(cx)),

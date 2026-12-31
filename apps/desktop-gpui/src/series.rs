@@ -200,7 +200,7 @@ impl Point {
                 self.picked = selected.into_iter().collect();
                 self.status.clear()
             }
-            Err(msg) => self.status = msg,
+            Err(msg) => self.problem(msg),
         }
     }
     fn toggle_chapter(&mut self, row: usize, shift: bool) {
@@ -471,7 +471,7 @@ impl Point {
             requests = pipeline::apply_choice(requests, &self.series.choice, &[]).requests;
         }
         if requests.is_empty() {
-            self.status = "No new chapters to download.".into();
+            self.success("No new chapters to download.");
             return;
         }
         self.keep_result(

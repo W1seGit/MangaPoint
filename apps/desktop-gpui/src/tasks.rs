@@ -45,7 +45,6 @@ fn cover(path: PathBuf, w: f32) -> impl IntoElement {
 impl Point {
     pub fn tasks_empty(&self) -> bool {
         self.queue.batches.is_empty()
-            && self.history.is_empty()
             && self.exports.records.is_empty()
             && !self.downloading
             && !self.cancellable
@@ -474,12 +473,6 @@ impl Point {
                         .child(icon("x", INK, 16.)),
                     ),
             );
-        }
-        if !self.history.is_empty() {
-            body = body.child(heading("Recent activity").mt_6());
-            for entry in &self.history {
-                body = body.child(div().py_1().child(entry.clone()))
-            }
         }
         body
     }

@@ -383,7 +383,7 @@ impl Point {
                                 Command::Extensions(Action::Add(valid)),
                                 "Adding extension store…",
                             ),
-                            Err(err) => s.status = err.to_string(),
+                            Err(err) => s.problem(err.to_string()),
                         }
                     })),
             )

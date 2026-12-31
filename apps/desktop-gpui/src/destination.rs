@@ -125,7 +125,7 @@ impl Point {
             },
             Some(Usb) => {
                 let Some(mount) = setup.reader_dir.filter(|_| self.ui.target.present) else {
-                    self.status = "Connect the reader or choose its drive first.".into();
+                    self.warn("Connect the reader or choose its drive first.");
                     return;
                 };
                 ExportTarget::Device {
@@ -136,7 +136,7 @@ impl Point {
             Some(WiFi) => {
                 let url = setup.wifi_url.unwrap_or_default();
                 if !url.starts_with("http://") && !url.starts_with("https://") {
-                    self.status = "Enter the reader URL including http:// or https://".into();
+                    self.warn("Enter the reader URL including http:// or https://");
                     return;
                 }
                 ExportTarget::WebDav {

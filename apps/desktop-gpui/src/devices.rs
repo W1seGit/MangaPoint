@@ -217,11 +217,11 @@ impl Point {
         match apply_reader(&mut self.settings, &e.draft) {
             Ok(()) => {
                 self.reader_changed();
-                self.status = "Reader saved.".into();
+                self.success("Reader saved.");
                 true
             }
             Err(error) => {
-                self.status = error.to_string();
+                self.problem(error.to_string());
                 false
             }
         }

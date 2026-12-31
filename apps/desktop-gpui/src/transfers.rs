@@ -204,19 +204,16 @@ impl<C: catalog::Catalog> Transfer<C> {
         };
         let (result, ()) = futures_util::future::join(task, monitor).await;
         let result = result.map_err(anyhow::Error::from).map(|out| {
+            let bytes = out.chapters.iter().map(|c| c.bytes).sum();
+            let mut summary = format!(
+                "Downloaded {}, {}",
+                quantity(out.chapters.len(), "chapter"),
+                wording::human_bytes(bytes)
+            );
             if !out.skipped.is_empty() {
-                return format!(
-                    "{} · {} downloaded, {} failed",
-                    self.title,
-                    quantity(out.chapters.len(), "chapter"),
-                    out.skipped.len()
-                );
+                summary.push_str(&format!("; {} could not be downloaded", out.skipped.len()));
             }
-            format!(
-                "{} · {} downloaded",
-                self.title,
-                quantity(out.chapters.len(), "chapter")
-            )
+            summary
         });
         let _ = self
             .worker
@@ -308,7 +305,10 @@ impl Point {
         let mut skipped = b.skipped.clone();
         let mut failed = b.failed.clone();
         let (status, summary) = if self.flag.is_cancelled() && b.progress.stopping && !b.pausing {
-            (BatchStatus::Cancelled, "Download cancelled".into())
+            (
+                BatchStatus::Cancelled,
+                "Cancelled. Chapters that finished are kept.".into(),
+            )
         } else {
             match result {
                 Ok(summary) => (BatchStatus::Done, summary),
@@ -324,7 +324,11 @@ impl Point {
                 }
             }
         };
-        self.status = summary.clone();
+        if status == BatchStatus::Done {
+            self.success(format!("{}: {}", b.title, summary.to_lowercase()));
+        } else {
+            self.status = summary.clone();
+        }
         self.queue.finish(id, status, summary, skipped, failed);
         self.queue.set_stats(
             id,

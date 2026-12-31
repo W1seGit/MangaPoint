@@ -152,7 +152,7 @@ impl Point {
                 self.export_keys = keys;
                 self.status.clear();
             }
-            Err(msg) => self.status = msg,
+            Err(msg) => self.problem(msg),
         }
     }
     pub fn first_preview(&mut self) {

@@ -100,6 +100,7 @@ pub enum Event {
     ExportStarted(String, String, usize),
     ExportProgress(pipeline::JobEvent),
     Warning(String),
+    Success(String),
     Cover(String, Vec<u8>),
     Scanned(import::ScanResult),
     ImportProgress(usize),
@@ -328,7 +329,7 @@ pub fn run(
                     }
                 } else if deleting {
                     match result {
-                        Ok(message) => service.status(message),
+                        Ok(message) => service.emit(Event::Success(message)),
                         Err(e) => service.emit(Event::Warning(format!("{e:#}"))),
                     }
                 } else if start && result.is_ok() {
@@ -938,7 +939,7 @@ impl Service {
                 }
                 self.save()?;
                 if !existing {
-                    self.status(format!("Added {title} to your library."))
+                    self.emit(Event::Success(format!("Added {title} to your library.")))
                 }
                 if let Some(client) = self.connected()
                     && self.db.find(&id).is_some_and(|b| b.info.is_none())

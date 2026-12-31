@@ -29,7 +29,7 @@ impl Point {
         if self.delivery.flag.is_some()
             || (matches!(command, Command::Export(..)) && self.delivery.active())
         {
-            self.status = "An export is already waiting. Resume or remove it in Tasks.".into();
+            self.warn("An export is already waiting. Resume or remove it in Tasks.");
             return;
         }
         let flag = CancelFlag::new();
@@ -39,19 +39,15 @@ impl Point {
             self.delivery.changed = None;
             self.status.clear();
         } else {
-            self.status = "Service unavailable".into();
+            self.problem("Service unavailable");
         }
     }
 
     pub fn finish_export(&mut self, result: anyhow::Result<String>) {
         self.delivery.flag = None;
         self.delivery.progress = Default::default();
-        self.delivery.message = result.unwrap_or_else(|e| format!("{e:#}"));
-        self.status.clone_from(&self.delivery.message);
-        if !self.status.is_empty() {
-            self.history.insert(0, self.status.clone());
-            self.history.truncate(60);
-        }
+        self.completed(result);
+        self.delivery.message.clone_from(&self.status);
     }
 
     fn toggle_delivery(&mut self) {

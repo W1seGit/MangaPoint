@@ -19,7 +19,7 @@ impl Point {
             ))
             .is_err()
         {
-            self.status = "Could not save presets. Service unavailable.".into();
+            self.problem("Could not save presets. Service unavailable.");
         }
     }
     pub fn create_preset(&mut self, name: &str, settings: ConversionSettings, select: bool) {
@@ -30,10 +30,10 @@ impl Point {
                     self.edits.preset = Some(id);
                     self.save_edits();
                 } else {
-                    self.status = "Preset saved".into();
+                    self.success(format!("Saved \"{name}\" to your presets."));
                 }
             }
-            Err(e) => self.status = e.to_string(),
+            Err(e) => self.problem(e.to_string()),
         }
     }
 
@@ -78,7 +78,7 @@ impl Point {
         }
         match self.presets.rename(id, name) {
             Ok(()) => self.persist_presets(),
-            Err(e) => self.status = e.to_string(),
+            Err(e) => self.problem(e.to_string()),
         }
         self.ui.renaming = None;
     }
@@ -94,13 +94,13 @@ impl Point {
             }
             Some(Prompt::Save(id, _)) => {
                 if let Err(e) = self.presets.overwrite(&id, self.edits.conversion.clone()) {
-                    self.status = e.to_string();
+                    self.problem(e.to_string());
                     return;
                 }
             }
             Some(Prompt::Delete(id, _)) => {
                 if let Err(e) = self.presets.delete(&id) {
-                    self.status = e.to_string();
+                    self.problem(e.to_string());
                     return;
                 }
                 if self.edits.preset.as_ref() == Some(&id) {

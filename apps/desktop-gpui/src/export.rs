@@ -219,8 +219,7 @@ impl Point {
     }
     pub fn export_batch(&mut self, cx: &App) -> Option<Batch> {
         if self.delivery.active() {
-            self.status =
-                "Something is already running. Wait for it to finish, or cancel it.".into();
+            self.warn("Something is already running. Wait for it to finish, or cancel it.");
             return None;
         }
         self.park_export();
@@ -230,7 +229,7 @@ impl Point {
             _ => match self.every_n.read(cx).value().trim().parse::<usize>() {
                 Ok(n) if n > 0 => Grouping::EveryN(n),
                 _ => {
-                    self.status = "Enter the number of chapters per file, at least 1.".into();
+                    self.warn("Enter the number of chapters per file, at least 1.");
                     return None;
                 }
             },
@@ -250,7 +249,7 @@ impl Point {
             books.push(book);
         }
         if books.is_empty() {
-            self.status = "Choose chapters to export".into();
+            self.warn("Choose chapters to export");
             return None;
         }
         Some(Batch {

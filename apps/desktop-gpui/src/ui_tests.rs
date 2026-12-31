@@ -64,6 +64,86 @@ fn dock_navigation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn notifications_stack_across_pages_deduplicate_and_expand_on_hover(cx: &mut TestAppContext) {
+    use super::Event;
+    use std::time::Duration;
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(Event::Finished(Ok("Saved".into())), cx);
+            s.handle(Event::Warning("Check disk space".into()), cx);
+            s.handle(Event::Warning("Check disk space".into()), cx);
+            s.handle(Event::Finished(Err(anyhow::anyhow!("Read failed"))), cx);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "dock-Library");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    // A visual test has no compositor to deliver the requested frame.
+    cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+    cx.run_until_parked();
+    let newest = cx
+        .debug_bounds("toast-4")
+        .expect("error stays visible after navigating");
+    assert_eq!(newest.size, gpui::size(px(380.), px(76.)));
+    assert!(cx.debug_bounds("toast-2").is_none());
+    assert_eq!(
+        cx.debug_bounds("toast-3").unwrap().bottom(),
+        newest.bottom() - px(9.)
+    );
+    cx.update(|w, cx| w.simulate_mouse_move(newest.center(), cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(12));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("toast-1").unwrap().bottom(),
+        newest.bottom() - px(172.)
+    );
+    click(cx, "close-toast-3");
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toast-3").is_none());
+    assert!(cx.debug_bounds("toast-4").is_some());
+    cx.update(|w, cx| w.simulate_mouse_move(gpui::point(px(20.), px(20.)), cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toast-4").is_none());
+    assert!(cx.debug_bounds("toast-1").is_none());
+}
+
+#[gpui::test]
+fn notification_lifetimes_and_pending_states_are_distinct(cx: &mut TestAppContext) {
+    use super::Event;
+    use std::time::Duration;
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(Event::Status("Checking…".into()), cx);
+            s.handle(Event::Finished(Ok("Saved".into())), cx);
+            s.handle(Event::Warning("Warning".into()), cx);
+            s.handle(Event::Finished(Err(anyhow::anyhow!("Error"))), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(4500));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toast-1").is_none());
+    assert!(cx.debug_bounds("toast-2").is_some());
+    assert!(cx.debug_bounds("toast-3").is_some());
+    assert!(cx.debug_bounds("toast-4").is_none());
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toast-2").is_none());
+    assert!(cx.debug_bounds("toast-3").is_some());
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toast-3").is_none());
+}
+
+#[gpui::test]
 fn empty_screens_link_back_to_search_and_wait_only_while_starting(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     for page in ["dock-Library", "dock-Tasks"] {

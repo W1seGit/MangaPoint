@@ -348,3 +348,9 @@ pub fn magnifier(ms: u64, animate: bool, width: f32) -> Div {
         )
         .child(img(paw.clone()).absolute().inset_0().size_full())
 }
+
+pub fn portrait() -> Img {
+    static ART: OnceLock<Arc<Image>> = OnceLock::new();
+    let art = ART.get_or_init(|| layer(22, 29, drawing::half_markup()));
+    img(art.clone()).size_full()
+}

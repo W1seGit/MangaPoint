@@ -11,6 +11,7 @@ mod busy_rules;
 mod catalog_search;
 mod finder;
 mod lifecycle;
+mod notices;
 #[rustfmt::skip]
 #[path="../../desktop/src/logic/search_results.rs"]
 mod search_rules;
@@ -123,7 +124,7 @@ struct Point {
     cancellable: bool,
     flag: CancelFlag,
     status: String,
-    history: Vec<String>,
+    notices: notices::Notices,
     db: LibraryDb,
     settings: library::Settings,
     covers: std::collections::HashMap<String, Option<Arc<Image>>>,
@@ -378,7 +379,7 @@ impl Point {
             cancellable: false,
             flag: CancelFlag::new(),
             status: String::new(),
-            history: vec![],
+            notices: notices::Notices::new(cx),
             db: Default::default(),
             settings,
             covers: Default::default(),
@@ -449,9 +450,8 @@ impl Point {
             Event::Queue(q) => self.queue = q,
             Event::Layout(layout) => self.restore_layout(layout),
             Event::Speeds(speeds) => self.speeds = speeds,
-            Event::Warning(msg) => {
-                self.status = msg;
-            }
+            Event::Warning(msg) => self.warn(msg),
+            Event::Success(msg) => self.success(msg),
             Event::DownloadProgress(event) => {
                 if let Some(batch) = self
                     .queue
@@ -606,10 +606,10 @@ impl Point {
                     self.start_next();
                     return;
                 }
-                self.status = result.unwrap_or_else(|e| format!("{e:#}"));
-                if !self.status.is_empty() {
-                    self.history.insert(0, self.status.clone());
-                    self.history.truncate(60);
+                if self.setup.active() || self.review.active() {
+                    self.status = result.unwrap_or_else(|e| format!("{e:#}"));
+                } else {
+                    self.completed(result);
                 }
             }
         }
@@ -715,11 +715,11 @@ impl Point {
                 self.status = "Stopping the download…".into();
                 self.pending_deletions.push(job);
             } else {
-                self.status = if self.tx.try_send((job, CancelFlag::new())).is_ok() {
-                    msg.into()
+                if self.tx.try_send((job, CancelFlag::new())).is_ok() {
+                    self.status = msg.into();
                 } else {
-                    "Service unavailable".into()
-                };
+                    self.problem("Service unavailable");
+                }
             }
             return;
         }
@@ -737,11 +737,11 @@ impl Point {
         self.cancellable = matches!(job, Command::Scan(..) | Command::Import(..));
         self.flag = CancelFlag::new();
         self.busy = self.tx.try_send((job, self.flag.clone())).is_ok();
-        self.status = if self.busy {
-            msg.into()
+        if self.busy {
+            self.status = msg.into();
         } else {
-            "Service unavailable".into()
-        };
+            self.problem("Service unavailable");
+        }
     }
     fn save(&mut self) {
         self.reset_preview();
@@ -799,8 +799,7 @@ impl Point {
                         if s.settings.device == reader {
                             s.set_mount(dest.clone());
                         } else {
-                            s.status =
-                                "The selected reader changed. Choose its drive again.".into();
+                            s.warn("The selected reader changed. Choose its drive again.");
                         }
                     } else {
                         s.scan_import(paths)
