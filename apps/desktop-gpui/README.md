@@ -62,6 +62,7 @@ It checks the screen sequence, scans a sample, accepts the import review, opens 
 ```sh
 python3 apps/desktop-gpui/headless.py --compare
 python3 apps/desktop-gpui/headless.py --catalog
+python3 apps/desktop-gpui/headless.py --workflow
 ```
 
 This needs the [original desktop build dependencies](../../README.md) as well as the tools above. The original binary links to libxdo. If you already have a local copy, the runner also checks `~/.cache/mangapoint-gpui/headless/libxdo/` for the linker name and its versioned library. The GPUI executable does not use libxdo.
@@ -69,6 +70,8 @@ This needs the [original desktop build dependencies](../../README.md) as well as
 The comparison starts each real binary on the private 1440 × 900 output. Each gets its own temporary profile at reader selection. A test-only Wayland client receives a connected socket from the runner through standard input. It clicks Finish and the Library, Tasks, Settings and Export buttons. The runner samples each active dock button to check navigation and saves six PNGs per app. The test stops if the compositor, virtual pointer or expected selection is missing. It never connects to the session display.
 
 The runner uses `swaymsg` on the private compositor socket to give both apps the full content area. Compare the `dioxus-*.png` and `native-*.png` files in the printed directory. The active-tab check does not assert pixel equality or animation timing.
+
+Use `--workflow` to also select a chapter, download the five fixture pages, open them in the reader, upgrade to original quality and return with Escape. It checks both profiles for the same chapter key across the replacement and verifies that the last page was saved. The fixture and the downloaded files stay inside the temporary profiles.
 
 The default comparison exercises Search while the catalog is unavailable. Use `--catalog` to run a tiny, authenticated loopback catalog in each temporary profile and search for a fictional series. It opens the chapter list, saves the series and checks each temporary library file. This also needs `wtype`. Its keyboard receives an already-connected socket to the same private compositor. No real sources are contacted. The fixture is a test executable only and is never installed into a normal profile. To exercise process restarts on Linux without displaying any windows, run `cargo test --locked -p mangapoint-gpui engine::tests -- --include-ignored` with Python 3 installed.
 

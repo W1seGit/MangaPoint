@@ -148,7 +148,50 @@ def install_fixture(profile):
     program.chmod(0o700)
 
 
-def compare(binary, runtime, output, env, catalog=False):
+def chapter_round_trip(saved, click, type_keys, capture):
+    """Download from the offline fixture, upgrade it, and verify the bookmark."""
+    def await_chapter(quality):
+        for _ in range(100):
+            library = json.loads(saved.read_text())
+            book, = library["series"]
+            if book["chapters"]:
+                chapter, = book["chapters"]
+                if chapter["quality"] == quality and chapter["pages"] == 5:
+                    return book["id"], chapter["key"]
+            time.sleep(0.1)
+        capture("failed-" + quality.lower())
+        raise RuntimeError(f"Did not find the five-page {quality} chapter")
+
+    click(222, 459)
+    time.sleep(1)
+    capture("selected")
+    click(400, 863)
+    book, chapter = await_chapter("Save")
+    time.sleep(0.8)
+    capture("downloaded")
+    click(910, 459)
+    time.sleep(1.5)
+    capture("reader")
+    click(952, 856)
+    if await_chapter("Full") != (book, chapter):
+        raise RuntimeError("The quality upgrade changed the book or chapter key")
+    time.sleep(1)
+    capture("full")
+    type_keys("-k", "End")
+    time.sleep(1)
+    capture("end")
+    type_keys("-k", "Escape")
+    time.sleep(0.8)
+    capture("exitreader")
+    for _ in range(30):
+        progress = json.loads(saved.read_text()).get("reading", {}).get(book, {})
+        if progress.get("chapter") == chapter and progress.get("page") == 4:
+            return
+        time.sleep(0.1)
+    raise RuntimeError("The reader did not remember the last page")
+
+
+def compare(binary, runtime, output, env, catalog=False, workflow=False):
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -159,7 +202,9 @@ def compare(binary, runtime, output, env, catalog=False):
         profile = runtime / name
         profile.mkdir()
         (profile / "settings.json").write_text(json.dumps({
-            "setup_step": "Reader", "update_check": False,
+            "setup_step": "Reader", "update_check": False, "notifications": False,
+            **({"library_dir": str(profile / "offline"), "ask_download_folder": False,
+                "page_quality": "Save"} if workflow else {}),
         }))
         if catalog:
             install_fixture(profile)
@@ -235,6 +280,8 @@ def compare(binary, runtime, output, env, catalog=False):
                         raise RuntimeError(f"{name} did not save the selected series")
                     time.sleep(1)
                     capture("saved")
+                    if workflow:
+                        chapter_round_trip(saved, click, type_keys, capture)
             if catalog:
                 (profile / "server-data/fixture.stop").touch()
 
@@ -246,7 +293,11 @@ def main():
                         help="Run the original and GPUI builds on the same private 1440x900 output")
     parser.add_argument("--catalog", action="store_true",
                         help="Include offline catalog search and chapters in the comparison")
+    parser.add_argument("--workflow", action="store_true",
+                        help="Also download, read and upgrade a chapter in both temporary profiles")
     args = parser.parse_args()
+    if args.workflow:
+        args.catalog = True
     if args.catalog:
         args.compare = True
         if not shutil.which("wtype"):
@@ -268,7 +319,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
         with private_display(Path(runtime), output, args.size) as env:
             if args.compare:
-                compare(binary, Path(runtime), output, env, args.catalog)
+                compare(binary, Path(runtime), output, env, args.catalog, args.workflow)
             else:
                 walkthrough(binary, Path(runtime), output, env)
 
