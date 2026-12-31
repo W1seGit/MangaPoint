@@ -137,16 +137,13 @@ impl Point {
         let id = b.id.clone();
         let read = self.db.reading_of(&id);
         let progress = read.map_or(0, |p| p.chapters.values().filter(|c| c.read).count());
-        let key = read
-            .and_then(|r| r.chapter.clone())
-            .or_else(|| b.chapters.first().map(|c| c.key.clone()));
-        let page = read.map_or(0, |p| p.page);
+        let resume = reading_progress::read_button(b, read);
         let action = if export {
-            "Export"
-        } else if read.is_some() {
-            "Continue"
+            "Export".to_owned()
         } else {
-            "Read"
+            resume
+                .as_ref()
+                .map_or_else(|| "Read".to_owned(), |b| b.label.clone())
         };
         let open = id.clone();
         let height = width * 337. / 238.;
@@ -206,6 +203,21 @@ impl Point {
                             .w(px(width * zoom))
                             .h(px(height * zoom))
                             .object_fit(ObjectFit::Cover),
+                    )
+                    .when_some(
+                        resume.as_ref().and_then(|r| r.fraction),
+                        |cover, fraction| {
+                            cover.child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(3.))
+                                    .bg(rgba(0x00000077))
+                                    .child(div().h_full().w(relative(fraction)).bg(rgb(INK))),
+                            )
+                        },
                     ),
             )
             .child(
@@ -226,11 +238,17 @@ impl Point {
                             cx.stop_propagation();
                             if export {
                                 s.add_series(open.clone());
-                            } else if let Some(key) = &key {
-                                s.send(Command::Read(open.clone(), key.clone(), page), "Opening…")
+                            } else if let Some(choice) = &resume {
+                                s.send(
+                                    Command::Read(open.clone(), choice.chapter.clone()),
+                                    "Opening…",
+                                )
                             }
                         })
                         .h(px(35.))
+                        .px_1()
+                        .truncate()
+                        .whitespace_nowrap()
                         .text_size(px(17.))
                         .text_color(rgb(THIRD)),
                     ),
@@ -296,25 +314,16 @@ impl Point {
             book.chapters.iter().map(|c| c.bytes).sum::<u64>() as f64 / 1048576.
         ));
         let progress = self.db.reading_of(&self.book);
-        let resume = progress
-            .and_then(|p| p.chapter.clone())
-            .or_else(|| book.chapters.first().map(|c| c.key.clone()));
-        let page = progress.map_or(0, |p| p.page);
+        let resume = reading_progress::read_button(book, progress);
         details = details.child(
             wrap()
-                .when_some(resume, |el, key| {
-                    el.child(button(
-                        cx,
-                        if progress.is_some() {
-                            "Continue reading"
-                        } else {
-                            "Read"
-                        },
-                        true,
-                        move |s, _| {
-                            s.send(Command::Read(s.book.clone(), key.clone(), page), "Opening…")
-                        },
-                    ))
+                .when_some(resume, |el, choice| {
+                    el.child(button(cx, choice.label, true, move |s, _| {
+                        s.send(
+                            Command::Read(s.book.clone(), choice.chapter.clone()),
+                            "Opening…",
+                        )
+                    }))
                 })
                 .child(button(cx, "Export book", false, |s, _| {
                     s.export_only(s.book.clone());
@@ -415,7 +424,7 @@ impl Point {
                     )
                     .child(div().w(px(90.)).child(quantity(c.pages, "page")))
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.send(Command::Read(s.book.clone(), key.clone(), 0), "Opening…");
+                        s.send(Command::Read(s.book.clone(), key.clone()), "Opening…");
                         cx.notify()
                     })),
             );
@@ -681,29 +690,7 @@ impl Render for Point {
                 if s.page != Reader {
                     return;
                 }
-                let direction = if s.rtl { -1 } else { 1 };
-                match e.keystroke.key.as_str() {
-                    "left" => s.turn(-direction),
-                    "right" => s.turn(direction),
-                    "escape" if s.ui.reader_options || s.ui.reader_chapters => {
-                        s.ui.reader_options = false;
-                        s.ui.reader_chapters = false;
-                    }
-                    "escape" => s.go(Book),
-                    "home" => s.jump(0),
-                    "end" => s.jump(s.pages.len().saturating_sub(1)),
-                    "up" | "pageup" => s.turn(-1),
-                    "down" | "pagedown" => s.turn(1),
-                    "h" => s.ui.hidden ^= true,
-                    "0" => s.set_zoom(1.),
-                    "-" => s.set_zoom(s.zoom - 0.25),
-                    "=" | "+" => s.set_zoom(s.zoom + 0.25),
-                    "space" => s.turn(1),
-                    "f" => window.toggle_fullscreen(),
-                    _ => return,
-                }
-                cx.stop_propagation();
-                cx.notify();
+                s.reader_key(e, window, cx);
             }));
         if self.page == Reader {
             if std::mem::take(&mut self.focus_reader_on_entry) {
@@ -711,8 +698,9 @@ impl Render for Point {
             }
             return root
                 .track_focus(&self.reader_focus)
-                .child(self.reader(w, h, cx));
+                .child(self.reader(w, h, window, cx));
         }
+        self.strip.release(cx);
         if idle
             || (self.page == Search
                 && self

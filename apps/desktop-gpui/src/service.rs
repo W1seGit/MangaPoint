@@ -57,8 +57,8 @@ pub enum Command {
     Download(String, Vec<ChapterRequest>),
     Export(super::export::Batch, pipeline::ExportTarget),
 
-    Read(String, String, usize),
-    Bookmark(String, String, usize, usize, library::ReaderPrefs),
+    Read(String, String),
+    Bookmark(String, String, usize, f32, usize, library::ReaderPrefs),
     CheckWifi(String),
     Settings(Box<Settings>),
     Delete(String),
@@ -77,10 +77,21 @@ pub enum Event {
     Offers(Vec<sources::Offer>),
     Results(Hits),
     Chapters(String, Vec<ChapterRequest>),
-    Pages(String, String, Vec<PathBuf>, usize),
+    Pages(String, String, Vec<PathBuf>, Vec<f32>),
 
     Status(String),
     Finished(Result<String>),
+}
+pub fn page_edges(pages: &[PathBuf]) -> Vec<f32> {
+    // Measure on the worker. Layout can then find the visible pages with
+    // two binary searches even for a book with thousands of pages.
+    let mut edges = Vec::with_capacity(pages.len() + 1);
+    edges.push(0.);
+    for path in pages {
+        let (w, h) = pipeline::preview::saved_dimensions(path).unwrap_or((2, 3));
+        edges.push(edges.last().unwrap() + h as f32 / w as f32);
+    }
+    edges
 }
 pub fn recommended_offer(o: &sources::Offer) -> bool {
     o.default.requires == sources::Requires::Nothing
@@ -346,18 +357,19 @@ impl Service {
                 }
                 Ok(String::new())
             }
-            Command::Bookmark(id, key, page, total, prefs) => {
+            Command::Bookmark(id, key, page, scroll, total, prefs) => {
                 self.db.with_reading(&id, |p| {
                     p.prefs = prefs;
-                    p.record(&key, page, 0., total, now())
+                    p.record(&key, page, scroll, total, now())
                 });
                 JsonFile::new(self.paths.library_file()).save(&self.db)?;
                 Ok(String::new())
             }
-            Command::Read(id, key, page) => {
+            Command::Read(id, key) => {
                 let pages = files.page_files(&id, &key);
                 ensure!(!pages.is_empty(), "No pages found on disk");
-                self.emit(Event::Pages(id, key, pages, page));
+                let edges = page_edges(&pages);
+                self.emit(Event::Pages(id, key, pages, edges));
                 Ok(String::new())
             }
             Command::Delete(id) => {
@@ -649,11 +661,13 @@ mod tests {
         let key = book.chapters[0].key.clone();
         let rt = tokio::runtime::Runtime::new()?;
         rt.block_on(async {
-            s.execute(Command::Read(id.clone(), key.clone(), 0), &flag)
+            s.execute(Command::Read(id.clone(), key.clone()), &flag)
                 .await?;
             let pages = std::iter::from_fn(|| rx.try_recv().ok())
                 .find_map(|e| {
-                    if let Event::Pages(_, _, p, _) = e {
+                    if let Event::Pages(_, _, p, edges) = e {
+                        assert_eq!(edges.len(), 3);
+                        assert!(edges[1] > 0. && edges[2] > edges[1]);
                         Some(p)
                     } else {
                         None
@@ -666,6 +680,7 @@ mod tests {
                     id.clone(),
                     key,
                     1,
+                    0.71,
                     2,
                     library::ReaderPrefs {
                         zoom: Some(150),
@@ -677,6 +692,7 @@ mod tests {
             .await?;
             let persisted: LibraryDb = JsonFile::new(s.paths.library_file()).load();
             assert_eq!(persisted.reading_of(&id).unwrap().page, 1);
+            assert_eq!(persisted.reading_of(&id).unwrap().scroll, 0.71);
             assert_eq!(persisted.reading_of(&id).unwrap().prefs.zoom, Some(150));
             let mut edits = Edits::from(&book);
             edits.conversion.contrast = 81;
@@ -691,6 +707,7 @@ mod tests {
             assert_eq!(saved.settings.contrast, 81);
             assert_eq!(saved.crops.series.unwrap().left, 0.05);
             assert_eq!(persisted.reading_of(&id).unwrap().page, 1);
+            assert_eq!(persisted.reading_of(&id).unwrap().scroll, 0.71);
             assert_ne!(s.settings.conversion.contrast, 81);
             for output in library::OutputFormat::ALL {
                 book.settings.set_output(output);

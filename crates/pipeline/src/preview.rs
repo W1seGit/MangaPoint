@@ -28,6 +28,13 @@ pub struct PreviewImage {
     pub height: u32,
 }
 
+/// Inspect a downloaded page without reading its entire contents or decoding pixels.
+/// Library page names can have a generic extension, so sniff the file format.
+pub fn saved_dimensions(path: &std::path::Path) -> Option<(u32, u32)> {
+    let (width, height) = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
 /// Show the saved file unchanged for a phone or tablet. Read only the image
 /// header here. The renderer handles the pixel decode once, when visible.
 pub fn saved_image(bytes: Vec<u8>) -> Result<PreviewImage> {

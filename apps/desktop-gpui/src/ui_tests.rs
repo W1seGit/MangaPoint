@@ -262,6 +262,11 @@ fn reader_size_validation(cx: &mut TestAppContext) {
     });
 }
 
+fn open_sample(s: &mut Point) {
+    let edges = super::service::page_edges(&s.pages);
+    s.open_strip(s.book.clone(), s.chapter.clone(), s.pages.clone(), edges);
+}
+
 fn sample(s: &mut Point, dir: &std::path::Path) {
     let files = library::LibraryFiles::new(dir.to_owned());
     let key = "chapter-1";
@@ -452,7 +457,7 @@ fn reader_click_and_keyboard(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
             sample(s, dir.path());
-            s.go(Page::Reader);
+            open_sample(s);
             cx.notify()
         })
     });
@@ -462,11 +467,45 @@ fn reader_click_and_keyboard(cx: &mut TestAppContext) {
         gpui::point(size.width * 0.9, size.height * 0.5),
         Default::default(),
     );
+    assert!(cx.update(|_, cx| view.read(cx).ui.hidden));
+    cx.simulate_keystrokes("pagedown");
+    assert!(cx.update(|_, cx| !view.read(cx).ui.hidden));
+    cx.simulate_keystrokes("end");
     assert_eq!(cx.update(|_, cx| view.read(cx).index), 1);
-    cx.simulate_keystrokes("left");
-    assert_eq!(cx.update(|_, cx| view.read(cx).index), 0);
+    cx.simulate_keystrokes("home");
+    click(cx, "reader-chapter-picker");
+    assert!(cx.update(|_, cx| view.read(cx).ui.reader_chapters));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Reader);
+        assert!(!s.ui.hidden);
+        assert!(!s.ui.reader_chapters);
+    });
+    click(cx, "reader-view-button");
+    click(cx, "reader-bars-always");
+    click(cx, "reader-zoom-toggle");
+    click(cx, "reader-zoom-150");
+    click(cx, "reader-settings-close");
+    assert!(cx.update(|_, cx| view.read(cx).settings.reader_bars_always));
     cx.simulate_keystrokes("escape");
     assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Book);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            assert_eq!(s.db.reading_of(&s.book).unwrap().prefs.zoom, Some(150));
+            s.go(Page::Library);
+            open_sample(s);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("pagedown escape");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Library);
+        assert!(s.db.reading_of(&s.book).unwrap().scroll > 0.);
+    });
 }
 
 /// Optional real GPU rendering. No compositor or desktop connection.
@@ -536,7 +575,11 @@ fn offscreen_screenshots() -> anyhow::Result<()> {
                     if page == Page::Settings {
                         add_readers(s);
                     }
-                    s.go(page);
+                    if page == Page::Reader {
+                        open_sample(s)
+                    } else {
+                        s.go(page)
+                    }
                     cx.notify()
                 })
             });

@@ -11,6 +11,12 @@ mod preferences;
 mod preview;
 #[path = "../../../crates/ui/src/readers/profiles.rs"]
 mod profiles;
+#[rustfmt::skip]
+#[path = "../../../crates/ui/src/logic/reader.rs"]
+mod read_rules;
+#[rustfmt::skip]
+#[path = "../../desktop/src/logic/reading_progress.rs"]
+mod reading_progress;
 mod reader;
 mod scene;
 mod service;
@@ -93,8 +99,7 @@ struct Point {
     chapter: String,
     pages: Vec<PathBuf>,
     index: usize,
-    zoom: f32,
-    rtl: bool,
+    strip: reader::Strip,
     confirm: bool,
     plan: export::Plan,
     exports: library::ExportsDb,
@@ -132,7 +137,9 @@ impl Point {
         })
         .detach();
         let wifi = cx.new(|cx| InputState::new(window, cx).placeholder("Reader WebDAV URL"));
-        cx.on_release(|s, _| {
+        cx.on_release(|s, cx| {
+            s.flush_reader();
+            s.strip.release(cx);
             s.flag.cancel();
             s.flag.resume()
         })
@@ -180,10 +187,7 @@ impl Point {
                                 s.select(b.id.clone())
                             }
                             if page == Reader {
-                                s.send(
-                                    Command::Read(b.id, b.chapters[0].key.clone(), 0),
-                                    "Opening…",
-                                );
+                                s.send(Command::Read(b.id, b.chapters[0].key.clone()), "Opening…");
                                 return;
                             }
                         }
@@ -271,8 +275,7 @@ impl Point {
             chapter: String::new(),
             pages: vec![],
             index: 0,
-            zoom: 1.,
-            rtl: false,
+            strip: reader::Strip::new(window, cx),
             confirm: false,
             plan: Default::default(),
             exports: Default::default(),
@@ -355,26 +358,7 @@ impl Point {
                 self.picked.clear();
                 self.go(Chapters);
             }
-            Event::Pages(id, key, pages, index) => {
-                if self.book != id {
-                    self.select(id);
-                }
-                self.chapter = key;
-                self.index = index.min(pages.len() - 1);
-                self.pages = pages;
-                let prefs = self
-                    .db
-                    .reading_of(&self.book)
-                    .map(|r| r.prefs)
-                    .unwrap_or_default();
-                self.zoom = (prefs.zoom.unwrap_or(100) as f32 / 100.).clamp(0.5, 4.);
-                self.rtl = library::reading::export_rtl(
-                    Some(&prefs),
-                    self.db.find(&self.book).and_then(|b| b.info.as_ref()),
-                );
-                self.go(Reader);
-                self.remember();
-            }
+            Event::Pages(id, key, pages, edges) => self.open_strip(id, key, pages, edges),
             Event::Status(msg) => self.status = msg,
             Event::Finished(result) => {
                 self.busy = false;
@@ -425,6 +409,13 @@ impl Point {
             matches!(self.page, Settings | Sources) && matches!(page, Settings | Sources);
         self.motion.change(self.page, page);
         self.focus_reader_on_entry = page == Reader && self.page != Reader;
+        if self.focus_reader_on_entry {
+            self.strip.back = self.page;
+        }
+        if self.page == Reader && page != Reader {
+            self.flush_reader();
+            self.strip.close();
+        }
         self.page = page;
         self.ui.reader_options = false;
         self.ui.reader_chapters = false;
@@ -480,43 +471,6 @@ impl Point {
     fn select(&mut self, id: String) {
         self.book = id;
         self.go(Book);
-    }
-    fn remember(&mut self) {
-        let (page, len) = (self.index, self.pages.len());
-        let prefs = self.reader_prefs();
-        self.db.with_reading(&self.book, |p| {
-            p.prefs = prefs;
-            p.record(&self.chapter, page, 0., len, service::now())
-        });
-        let _ = self.tx.try_send((
-            Command::Bookmark(
-                self.book.clone(),
-                self.chapter.clone(),
-                page,
-                len,
-                self.reader_prefs(),
-            ),
-            CancelFlag::new(),
-        ));
-    }
-    fn turn(&mut self, delta: isize) {
-        let next = self.index as isize + delta;
-        if (0..self.pages.len() as isize).contains(&next) {
-            self.index = next as usize;
-            self.remember();
-        } else if let Some(book) = self.db.find(&self.book)
-            && let Some(i) = book.chapters.iter().position(|c| c.key == self.chapter)
-            && let Some(ch) = book.chapters.get((i as isize + delta) as usize)
-        {
-            self.send(
-                Command::Read(
-                    self.book.clone(),
-                    ch.key.clone(),
-                    if delta < 0 { usize::MAX } else { 0 },
-                ),
-                "Opening…",
-            );
-        }
     }
     fn send_wifi(&mut self, cx: &App) {
         let url = self.wifi.read(cx).value().trim().to_owned();
