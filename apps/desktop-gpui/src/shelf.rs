@@ -31,8 +31,68 @@ struct Selection {
     bytes: u64,
 }
 
+// Export history and chapter sizes are independent of the active filter.
+// A keystroke only needs to project the titles again.
+struct LibraryStats {
+    counts: HashMap<String, usize>,
+    exported: HashSet<String>,
+    empty: bool,
+    summary: SharedString,
+}
+impl LibraryStats {
+    fn new(db: &LibraryDb, exports: &library::ExportsDb) -> Self {
+        let mut records: HashMap<&str, (HashSet<&str>, usize)> = HashMap::new();
+        for r in &exports.records {
+            let (keys, old) = records.entry(&r.series_id).or_default();
+            keys.extend(r.chapter_keys.iter().map(String::as_str));
+            if r.chapter_keys.is_empty() {
+                *old = (*old).max(r.chapters)
+            }
+        }
+        let counts: HashMap<_, _> = records
+            .into_iter()
+            .map(|(id, (keys, old))| (id.to_owned(), keys.len().max(old)))
+            .collect();
+        let exported = counts.keys().cloned().collect();
+        let mut total = 0;
+        let mut downloaded = 0;
+        let mut saved = 0;
+        for book in db.series.iter().filter(|b| !b.is_sample()) {
+            total += book.bytes();
+            if book.chapters.is_empty() {
+                saved += 1
+            } else {
+                downloaded += 1
+            }
+        }
+        let summary: String = if downloaded + saved == 0 {
+            "Series you keep, to read now or later.".into()
+        } else {
+            let mut text = format!(
+                "{downloaded} downloaded · {} on this computer",
+                wording::human_bytes(total)
+            );
+            if saved > 0 {
+                text.push_str(&format!(" · {saved} saved for later"))
+            }
+            text
+        };
+        Self {
+            counts,
+            exported,
+            empty: downloaded + saved == 0,
+            summary: summary.into(),
+        }
+    }
+}
+
+#[path = "shelf_motion.rs"]
+mod motion;
+
 #[derive(Default)]
 pub struct Shelf {
+    previous: Option<Arc<Vec<usize>>>,
+    reflow: Option<motion::Reflow>,
     view: LibraryView,
     sort: LibrarySort,
     menu: Option<Menu>,
@@ -40,8 +100,7 @@ pub struct Shelf {
     pub selected: BTreeSet<String>,
     chosen: Option<Arc<Selection>>,
     pub indices: Option<Arc<Vec<usize>>>,
-    counts: HashMap<String, usize>,
-    summary: String,
+    stats: Option<LibraryStats>,
     pub scroll: UniformListScrollHandle,
 }
 
@@ -50,6 +109,9 @@ impl Shelf {
         self.dialog = Some(Dialog::Delete(vec![id.to_owned()], false));
     }
     pub fn invalidate(&mut self) {
+        self.stats = None;
+        self.previous = None;
+        self.reflow = None;
         self.chosen = None;
         self.indices = None
     }
@@ -61,10 +123,21 @@ impl Shelf {
     }
     pub fn refilter(&mut self) {
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.invalidate()
+        if let Some(order) = self.displayed().cloned() {
+            self.previous = Some(order);
+        }
+        self.reflow = None;
+        self.indices = None;
+        self.chosen = None;
+    }
+    pub fn empty(&self) -> bool {
+        self.stats.as_ref().is_none_or(|stats| stats.empty)
     }
     pub fn exported(&self, id: &str) -> usize {
-        self.counts.get(id).copied().unwrap_or(0)
+        self.stats
+            .as_ref()
+            .and_then(|stats| stats.counts.get(id).copied())
+            .unwrap_or(0)
     }
     pub fn dismiss(&mut self) -> bool {
         if self.dialog.take().is_some() || self.menu.take().is_some() {
@@ -207,56 +280,36 @@ impl Point {
             self.shelf.project_selection(&self.db);
             return;
         }
-        let mut records: HashMap<&str, (HashSet<&str>, usize)> = HashMap::new();
-        for r in &self.exports.records {
-            let (keys, old) = records.entry(&r.series_id).or_default();
-            keys.extend(r.chapter_keys.iter().map(String::as_str));
-            if r.chapter_keys.is_empty() {
-                *old = (*old).max(r.chapters)
-            }
+        if self.shelf.stats.is_none() && !self.shelf.selected.is_empty() {
+            let present: HashSet<_> = self.db.series.iter().map(|b| b.id.as_str()).collect();
+            self.shelf
+                .selected
+                .retain(|id| present.contains(id.as_str()));
         }
-        self.shelf.counts = records
-            .into_iter()
-            .map(|(id, (keys, old))| (id.to_owned(), keys.len().max(old)))
-            .collect();
-        let exported = self.shelf.counts.keys().cloned().collect();
-        let mut total = 0;
-        let mut downloaded = 0;
-        let mut saved = 0;
+        let stats = self
+            .shelf
+            .stats
+            .get_or_insert_with(|| LibraryStats::new(&self.db, &self.exports));
         let mut order = library_order_read(
             &self.db.series,
             self.shelf.view,
             self.shelf.sort,
             &self.filter.read(cx).value(),
-            &exported,
+            &stats.exported,
             &|id| self.db.reading.get(id).map_or(0, |p| p.last_read_at),
         );
         order.retain(|&i| {
             !self.db.series[i].is_sample()
                 && (self.page != Export || !self.db.series[i].chapters.is_empty())
         });
-        for book in self.db.series.iter().filter(|b| !b.is_sample()) {
-            total += book.bytes();
-            if book.chapters.is_empty() {
-                saved += 1
-            } else {
-                downloaded += 1
-            }
-        }
-        self.shelf.summary = if downloaded + saved == 0 {
-            "Series you keep, to read now or later.".into()
-        } else {
-            let mut text = format!(
-                "{downloaded} downloaded · {} on this computer",
-                wording::human_bytes(total)
-            );
-            if saved > 0 {
-                text.push_str(&format!(" · {saved} saved for later"))
-            }
-            text
-        };
-        self.shelf.selected.retain(|id| self.db.find(id).is_some());
-        self.shelf.indices = Some(Arc::new(order));
+        let order = Arc::new(order);
+        self.shelf.reflow = self
+            .shelf
+            .previous
+            .take()
+            .filter(|_| self.settings.animations == library::Animations::Clean)
+            .and_then(|previous| motion::Reflow::between(&previous, &order));
+        self.shelf.indices = Some(order);
         self.shelf.project_selection(&self.db);
     }
 
@@ -371,10 +424,13 @@ impl Point {
                             .line_height(px(35.)),
                     )
                     .child(
-                        div()
-                            .text_color(rgb(0x817f7f))
-                            .line_height(px(21.))
-                            .child(self.shelf.summary.clone()),
+                        div().text_color(rgb(0x817f7f)).line_height(px(21.)).child(
+                            self.shelf
+                                .stats
+                                .as_ref()
+                                .map(|stats| stats.summary.clone())
+                                .unwrap_or_default(),
+                        ),
                     ),
             )
             .when(export, |r| {

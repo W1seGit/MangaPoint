@@ -3293,3 +3293,44 @@ fn source_removal_requires_confirmation(cx: &mut TestAppContext) {
         matches!(rx.try_recv().unwrap().0,super::Command::Extensions(super::source_settings::Action::Remove(pkg)) if pkg=="example.pkg")
     );
 }
+#[gpui::test]
+fn library_keeps_departing_cards_during_a_filter_change(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.db.add_saved("Later", vec![], &s.settings.conversion, 5);
+            s.go(Page::Library);
+            s.started -= std::time::Duration::from_secs(4);
+            s.settings.animations = library::Animations::Clean;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let old = cx.debug_bounds("poster-0").unwrap();
+    click(cx, "shelf-3");
+    let departing = cx
+        .debug_bounds("poster-0")
+        .expect("the previous book should fade in place");
+    assert!((departing.center().x - old.center().x).abs() <= px(1.));
+    cx.simulate_click(departing.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Library);
+    click(cx, "shelf-0");
+    assert!(cx.debug_bounds("poster-0").is_some());
+}
+#[gpui::test]
+fn library_with_only_the_export_sample_shows_the_empty_shelf(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.db.add_saved(library::SAMPLE_TITLE, vec![], &s.settings.conversion, 9);
+            s.go(Page::Library);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("library-filter").is_none());
+    assert!(cx.debug_bounds("library-sort").is_none());
+}

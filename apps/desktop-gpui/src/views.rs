@@ -3,7 +3,7 @@ use scene::*;
 impl Point {
     fn library(&self, export: bool, width: f32, cx: &Context<Self>) -> Div {
         let content = col().gap(px(8.)).child(self.library_header(export, cx));
-        if self.db.series.is_empty() {
+        if self.shelf.empty() {
             let enter = ease((self.time() - 0.04) / 0.38, [0.2, 0.8, 0.2, 1.]);
             let empty=col().items_center().gap_0().pt(px(70.)).pb(px(36.)).text_center()
                 .relative().top(px(12.*(1.-enter))).opacity(enter)
@@ -22,7 +22,7 @@ impl Point {
                     .child(empty),
             );
         }
-        let indices = self.shelf.indices.clone().unwrap_or_default();
+        let indices = self.shelf.displayed().cloned().unwrap_or_default();
         let content = content.child(self.library_filters(cx));
         if indices.is_empty() {
             return content.child(self.empty_filter(cx));
@@ -46,9 +46,56 @@ impl Point {
                                 if i >= s.db.series.len() {
                                     continue;
                                 }
-                                let card = s.book_card(i, width, &files, export, cx);
-                                cards =
-                                    cards.child(s.card_motion(i, line * cols + column, card, cx));
+                                let slot = line * cols + column;
+                                let pose = s.shelf.pose(i, slot, cols);
+                                let card = s.book_card(i, width, pose.scale, &files, export, cx);
+                                let card = s.card_motion(i, slot, card, cx);
+                                if pose.scale == 1. && pose.x == 0. && pose.y == 0. && !pose.leaving
+                                {
+                                    cards = cards.child(card);
+                                } else {
+                                    let h = width * 337. / 238. + 138.;
+                                    let offset_x =
+                                        pose.x * (width + 22.) + width * (1. - pose.scale) * 0.5;
+                                    let offset_y = pose.y * (h + 26.) + h * (1. - pose.scale) * 0.5;
+                                    cards = cards.child(
+                                        div().flex_none().w(px(width)).h(px(h)).relative().child(
+                                            div()
+                                                .absolute()
+                                                .left(px(offset_x))
+                                                .top(px(offset_y))
+                                                .child(card.when(
+                                                    pose.alpha < 1. || pose.leaving,
+                                                    |card| {
+                                                        // A single quad fades the assembled poster. Cascading
+                                                        // opacity would expose the backgrounds behind text.
+                                                        let pad = if s
+                                                            .shelf
+                                                            .selected
+                                                            .contains(&s.db.series[i].id)
+                                                        {
+                                                            6.
+                                                        } else {
+                                                            0.
+                                                        };
+                                                        card.child(
+                                                            div()
+                                                                .absolute()
+                                                                .inset(px(-pad))
+                                                                .rounded(px(
+                                                                    (25. + pad) * pose.scale
+                                                                ))
+                                                                .bg(rgb(BG))
+                                                                .opacity(1. - pose.alpha)
+                                                                .when(pose.leaving, |d| {
+                                                                    d.block_mouse_except_scroll()
+                                                                }),
+                                                        )
+                                                    },
+                                                )),
+                                        ),
+                                    );
+                                }
                             }
                             cards
                         })
@@ -65,10 +112,12 @@ impl Point {
         &self,
         i: usize,
         width: f32,
+        scale: f32,
         files: &library::LibraryFiles,
         export: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let width = width * scale;
         let b = &self.db.series[i];
         let id = b.id.clone();
         let read = self.db.reading_of(&id);
@@ -95,23 +144,23 @@ impl Point {
         let counter = |icon: &'static [u8], value: String, light: bool| {
             let (bg, fg) = if light { (INK, THIRD) } else { (SUB, INK) };
             row()
-                .gap(px(6.))
+                .gap(px(6. * scale))
                 .justify_center()
                 .flex_1()
-                .h(px(26.))
+                .h(px(26. * scale))
                 .bg(rgb(bg))
                 .text_color(rgb(fg))
-                .text_size(px(12.))
+                .text_size(px(12. * scale))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(!light, |r| {
                     r.rounded_l_full()
-                        .child(svg().data(icon).size(px(10.5)).text_color(rgb(fg)))
+                        .child(svg().data(icon).size(px(10.5 * scale)).text_color(rgb(fg)))
                 })
                 .when(!light && exported == 0, |r| r.rounded_r_full())
                 .child(value)
                 .when(light, |r| {
                     r.rounded_r_full()
-                        .child(svg().data(icon).size(px(10.5)).text_color(rgb(fg)))
+                        .child(svg().data(icon).size(px(10.5 * scale)).text_color(rgb(fg)))
                 })
         };
         col()
@@ -120,37 +169,43 @@ impl Point {
             .gap_0()
             .cursor_pointer()
             .w(px(width))
-            .rounded(px(25.))
+            .rounded(px(25. * scale))
             .bg(rgb(THIRD))
             .when(selected, |el| {
                 el.child(
                     div()
                         .absolute()
-                        .inset(px(-6.))
-                        .border(px(3.))
+                        .inset(px(-6. * scale))
+                        .border(px(3. * scale))
                         .border_color(rgb(INK))
-                        .rounded(px(31.)),
+                        .rounded(px(31. * scale)),
                 )
             })
             .child(
-                div().px(px(10.)).pt(px(9.)).pb(px(8.)).child(
-                    row()
-                        .gap_0()
-                        .rounded_full()
-                        .overflow_hidden()
-                        .child(counter(
-                            include_bytes!("../../../crates/ui/assets/svg/download-small.svg"),
-                            format!("{count}/{}", b.chapter_total.unwrap_or(count).max(count)),
-                            false,
-                        ))
-                        .when(exported > 0, |r| {
-                            r.child(counter(
-                                include_bytes!("../../../crates/ui/assets/svg/export-small.svg"),
-                                format!("{exported}/{count}"),
-                                true,
+                div()
+                    .px(px(10. * scale))
+                    .pt(px(9. * scale))
+                    .pb(px(8. * scale))
+                    .child(
+                        row()
+                            .gap_0()
+                            .rounded_full()
+                            .overflow_hidden()
+                            .child(counter(
+                                include_bytes!("../../../crates/ui/assets/svg/download-small.svg"),
+                                format!("{count}/{}", b.chapter_total.unwrap_or(count).max(count)),
+                                false,
                             ))
-                        }),
-                ),
+                            .when(exported > 0, |r| {
+                                r.child(counter(
+                                    include_bytes!(
+                                        "../../../crates/ui/assets/svg/export-small.svg"
+                                    ),
+                                    format!("{exported}/{count}"),
+                                    true,
+                                ))
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -167,7 +222,7 @@ impl Point {
                             .w(px(width * zoom))
                             .h(px(height * zoom))
                             .object_fit(ObjectFit::Cover)
-                            .rounded_t(px(25.)),
+                            .rounded_t(px(25. * scale)),
                     )
                     .when(!export, |el| el.child(self.poster_controls(i, width, cx)))
                     .when_some(
@@ -179,7 +234,7 @@ impl Point {
                                     .bottom_0()
                                     .left_0()
                                     .right_0()
-                                    .h(px(3.))
+                                    .h(px(3. * scale))
                                     .bg(rgba(0x00000077))
                                     .child(div().h_full().w(relative(fraction)).bg(rgb(INK))),
                             )
@@ -188,17 +243,17 @@ impl Point {
             )
             .child(
                 col()
-                    .px(px(12.))
-                    .pt(px(12.))
-                    .pb(px(14.))
-                    .gap(px(10.))
+                    .px(px(12. * scale))
+                    .pt(px(12. * scale))
+                    .pb(px(14. * scale))
+                    .gap(px(10. * scale))
                     .child(
                         div()
                             .truncate()
                             .text_center()
                             .text_color(rgb(INK))
-                            .text_size(px(18.))
-                            .line_height(px(21.))
+                            .text_size(px(18. * scale))
+                            .line_height(px(21. * scale))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(b.title.clone()),
                     )
@@ -221,11 +276,11 @@ impl Point {
                         .occlude()
                         .debug_selector(move || format!("poster-action-{i}"))
                         .font_weight(FontWeight::MEDIUM)
-                        .h(px(38.))
+                        .h(px(38. * scale))
                         .px_1()
                         .truncate()
                         .whitespace_nowrap()
-                        .text_size(px(17.))
+                        .text_size(px(17. * scale))
                         .text_color(rgb(THIRD)),
                     ),
             )
@@ -281,6 +336,7 @@ impl Point {
         }
         if self.page == Library || (self.page == Export && self.plan.adding) {
             self.project_library(cx);
+            self.shelf.advance(window);
         }
         self.tick(window);
         self.free_editor_images(cx);
