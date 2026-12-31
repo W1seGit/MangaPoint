@@ -103,11 +103,16 @@ impl Point {
         if keys.is_empty() {
             keys.extend(book.chapters.iter().map(|c| c.key.clone()))
         }
+        let chapter = book
+            .chapters
+            .iter()
+            .position(|c| keys.contains(&c.key))
+            .unwrap_or(0);
         self.plan.items.push(Item {
             id,
             keys,
             enabled: true,
-            chapter: 0,
+            chapter,
             page: 0,
         });
         if self.plan.items.len() == 1 {
@@ -121,17 +126,19 @@ impl Point {
             && let Some(book) = self.db.find(&item.id)
         {
             self.book.clone_from(&item.id);
+            self.ui.exported = self.exports.exported_keys(&self.book);
             self.export_keys = book
                 .chapters
                 .iter()
                 .filter(|c| item.keys.contains(&c.key))
                 .map(|c| c.key.clone())
                 .collect();
-            self.ui.chapter = item.chapter.min(self.export_keys.len().saturating_sub(1));
+            self.ui.chapter = item.chapter.min(book.chapters.len().saturating_sub(1));
             self.ui.page = item.page;
             self.edits = service::Edits::from(book);
         } else {
             self.book.clear();
+            self.ui.exported.clear();
             self.export_keys = BTreeSet::from(["c1".into()]);
             if self.plan.sample.chapters.is_empty() {
                 self.plan.sample = Book {
@@ -294,6 +301,13 @@ impl Point {
                     .when(active, |el| el.bg(rgb(THIRD)))
                     .hover(|el| el.bg(rgb(SUB)))
                     .child(toggle)
+                    .child(
+                        img(service::files(&service::paths(), &self.settings).cover_path(&book.id))
+                            .w(px(34.))
+                            .h(px(50.))
+                            .rounded(px(5.))
+                            .object_fit(ObjectFit::Cover),
+                    )
                     .child(
                         col()
                             .min_w_0()

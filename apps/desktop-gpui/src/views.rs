@@ -375,6 +375,7 @@ impl Render for Point {
             self.sync_destination(window, cx);
             self.ensure_preview(cx);
             self.sync_page_editor(w, h, window, cx);
+            self.sync_conversion(window, cx);
             return root
                 .child(
                     body.px_0()

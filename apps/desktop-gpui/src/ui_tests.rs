@@ -675,11 +675,13 @@ fn multi_series_selection_survives_panel_switches(cx: &mut TestAppContext) {
                     chapters: vec![
                         library::DownloadedChapter {
                             key: "c1".into(),
+                            number: Some(1.),
                             pages: 3,
                             ..Default::default()
                         },
                         library::DownloadedChapter {
                             key: "c2".into(),
+                            number: Some(2.),
                             pages: 2,
                             ..Default::default()
                         },
@@ -723,6 +725,22 @@ fn multi_series_selection_survives_panel_switches(cx: &mut TestAppContext) {
             assert_ne!(s.settings.conversion.output(), library::OutputFormat::Cbz);
         })
     });
+    click(cx, "show-chapter-0");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.ui.chapter, 0);
+        assert!(!s.export_keys.contains("c1"));
+    });
+    click(cx, "include-chapter-1");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.ui.chapter, 0);
+        assert!(s.export_keys.is_empty());
+    });
+    click(cx, "export-range");
+    cx.simulate_input("2-");
+    cx.simulate_keystrokes("enter");
+    cx.update(|_, cx| assert!(view.read(cx).export_keys.contains("c2")));
     click(cx, "original-quality");
     click(cx, "original-pdf");
     cx.update(|_, cx| {
@@ -751,6 +769,45 @@ fn multi_series_selection_survives_panel_switches(cx: &mut TestAppContext) {
     click(cx, "remove-series-1");
     click(cx, "remove-series-0");
     cx.update(|_, cx| assert!(view.read(cx).export_book().unwrap().is_sample()));
+}
+
+#[gpui::test]
+fn conversion_groups_change_the_output_and_survive_a_panel_switch(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let window = cx.windows()[0];
+    cx.simulate_window_resize(window, gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.go(Page::Export);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "conversion-advanced");
+    click(cx, "edit-Layout");
+    click(cx, "conversion-Left to right");
+    click(cx, "conversion-Landscape");
+    click(cx, "edit-Layout");
+    click(cx, "edit-Spreads and zoom");
+    click(cx, "conversion-Fit width");
+    click(cx, "conversion-Crop to centre");
+    click(cx, "edit-Spreads and zoom");
+    click(cx, "edit-Look");
+    click(cx, "conversion-Patterned");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            assert!(s.settings.advanced_conversion);
+            let batch = s.export_batch(cx).unwrap();
+            let c = &batch.books[0].settings;
+            assert_eq!(c.direction, converter::xtc::ReadDirection::LeftToRight);
+            assert_eq!(c.orientation, library::Orientation::Landscape);
+            assert_eq!(c.zoom, converter::process::PageZoom::Width);
+            assert_eq!(c.zoom_mode, converter::process::ZoomMode::Crop);
+            assert_eq!(c.dither, converter::Dither::Ordered);
+        })
+    });
 }
 
 #[gpui::test]

@@ -131,6 +131,7 @@ struct Point {
     plan: export::Plan,
     exports: library::ExportsDb,
     every_n: Entity<InputState>,
+    export_range: Entity<InputState>,
     preview: Option<Arc<Image>>,
     crop: library::CropRect,
 
@@ -149,6 +150,15 @@ impl Point {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 s.select_range(cx);
                 cx.notify()
+            }
+        })
+        .detach();
+        let export_range =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Range: 1-20, 25, 30-"));
+        cx.subscribe(&export_range, |s, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                s.apply_export_range(cx);
+                cx.notify();
             }
         })
         .detach();
@@ -350,6 +360,7 @@ impl Point {
             series: series::Table::new(window, cx),
             plan: Default::default(),
             exports: Default::default(),
+            export_range,
             every_n: cx.new(|cx| InputState::new(window, cx).default_value("10")),
             preview: None,
             crop: Default::default(),
@@ -387,6 +398,7 @@ impl Point {
             }
             Event::Exports(db) => {
                 self.exports = db;
+                self.ui.exported = self.exports.exported_keys(&self.book);
                 self.shelf.invalidate()
             }
             Event::Queue(q) => self.queue = q,

@@ -215,7 +215,15 @@ impl Point {
         self.export_only(self.book.clone());
         if !keys.is_empty() {
             self.export_keys = keys;
-            self.first_preview()
+            self.first_preview();
+            self.ui.chapter = self
+                .export_book()
+                .and_then(|b| {
+                    b.chapters
+                        .iter()
+                        .position(|c| self.export_keys.contains(&c.key))
+                })
+                .unwrap_or(0);
         }
     }
     fn series_header(&self, h: f32, cx: &Context<Self>) -> Div {

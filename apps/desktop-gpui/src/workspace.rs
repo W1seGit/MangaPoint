@@ -2,6 +2,8 @@
 //! catalog worker so dragging a crop never queues stale work behind a download.
 use super::*;
 use scene::*;
+#[path = "conversion.rs"]
+mod conversion;
 #[path = "editor.rs"]
 mod editor;
 
@@ -9,7 +11,9 @@ mod editor;
 pub(super) struct Ui {
     pub page: usize,
     editor: editor::Editor,
+    controls: conversion::Controls,
     pub chapter: usize,
+    pub exported: std::collections::HashSet<String>,
     cache: preview::Cache,
     count: usize,
     crop_key: Option<(String, String)>,
@@ -85,6 +89,13 @@ fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
                     cx.notify()
                 })),
         )
+        .when(i == 3, |el| {
+            el.child(div().text_xs().child(format!(
+                "{} of {}",
+                s.export_keys.len(),
+                s.export_book().map_or(0, |b| b.chapters.len())
+            )))
+        })
         .when(i == 2, |el| {
             el.child(
                 button_base(cx, "add-series", false, |s, _| s.plan.adding = true)
@@ -97,21 +108,34 @@ fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
             )
         })
 }
-fn chapter_at<'a>(
-    chapters: &'a [library::DownloadedChapter],
-    selected: &BTreeSet<String>,
-    index: usize,
-) -> Option<&'a library::DownloadedChapter> {
-    chapters
-        .iter()
-        .filter(|c| selected.contains(&c.key))
-        .nth(index)
+fn export_range(
+    input: &str,
+    chapters: &[library::DownloadedChapter],
+) -> Result<BTreeSet<String>, String> {
+    let numbers: Vec<_> = chapters.iter().map(|c| c.number).collect();
+    let found = chapter_rules::select_by_text(input, &numbers)?;
+    if found.is_empty() {
+        return Err("No chapter of this series has a number in that range".into());
+    }
+    Ok(found.into_iter().map(|i| chapters[i].key.clone()).collect())
 }
 fn image_from_preview(image: pipeline::PreviewImage) -> Arc<Image> {
     let format = ImageFormat::from_mime_type(image.mime).unwrap_or(ImageFormat::Png);
     Arc::new(Image::from_bytes(format, image.bytes))
 }
 impl Point {
+    pub fn apply_export_range(&mut self, cx: &App) {
+        let Some(book) = self.export_book() else {
+            return;
+        };
+        match export_range(&self.export_range.read(cx).value(), &book.chapters) {
+            Ok(keys) => {
+                self.export_keys = keys;
+                self.status.clear();
+            }
+            Err(msg) => self.status = msg,
+        }
+    }
     pub fn first_preview(&mut self) {
         self.ui.page = 0;
         self.ui.chapter = 0;
@@ -147,7 +171,10 @@ impl Point {
             if self.ui.page + 1 < self.ui.count {
                 self.jump_preview(self.ui.page + 1);
                 return;
-            } else if self.ui.chapter + 1 < self.export_keys.len() {
+            } else if self
+                .export_book()
+                .is_some_and(|b| self.ui.chapter + 1 < b.chapters.len())
+            {
                 self.ui.chapter += 1;
                 self.ui.page = 0
             } else {
@@ -183,7 +210,7 @@ impl Point {
         let Some(book) = self.export_book() else {
             return;
         };
-        let Some(chapter) = chapter_at(&book.chapters, &self.export_keys, self.ui.chapter) else {
+        let Some(chapter) = book.chapters.get(self.ui.chapter) else {
             return;
         };
         let (id, key) = (book.id.clone(), chapter.key.clone());
@@ -386,7 +413,7 @@ impl Point {
                 ),
         )
     }
-    fn options(&self, cx: &Context<Self>) -> Div {
+    fn output_format(&self, cx: &Context<Self>) -> Div {
         let mut formats = wrap();
         for fmt in self.reader_outputs() {
             formats = formats.child(
@@ -396,120 +423,29 @@ impl Point {
                     self.edits.conversion.output() == fmt,
                     move |s, _| s.edit_outputs(|conversion| conversion.set_output(fmt)),
                 )
+                .px_2()
+                .h(px(28.))
                 .debug_selector(move || fmt.label().into()),
             );
         }
-        let mut options = col()
-            .p_3()
-            .gap_3()
-            .child(section("Output format"))
-            .child(formats)
-            .child(
-                wrap()
-                    .child(button(
-                        cx,
-                        "Auto levels",
-                        self.edits.conversion.auto_levels,
-                        |s, _| {
-                            s.edits.conversion.auto_levels ^= true;
-                            s.save_edits()
-                        },
-                    ))
-                    .when(
-                        self.edits
-                            .conversion
-                            .offers_color(&self.settings.device_profile()),
-                        |el| {
-                            el.child(button(
-                                cx,
-                                "Black and white",
-                                self.edits.conversion.black_and_white,
-                                |s, _| {
-                                    let gray = !s.edits.conversion.black_and_white;
-                                    s.edit_outputs(|conversion| conversion.black_and_white = gray)
-                                },
-                            ))
-                        },
-                    ),
-            );
-        let mut spreads = wrap().id("spread");
-        use converter::SpreadMode::*;
-        for (name, mode) in [("Fit", Fit), ("Split", Split), ("Rotate", Rotate)] {
-            spreads = spreads.child(button(
-                cx,
-                name,
-                self.edits.conversion.spread == mode,
-                move |s, _| {
-                    s.edits.conversion.spread = mode;
-                    s.save_edits()
-                },
-            ));
-        }
-        options = options
-            .child(section("Double-page spreads"))
-            .child(spreads)
-            .child(
-                wrap()
-                    .child(button(
-                        cx,
-                        "Trim margins",
-                        self.edits.conversion.crop == converter::CropMode::Margins,
-                        |s, _| {
-                            use converter::CropMode::*;
-                            let c = &mut s.edits.conversion;
-                            c.crop = if c.crop == Full { Margins } else { Full };
-                            s.save_edits();
-                        },
-                    ))
-                    .child(button(
-                        cx,
-                        "Landscape",
-                        self.edits.conversion.orientation == library::Orientation::Landscape,
-                        |s, _| {
-                            use library::Orientation::*;
-                            let c = &mut s.edits.conversion;
-                            c.orientation = if c.orientation == Portrait {
-                                Landscape
-                            } else {
-                                Portrait
-                            };
-                            s.save_edits();
-                        },
-                    )),
-            );
-        let mut dither = wrap().id("dither");
-        use converter::Dither::*;
-        for (name, mode) in [
-            ("Threshold", Threshold),
-            ("Floyd–Steinberg", FloydSteinberg),
-            ("Atkinson", Atkinson),
-            ("Ordered", Ordered),
-        ] {
-            dither = dither.child(button(
-                cx,
-                name,
-                self.edits.conversion.dither == mode,
-                move |s, _| {
-                    s.edits.conversion.dither = mode;
-                    s.save_edits()
-                },
-            ));
-        }
-        options = options.child(section("Dithering")).child(dither);
-        let mut layout = wrap().id("layout");
-        use converter::Layout::*;
-        for (name, mode) in [("Automatic", Auto), ("Manga", Manga), ("Webtoon", Webtoon)] {
-            layout = layout.child(button(
-                cx,
-                name,
-                self.edits.conversion.layout == mode,
-                move |s, _| {
-                    s.edits.conversion.layout = mode;
-                    s.save_edits()
-                },
-            ));
-        }
-        options = options.child(section("Page layout")).child(layout);
+        let conversion = &self.edits.conversion;
+        col().gap_2().child(formats).when(
+            conversion.offers_color(&self.settings.device_profile()),
+            |el| {
+                el.child(button(
+                    cx,
+                    "Black and white",
+                    conversion.black_and_white,
+                    |s, _| {
+                        let gray = !s.edits.conversion.black_and_white;
+                        s.edit_outputs(|conversion| conversion.black_and_white = gray)
+                    },
+                ))
+            },
+        )
+    }
+    fn manual_crop(&self, cx: &Context<Self>) -> Div {
+        let mut options = col().gap_2();
         let Some((chapter, key)) = &self.ui.crop_key else {
             return options;
         };
@@ -652,7 +588,9 @@ impl Point {
         if (!narrow || self.ui.tab == 0) && !original {
             panes = panes.child(self.editor_pane(middle, narrow, cx));
         } else if !narrow || self.ui.tab == 0 {
-            let title = chapter_at(&book.chapters, &self.export_keys, self.ui.chapter)
+            let title = book
+                .chapters
+                .get(self.ui.chapter)
                 .map(|c| c.name.clone())
                 .unwrap_or_default();
             let tools = wrap()
@@ -724,22 +662,68 @@ impl Point {
                             let c = b.chapters.get(i)?;
                             let key = c.key.clone();
                             let selected = s.export_keys.contains(&key);
+                            let shown = s.ui.chapter == i;
+                            let already = s.ui.exported.contains(&key);
+                            let check = button_base(cx, "include", selected, move |s, cx| {
+                                cx.stop_propagation();
+                                if !s.export_keys.remove(&key) {
+                                    s.export_keys.insert(key.clone());
+                                }
+                            })
+                            .debug_selector(move || format!("include-chapter-{i}"))
+                            .size(px(16.))
+                            .px_0()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(INK))
+                            .when(selected, |el| {
+                                el.child(illustrations::icon("check", DARK, 13.))
+                            });
                             Some(
                                 row()
                                     .id(("export-ch", i))
-                                    .px_3()
+                                    .debug_selector(move || format!("show-chapter-{i}"))
+                                    .w_full()
+                                    .gap_2()
+                                    .px_2()
                                     .h(px(36.))
                                     .cursor_pointer()
-                                    .hover(|el| el.bg(rgb(SUB)))
-                                    .child(if selected { "☑" } else { "☐" })
-                                    .child(div().flex_1().truncate().child(c.name.clone()))
-                                    .child(quantity(c.pages, "page"))
+                                    .text_size(px(13.))
+                                    .when(shown, |el| {
+                                        el.bg(rgb(SUB)).border_l_2().border_color(rgb(INK))
+                                    })
+                                    .when(!selected, |el| el.opacity(0.65))
+                                    .hover(|el| el.bg(rgb(THIRD)))
+                                    .child(check)
+                                    .child(
+                                        div().w(px(36.)).truncate().child(
+                                            c.number
+                                                .map(wording::format_number)
+                                                .unwrap_or_else(|| "–".into()),
+                                        ),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().truncate().child(c.name.clone()),
+                                    )
+                                    .when(already, |el| {
+                                        el.child(
+                                            div()
+                                                .rounded_full()
+                                                .px_1()
+                                                .bg(rgb(THIRD))
+                                                .text_xs()
+                                                .child("exported"),
+                                        )
+                                    })
+                                    .child(div().text_xs().child(wording::human_bytes(c.bytes)))
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        if !s.export_keys.remove(&key) {
-                                            s.export_keys.insert(key.clone());
+                                        if s.ui.chapter != i {
+                                            s.ui.chapter = i;
+                                            s.ui.page = 0;
+                                            s.reset_preview();
                                         }
-                                        s.first_preview();
-                                        cx.notify()
+                                        s.ui.tab = 0;
+                                        cx.notify();
                                     })),
                             )
                         })
@@ -758,11 +742,28 @@ impl Point {
                 .justify_start()
                 .px_3()
                 .rounded_lg()
-                .child("Phone or tablet · original quality"),
+                .h(px(70.))
+                .bg(rgb(if original { SUB } else { DARK }))
+                .border_1()
+                .border_color(rgb(if original { INK } else { THIRD }))
+                .text_color(rgb(LIGHT))
+                .child(
+                    col()
+                        .gap_0()
+                        .flex_1()
+                        .min_w_0()
+                        .child("Phone or tablet · original quality")
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(INK))
+                                .child("Color pages exactly as downloaded, as a CBZ or PDF."),
+                        ),
+                ),
             );
             for device in self.settings.devices() {
                 let inches = device.inches_label();
-                let id = device.id;
+                let id = device.id.clone();
                 readers = readers.child(
                     button_base(cx, id.clone(), self.settings.device == id, move |s, _| {
                         s.settings.device = id.clone();
@@ -771,16 +772,27 @@ impl Point {
                     .rounded_lg()
                     .px_3()
                     .justify_between()
-                    .child(div().truncate().child(device.name))
+                    .bg(rgb(if device.id == self.settings.device {
+                        SUB
+                    } else {
+                        DARK
+                    }))
+                    .border_1()
+                    .border_color(rgb(if device.id == self.settings.device {
+                        INK
+                    } else {
+                        THIRD
+                    }))
+                    .text_color(rgb(LIGHT))
+                    .child(div().min_w_0().truncate().child(device.name))
                     .child(div().text_xs().child(inches)),
                 );
             }
             let destination = col()
                 .p_3()
-                .child(section("Reader"))
-                .child(readers.child(button(cx, "Edit readers", false, |s, _| {
+                .child(readers.child(button(cx, "+  New device", false, |s, _| {
                     s.ui.section = 0;
-                    s.ui.add_device = false;
+                    s.ui.add_device = true;
                     s.go(Settings);
                 })))
                 .when(original, |el| {
@@ -795,6 +807,7 @@ impl Point {
                             ),
                     )
                 })
+                .when(!original, |el| el.child(self.output_format(cx)))
                 .child(section("Destination"))
                 .child(
                     wrap()
@@ -856,16 +869,11 @@ impl Point {
                     .child(bar(self, 3, cx))
                     .when(!self.plan.folded[3], |el| {
                         el.child(
-                            row().p_2().child(
-                                button(
-                                    cx,
-                                    if all {
-                                        "Clear selection"
-                                    } else {
-                                        "Every chapter"
-                                    },
-                                    all,
-                                    move |s, _| {
+                            row()
+                                .p_2()
+                                .gap_1()
+                                .child(
+                                    button_base(cx, "every-chapter", false, move |s, _| {
                                         s.export_keys = if all {
                                             BTreeSet::new()
                                         } else {
@@ -876,11 +884,38 @@ impl Point {
                                                 })
                                                 .collect()
                                         };
-                                        s.first_preview();
-                                    },
+                                        s.status.clear();
+                                    })
+                                    .debug_selector(|| "select-all-chapters".into())
+                                    .bg(rgb(DARK))
+                                    .gap_1()
+                                    .px_1()
+                                    .text_size(px(13.))
+                                    .child(
+                                        div()
+                                            .size(px(16.))
+                                            .border_1()
+                                            .border_color(rgb(INK))
+                                            .rounded_sm()
+                                            .when(all, |el| {
+                                                el.bg(rgb(INK))
+                                                    .child(illustrations::icon("check", DARK, 13.))
+                                            }),
+                                    )
+                                    .child("Every chapter"),
                                 )
-                                .debug_selector(|| "select-all-chapters".into()),
-                            ),
+                                .child(
+                                    div()
+                                        .debug_selector(|| "export-range".into())
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&self.export_range)),
+                                )
+                                .child(
+                                    button(cx, "Select", false, |s, cx| s.apply_export_range(cx))
+                                        .text_size(px(12.))
+                                        .px_2(),
+                                ),
                         )
                         .child(chapters)
                     })
@@ -903,18 +938,18 @@ impl Point {
 }
 #[cfg(test)]
 mod tests {
-    use super::chapter_at;
+    use super::export_range;
     #[test]
-    fn skips_unselected_chapters() {
+    fn chapter_ranges_do_not_silently_empty_a_batch() {
         let chapters =
-            [("one", 2), ("two", 9), ("three", 3)].map(|(key, pages)| library::DownloadedChapter {
+            [("one", 1.), ("two", 1.5), ("three", 3.)].map(|(key, n)| library::DownloadedChapter {
                 key: key.into(),
-                pages,
+                number: Some(n),
                 ..Default::default()
             });
-        let keys = ["one".into(), "three".into()].into_iter().collect();
-        assert_eq!(chapter_at(&chapters, &keys, 0).unwrap().key, "one");
-        assert_eq!(chapter_at(&chapters, &keys, 1).unwrap().key, "three");
-        assert!(chapter_at(&chapters, &keys, 2).is_none());
+        let keys = export_range("1, 3-", &chapters).unwrap();
+        assert!(keys.contains("one") && keys.contains("three") && !keys.contains("two"));
+        assert!(export_range("9-", &chapters).is_err());
+        assert!(export_range("4-1", &chapters).is_err());
     }
 }
