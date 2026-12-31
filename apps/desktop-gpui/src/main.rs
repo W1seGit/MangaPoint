@@ -95,6 +95,7 @@ struct Point {
     shelf: shelf::Shelf,
     library_width: f32,
     queue: service::Queue,
+    speeds: library::SpeedDb,
     progress: transfers::Progress,
     tasks_view: tasks::TasksView,
     limits: [Entity<InputState>; 2],
@@ -334,6 +335,7 @@ impl Point {
             library_width: 900.,
             range,
             queue: vec![],
+            speeds: Default::default(),
             progress: Default::default(),
             tasks_view: Default::default(),
             limits: preferences::limit_inputs(&settings, window, cx),
@@ -412,6 +414,7 @@ impl Point {
                 self.shelf.invalidate()
             }
             Event::Queue(q) => self.queue = q,
+            Event::Speeds(speeds) => self.speeds = speeds,
             Event::Warning(msg) => self.status = msg,
             Event::DownloadProgress(event) => self.progress.note(event),
             Event::SavedChapter(key) => {
@@ -574,6 +577,7 @@ impl Point {
         }
         if self.page != page {
             self.ask_folder = false;
+            self.series.dismiss();
             self.close_task_dialog();
             self.shelf.reset();
         }

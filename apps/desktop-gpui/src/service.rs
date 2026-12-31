@@ -75,6 +75,7 @@ pub enum Command {
     ReadingState(PathBuf, bool),
     ForgetFile(String, String, bool),
     Delete(Vec<String>, bool),
+    DeleteChapters(String, Vec<String>),
     Quit,
 }
 pub enum Event {
@@ -82,6 +83,7 @@ pub enum Event {
     Installed(bool),
     EngineProgress(Option<u8>),
     Queue(Queue),
+    Speeds(library::SpeedDb),
     SavedChapter(String),
     DownloadProgress(pipeline::JobEvent),
     Warning(String),
@@ -192,6 +194,9 @@ pub fn run(
     }
     queue.retain(|(_, jobs)| !jobs.is_empty());
     service.emit(Event::Queue(queue));
+    service.emit(Event::Speeds(
+        JsonFile::new(service.paths.speeds_file()).load(),
+    ));
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -547,6 +552,26 @@ impl Service {
         self.emit(Event::ImportReport(Some(id), message));
         Ok(true)
     }
+    fn delete_downloads(&mut self, files: &LibraryFiles, id: &str, keys: &[String]) -> Result<()> {
+        let book = self.db.find(id).context("Book no longer exists")?;
+        ensure!(
+            !book.is_imported(),
+            "Imported books have no source to download again"
+        );
+        ensure!(
+            keys.iter().all(|key| book.chapter(key).is_some()),
+            "These downloads have changed. Check your selection."
+        );
+        for key in keys {
+            if let Err(error) = files.remove_chapter(id, key) {
+                self.save()?;
+                return Err(error.into());
+            }
+            self.db.remove_chapter(id, key);
+        }
+        Ok(())
+    }
+
     async fn execute(&mut self, job: Command, flag: &CancelFlag) -> Result<String> {
         let files = files(&self.paths, &self.settings);
         match job {
@@ -686,22 +711,17 @@ impl Service {
                 self.emit(Event::LibraryFolder(files.root().to_path_buf()));
                 Ok(String::new())
             }
+            Command::DeleteChapters(id, keys) => {
+                self.delete_downloads(&files, &id, &keys)?;
+                self.save()?;
+                Ok(format!("Deleted {}.", quantity(keys.len(), "download")))
+            }
             Command::Delete(ids, downloads_only) => {
                 for id in ids {
                     let book = self.db.find(&id).context("Book no longer exists")?;
                     if downloads_only {
-                        ensure!(
-                            !book.is_imported(),
-                            "Imported books have no source to download again"
-                        );
                         let keys: Vec<_> = book.chapters.iter().map(|c| c.key.clone()).collect();
-                        for key in keys {
-                            if let Err(error) = files.remove_chapter(&id, &key) {
-                                self.save()?;
-                                return Err(error.into());
-                            }
-                            self.db.remove_chapter(&id, &key);
-                        }
+                        self.delete_downloads(&files, &id, &keys)?;
                     } else {
                         files.remove_series(&id)?;
                         self.db.remove_series(&id);
@@ -927,7 +947,8 @@ impl Service {
                     !self.db.find(&id).is_some_and(Book::is_imported),
                     "That title belongs to an imported book"
                 );
-                let job = super::transfers::Transfer {
+                let mut job = super::transfers::Transfer {
+                    speed_file: self.paths.speeds_file(),
                     client,
                     files,
                     title,
@@ -1064,6 +1085,54 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deleting_a_selection_preserves_other_chapters_and_the_series() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut s = Service {
+            worker: async_channel::unbounded().0.downgrade(),
+            paths: AppPaths::new(temp.path()),
+            db: Default::default(),
+            settings: Default::default(),
+            events: async_channel::unbounded().0,
+            server: None,
+        };
+        let files = files(&s.paths, &s.settings);
+        let id = library::series_id("Book");
+        for key in ["a", "b"] {
+            s.db.record_chapter(
+                "Book",
+                &s.settings.conversion,
+                library::DownloadedChapter {
+                    key: key.into(),
+                    ..Default::default()
+                },
+                0,
+            );
+            std::fs::create_dir_all(files.chapter_dir(&id, key))?;
+            std::fs::write(files.page_path(&id, key, 0), key)?;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let flag = CancelFlag::new();
+        assert!(
+            rt.block_on(s.execute(
+                Command::DeleteChapters(id.clone(), vec!["a".into(), "unknown".into()]),
+                &flag
+            ))
+            .is_err()
+        );
+        assert!(files.page_path(&id, "a", 0).exists());
+        rt.block_on(s.execute(Command::DeleteChapters(id.clone(), vec!["a".into()]), &flag))?;
+        let db: LibraryDb = JsonFile::new(s.paths.library_file()).load();
+        assert!(db.find(&id).unwrap().chapter("a").is_none());
+        assert!(!files.chapter_dir(&id, "a").exists());
+        assert_eq!(std::fs::read_to_string(files.page_path(&id, "b", 0))?, "b");
+        rt.block_on(s.execute(Command::DeleteChapters(id.clone(), vec!["b".into()]), &flag))?;
+        assert!(s.db.find(&id).unwrap().chapters.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn local_round_trip() -> Result<()> {
         let temp = tempfile::tempdir()?;

@@ -56,6 +56,7 @@ impl Progress {
 pub struct Transfer<C> {
     pub client: C,
     pub files: library::LibraryFiles,
+    pub speed_file: PathBuf,
     pub title: String,
     pub requests: Vec<ChapterRequest>,
     pub settings: library::Settings,
@@ -64,7 +65,64 @@ pub struct Transfer<C> {
     pub flag: CancelFlag,
 }
 impl<C: catalog::Catalog> Transfer<C> {
-    pub async fn run(&self) {
+    /// Single-source requests have already been restricted by the picker. Only
+    /// compare sources that cover about as many chapters as the best one.
+    async fn order_sources(&mut self) {
+        let file = library::JsonFile::<library::SpeedDb>::new(&self.speed_file);
+        let mut speeds = file.load();
+        let ranked = pipeline::rank_sources(&self.requests, |id| speeds.speed(id));
+        if ranked.len() < 2 {
+            return;
+        }
+        let tier = pipeline::top_tier(&ranked);
+        if tier.len() >= 2 {
+            let now = service::now();
+            let probes: Vec<_> = tier
+                .into_iter()
+                .filter(|r| !speeds.is_fresh(&r.source_id, now))
+                .filter_map(|r| {
+                    let option = self
+                        .requests
+                        .iter()
+                        .flat_map(|q| &q.options)
+                        .find(|o| o.source_id == r.source_id)?;
+                    Some((r.source_id.clone(), option.clone()))
+                })
+                .collect();
+            if !probes.is_empty() {
+                let _ = self
+                    .events
+                    .try_send(Event::Status("Checking which source is fastest…".into()));
+                for (id, speed) in pipeline::probe::probe_sources_cancellable(
+                    &self.client,
+                    &probes,
+                    &pipeline::RetryPolicy::default(),
+                    &self.flag,
+                )
+                .await
+                {
+                    match speed {
+                        Some(rate) => speeds.record(&id, rate, service::now()),
+                        None => speeds.record_failure(&id, service::now()),
+                    }
+                }
+                if let Err(error) = file.save(&speeds) {
+                    let _ = self.events.try_send(Event::Warning(error.to_string()));
+                }
+                let _ = self.events.try_send(Event::Speeds(speeds.clone()));
+                let _ = self.events.try_send(Event::Status("Downloading…".into()));
+            }
+        }
+        let ranked = pipeline::rank_sources(&self.requests, |id| speeds.speed(id));
+        self.requests = pipeline::apply_choice(
+            std::mem::take(&mut self.requests),
+            &pipeline::SourceChoice::Adaptive,
+            &ranked,
+        )
+        .requests;
+    }
+    pub async fn run(&mut self) {
+        self.order_sources().await;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let id = library::series_id(&self.title);
         let policy = Default::default();
@@ -152,6 +210,58 @@ mod tests {
     use catalog::fake::FakeCatalog;
     use pipeline::{CancelFlag, ChapterRef, ChapterRequest};
     #[test]
+    fn adaptive_tests_equivalent_sources_once_and_reuses_the_fastest() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = FakeCatalog::new();
+        for (id, name) in [(1, "slow"), (2, "fast")] {
+            client.set_pages(id, &[name]);
+            client.set_bytes(
+                name,
+                include_bytes!("../../../docs/screenshots/library.jpg").to_vec(),
+            );
+        }
+        client.set_path_latency_ms("slow", 50);
+        let mut job = Transfer {
+            speed_file: dir.path().join("speed.json"),
+            client,
+            files: library::LibraryFiles::new(dir.path()),
+            title: "Book".into(),
+            requests: vec![ChapterRequest {
+                name: "First".into(),
+                key: Some("c1".into()),
+                number: Some(1.),
+                options: vec![
+                    ChapterRef {
+                        chapter_id: 1,
+                        source_id: "slow".into(),
+                    },
+                    ChapterRef {
+                        chapter_id: 2,
+                        source_id: "fast".into(),
+                    },
+                ],
+            }],
+            settings: Default::default(),
+            worker: async_channel::unbounded().0,
+            events: async_channel::unbounded().0,
+            flag: CancelFlag::new(),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(job.order_sources());
+        assert_eq!(job.requests[0].options[0].source_id, "fast");
+        let calls = job.client.calls();
+        assert!(calls.iter().any(|c| c == "pages 1"));
+        assert!(calls.iter().any(|c| c == "pages 2"));
+        job.requests[0].options.reverse();
+        rt.block_on(job.order_sources());
+        assert_eq!(job.client.calls(), calls);
+        assert_eq!(job.requests[0].options[0].source_id, "fast");
+    }
+
+    #[test]
     fn parallel_chapters_update_the_matching_queue_entries() {
         let dir = tempfile::tempdir().unwrap();
         let client = FakeCatalog::new();
@@ -187,7 +297,8 @@ mod tests {
         );
         let (worker, saved) = async_channel::unbounded();
         let (events, progress) = async_channel::unbounded();
-        let job = Transfer {
+        let mut job = Transfer {
+            speed_file: dir.path().join("speed.json"),
             client,
             files: library::LibraryFiles::new(dir.path()),
             title: "Book".into(),

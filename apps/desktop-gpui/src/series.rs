@@ -11,7 +11,19 @@ use wording::{format_date, format_number, human_bytes};
 mod order;
 use order::{latest_upload, visible_chapters};
 
+#[derive(Default)]
+struct Selection<'a> {
+    have: usize,
+    queued: usize,
+    pending: Vec<&'a ChapterRequest>,
+    coverage: Vec<(&'a str, &'a str, usize)>,
+    single: Option<(&'a str, &'a str, usize)>,
+}
+
 pub struct Table {
+    choice: pipeline::SourceChoice,
+    picker: bool,
+    delete: Vec<String>,
     pub generation: u64,
     pub loading: bool,
     pub warning: String,
@@ -30,6 +42,10 @@ pub struct Table {
     anchor: Option<usize>,
 }
 impl Table {
+    pub fn dismiss(&mut self) {
+        self.picker = false;
+        self.delete.clear();
+    }
     pub fn new(window: &mut Window, cx: &mut Context<Point>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter chapters"));
         cx.subscribe(&filter, |s, _, event: &InputEvent, cx| {
@@ -40,6 +56,9 @@ impl Table {
         })
         .detach();
         Self {
+            choice: Default::default(),
+            picker: false,
+            delete: vec![],
             generation: 0,
             loading: false,
             warning: String::new(),
@@ -85,6 +104,8 @@ impl Point {
         }
     }
     pub fn start_series(&mut self, title: String, sources: Vec<library::SavedSource>, page: Page) {
+        self.series.dismiss();
+        self.series.choice = Default::default();
         self.series.generation += 1;
         self.series.loading = false;
         self.series.warning.clear();
@@ -161,7 +182,9 @@ impl Point {
         }
     }
     pub fn back_from_series(&mut self) {
-        if self.picked.is_empty() {
+        if self.series.picker || !self.series.delete.is_empty() {
+            self.series.dismiss()
+        } else if self.picked.is_empty() {
             self.go(self.series.origin)
         } else {
             self.picked.clear()
@@ -205,26 +228,244 @@ impl Point {
             .get(n)
             .filter(|c| c.key == key)
     }
+    fn pending_chapters(&self) -> Selection<'_> {
+        let queued: std::collections::HashSet<_> = self
+            .queue
+            .iter()
+            .filter(|(title, _)| title == &self.title)
+            .flat_map(|(_, requests)| requests)
+            .filter_map(|r| r.key.as_deref())
+            .collect();
+        let mut selected = Selection::default();
+        for &i in &self.picked {
+            let Some(r) = self.chapters.get(i) else {
+                continue;
+            };
+            if self.saved_chapter(i).is_some() {
+                selected.have += 1;
+            } else if r.key.as_deref().is_some_and(|k| queued.contains(k)) {
+                selected.queued += 1;
+            } else if !r.options.is_empty() {
+                selected.pending.push(r);
+                for (n, source) in r.options.iter().enumerate() {
+                    let id = source.source_id.as_str();
+                    if r.options[..n].iter().any(|o| o.source_id == id) {
+                        continue;
+                    }
+                    if let Some(entry) = selected.coverage.iter_mut().find(|entry| entry.0 == id) {
+                        entry.2 += 1;
+                    } else {
+                        let name = self
+                            .chapter_sources
+                            .iter()
+                            .find(|s| s.source_id == id)
+                            .map(|s| s.source_name.as_str())
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or(id);
+                        selected.coverage.push((id, name, 1));
+                    }
+                }
+            }
+        }
+        selected
+            .coverage
+            .sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(b.1)));
+        if let pipeline::SourceChoice::Only(wanted) = &self.series.choice {
+            selected.single = selected.coverage.iter().copied().find(|v| v.0 == wanted);
+        }
+        selected
+    }
+    fn choose_source(&self, selection: &Selection, cx: &Context<Self>) -> Div {
+        let current = selection
+            .single
+            .map_or("Adaptive (recommended)", |(_, name, _)| name);
+        let field = button_base(cx, "download-source", false, |s, _| {
+            s.series.picker = !s.series.picker
+        })
+        .debug_selector(|| "download-source".into())
+        .gap_2()
+        .child(icon("layers", INK, 15.))
+        .child(div().max_w(px(173.)).truncate().child(current.to_owned()))
+        .child(icon("chevron-down", INK, 14.));
+        let mut picker = div().relative().child(field);
+        if self.series.picker {
+            let choice = |value: pipeline::SourceChoice, id: String, text: String, on: bool| {
+                button_base(cx, id.clone(), on, move |s, _| {
+                    s.series.picker = false;
+                    s.series.choice = value.clone();
+                })
+                .debug_selector(move || id.clone())
+                .w_full()
+                .justify_start()
+                .child(div().truncate().child(text))
+            };
+            let menu =
+                col()
+                    .id("download-source-menu")
+                    .occlude()
+                    .gap_1()
+                    .p_2()
+                    .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                        s.series.picker = false;
+                        cx.notify()
+                    }))
+                    .w(px(325.))
+                    .max_h(px(314.))
+                    .overflow_y_scroll()
+                    .bg(rgb(DARK))
+                    .rounded(px(18.))
+                    .border_1()
+                    .border_color(rgb(THIRD))
+                    .shadow_lg()
+                    .child(choice(
+                        pipeline::SourceChoice::Adaptive,
+                        "use-adaptive".into(),
+                        "Adaptive (recommended)".into(),
+                        selection.single.is_none(),
+                    ))
+                    .children(selection.coverage.iter().enumerate().map(
+                        |(i, &(id, name, count))| {
+                            let rate = self
+                                .speeds
+                                .speed(id)
+                                .map_or_else(String::new, |v| format!(" · about {v:.0} pages/s"));
+                            let text =
+                                format!("{name} · {count} of {}{rate}", selection.pending.len());
+                            choice(
+                                pipeline::SourceChoice::Only(id.to_owned()),
+                                format!("use-source-{i}"),
+                                text,
+                                selection.single.is_some_and(|v| v.0 == id),
+                            )
+                        },
+                    ));
+            picker = picker.child(
+                div().absolute().right_0().top_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::BottomRight)
+                            .offset(point(px(0.), px(-6.)))
+                            .snap_to_window_with_margin(px(12.))
+                            .child(menu),
+                    )
+                    .with_priority(2),
+                ),
+            );
+        }
+        picker
+    }
+    fn selection_bar(&self, cx: &Context<Self>) -> Div {
+        let selection = self.pending_chapters();
+        let new = selection.pending.len();
+        let offered = selection.single.map_or(new, |entry| entry.2);
+        let have = selection.have;
+        let mut info = Vec::new();
+        if have > 0 {
+            info.push(format!("{have} downloaded"))
+        }
+        if selection.queued > 0 {
+            info.push(format!("{} in the queue", selection.queued))
+        }
+        let can_delete =
+            have > 0 && self.db.find(&self.book).is_some_and(|b| !b.is_imported()) && !self.busy;
+        let mut actions = row()
+            .gap_2()
+            .flex_wrap()
+            .when(selection.coverage.len() >= 2, |r| {
+                r.child(self.choose_source(&selection, cx))
+            })
+            .when(offered < new, |r| {
+                r.child(
+                    div()
+                        .debug_selector(|| "not-offered".into())
+                        .text_color(rgb(0xe7b36a))
+                        .child(format!("{} not offered", new - offered)),
+                )
+            })
+            .when(can_delete, |r| {
+                r.child(
+                    button_base(cx, "delete-picked", false, |s, _| {
+                        s.series.delete = s
+                            .picked
+                            .iter()
+                            .filter_map(|i| s.saved_chapter(*i).map(|c| c.key.clone()))
+                            .collect();
+                    })
+                    .debug_selector(|| "delete-picked".into())
+                    .gap_2()
+                    .text_color(rgb(0xf08585))
+                    .child(icon("trash", 0xf08585, 15.))
+                    .child(format!("Delete {have} downloaded")),
+                )
+            });
+        if offered > 0 {
+            actions = actions.child(
+                button_base(cx, "download-picked", true, |s, _| s.download_chapters())
+                    .debug_selector(|| "download-picked".into())
+                    .gap_2()
+                    .child(icon("download", DARK, 16.))
+                    .child(format!("Add {offered} to downloads")),
+            );
+        } else if selection.queued > 0 {
+            actions = actions.child(
+                button(cx, "View downloads", true, |s, _| s.go(Tasks))
+                    .debug_selector(|| "view-downloads".into()),
+            );
+        } else if have > 0 {
+            actions = actions.child(
+                button(cx, "Export them", true, |s, _| s.export_chapters())
+                    .debug_selector(|| "export-picked".into()),
+            );
+        }
+        row()
+            .justify_between()
+            .flex_wrap()
+            .flex_none()
+            .child(
+                col()
+                    .gap_0()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{} selected", self.picked.len())),
+                    )
+                    .when(!info.is_empty(), |c| {
+                        c.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(0x938883))
+                                .child(info.join(" · ")),
+                        )
+                    }),
+            )
+            .child(actions)
+    }
+    pub fn delete_chapter_dialog(&self, cx: &Context<Self>) -> Option<Div> {
+        if self.series.delete.is_empty() {
+            return None;
+        }
+        Some(div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(rgba(0x00000099)).child(
+            col().w(px(460.)).max_w(relative(0.94)).p_6().rounded(px(25.)).bg(rgb(BG))
+                .child(label(format!("Delete {}?", quantity(self.series.delete.len(),"downloaded chapter"))))
+                .child(format!("The downloaded pages of the chapters you ticked in {} will be deleted from this computer. The series stays in your library and you can download them again. Files you already exported are kept.",self.title))
+                .child(row().justify_end().child(button(cx,"Keep",false,|s,_|s.series.delete.clear()).debug_selector(||"keep-picked".into()))
+                    .child(button(cx,"Delete",true,|s,_|{
+                        let keys=std::mem::take(&mut s.series.delete);
+                        s.send(Command::DeleteChapters(s.book.clone(),keys),"Deleting downloads…");
+                    }).debug_selector(||"confirm-delete-picked".into()).bg(rgb(0xf08585))))
+        ))
+    }
     pub fn download_chapters(&mut self) {
         if self.settings.ask_download_folder && !self.ask_folder {
             self.ask_folder = true;
             return;
         }
         self.ask_folder = false;
-        let requests = self
-            .picked
-            .iter()
-            .copied()
-            .filter(|i| self.saved_chapter(*i).is_none())
-            .filter_map(|i| self.chapters.get(i))
-            .filter(|c| !c.options.is_empty())
-            .filter(|c| {
-                !self.queue.iter().any(|(title, batch)| {
-                    *title == self.title && batch.iter().any(|r| r.key == c.key)
-                })
-            })
-            .cloned()
-            .collect::<Vec<_>>();
+        let selection = self.pending_chapters();
+        let mut requests: Vec<_> = selection.pending.into_iter().cloned().collect();
+        if selection.single.is_some() {
+            requests = pipeline::apply_choice(requests, &self.series.choice, &[]).requests;
+        }
         if requests.is_empty() {
             self.status = "No new chapters to download.".into();
             return;
@@ -758,32 +999,7 @@ impl Point {
                     )),
             )
         } else {
-            let have = self
-                .picked
-                .iter()
-                .filter(|i| self.saved_chapter(**i).is_some())
-                .count();
-            let new = self.picked.len() - have;
-            view.child(
-                row()
-                    .flex_wrap()
-                    .child(format!("{} selected", self.picked.len()))
-                    .child(button(cx, "Clear", false, |s, _| s.picked.clear()))
-                    .when(have > 0, |r| {
-                        r.child(
-                            button(cx, "Export them", true, |s, _| s.export_chapters())
-                                .debug_selector(|| "export-picked".into()),
-                        )
-                    })
-                    .when(new > 0, |r| {
-                        r.child(
-                            button(cx, format!("Add {new} to downloads"), true, |s, _| {
-                                s.download_chapters()
-                            })
-                            .debug_selector(|| "download-picked".into()),
-                        )
-                    }),
-            )
+            view.child(self.selection_bar(cx))
         }
     }
 }

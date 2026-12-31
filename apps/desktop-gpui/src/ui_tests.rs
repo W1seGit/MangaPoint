@@ -431,6 +431,100 @@ fn late_chapter_responses_cannot_overwrite_a_reopened_series(cx: &mut TestAppCon
     });
 }
 
+fn online_series(s: &mut Point, cx: &mut gpui::Context<Point>) {
+    let sources = ["One", "Two"]
+        .into_iter()
+        .map(|id| library::SavedSource {
+            source_id: id.to_owned(),
+            source_name: id.to_owned(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    let title = "North".to_owned();
+    s.start_series(title.clone(), sources, Page::Chapters);
+    let merged = search::merge_chapters(&[
+        (1..=5)
+            .map(|n| catalog::fake::chapter(n, n as f64, 100))
+            .collect(),
+        vec![
+            catalog::fake::chapter(12, 2., 200),
+            catalog::fake::chapter(15, 5., 200),
+        ],
+    ]);
+    let requests = pipeline::requests_from_merged(&merged, &["One".into(), "Two".into()]);
+    s.db.record_chapter(
+        &title,
+        &s.settings.conversion,
+        library::DownloadedChapter {
+            key: requests[0].key.clone().unwrap(),
+            number: Some(1.),
+            name: "First".into(),
+            source_id: "One".into(),
+            pages: 1,
+            ..Default::default()
+        },
+        0,
+    );
+    s.refresh_saved_chapters();
+    s.queue = vec![(title, vec![requests[4].clone()])];
+    s.chapters = requests;
+    s.series.merged = merged;
+    s.sort_chapters(cx);
+    s.picked = (0..5).collect();
+    s.settings.ask_download_folder = true;
+    cx.notify();
+}
+
+#[gpui::test]
+fn one_source_shows_unavailable_and_excludes_queued_and_saved(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| view.update(cx, online_series));
+    cx.run_until_parked();
+    click(cx, "download-source");
+    click(cx, "use-source-1");
+    assert!(cx.debug_bounds("not-offered").is_some());
+    click(cx, "download-source");
+    click(cx, "use-adaptive");
+    assert!(cx.debug_bounds("not-offered").is_none());
+    click(cx, "download-source");
+    click(cx, "use-source-1");
+    click(cx, "download-picked");
+    click(cx, "confirm-download");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Tasks);
+        assert_eq!(s.queue.len(), 2);
+        let pending = &s.queue[1].1;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].number, Some(2.));
+        assert_eq!(pending[0].options.len(), 1);
+        assert_eq!(pending[0].options[0].source_id, "Two");
+    });
+}
+
+#[gpui::test]
+fn selected_download_deletion_needs_confirmation(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            online_series(s, cx);
+            s.tx = tx;
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "delete-picked");
+    click(cx, "keep-picked");
+    assert!(rx.is_empty());
+    click(cx, "delete-picked");
+    click(cx, "confirm-delete-picked");
+    let (super::Command::DeleteChapters(id, keys), _) = rx.try_recv().unwrap() else {
+        panic!("expected deletion")
+    };
+    assert_eq!(id, library::series_id("North"));
+    assert_eq!(keys, vec![library::chapter_key(Some(1.), 1)]);
+}
+
 #[gpui::test]
 fn series_sort_range_filter_and_export(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
@@ -1029,6 +1123,15 @@ fn offscreen_screenshots() -> anyhow::Result<()> {
                 "blank {page:?} frame"
             );
             image.save(output.path().join(format!("{width}-{page:?}.png")))?;
+            if page == Page::Chapters {
+                cx.update(|cx| view.update(cx, online_series));
+                for _ in 0..2 {
+                    cx.run_until_parked();
+                    cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+                }
+                cx.capture_screenshot(window.into())?
+                    .save(output.path().join(format!("{width}-Selection.png")))?;
+            }
             if page == Page::Library {
                 let _rx = cx.update(|cx| view.update(cx, scan_fixture));
                 for _ in 0..2 {

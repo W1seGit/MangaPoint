@@ -413,6 +413,7 @@ impl Render for Point {
             .children(self.shelf_dialog(cx))
             .children(self.task_dialog(cx))
             .children(self.folder_dialog(cx))
+            .children(self.delete_chapter_dialog(cx))
             .children(self.source_dialog(h, cx))
             .children(self.import_dialog(window, cx))
     }
