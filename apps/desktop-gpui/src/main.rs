@@ -99,7 +99,7 @@ struct Point {
     focus_page: bool,
     motion: dock::Motion,
     ui: workspace::Ui,
-    drag: Option<(usize, f32, f32)>,
+    drag: Option<crop::Drag>,
     editor: Option<devices::Editor>,
     pending: Option<devices::Leave>,
     preset_name: Entity<InputState>,

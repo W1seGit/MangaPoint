@@ -129,7 +129,13 @@ impl Point {
                     .track_scroll(handle)
                     .overflow_y_scroll()
                     .pr(px(gutter))
-                    .child(body),
+                    // One Linux wheel notch delivers three lines. The
+                    // reference inspector moves about 139 logical pixels.
+                    // Trackpads deliver pixel deltas and keep their scale.
+                    .when(cfg!(target_os = "linux") && i == 1, |e| {
+                        e.line_height(px(46.3))
+                    })
+                    .child(body.when(i == 1, |e| e.line_height(relative(1.5)))),
             )
             .child(div().absolute().inset_0().child(styled_scrollbar(
                 Scrollbar::vertical(handle).id(("panel-scroll", i)),

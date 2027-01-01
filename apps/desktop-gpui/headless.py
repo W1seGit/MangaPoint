@@ -336,7 +336,73 @@ def label_coverage(env):
                for red in pixels_in(env, *region)[::3])
 
 
-def export_book(name, profile, click, type_keys, capture, env):
+def edit_pages(name, profile, click, type_keys, capture):
+    """Exercise the inspector through the private pointer and keyboard."""
+    def enter(x, y, text):
+        click(x, y)
+        type_keys("-M", "ctrl", "-k", "a", "-m", "ctrl", text)
+        type_keys("-k", "Return")
+        time.sleep(0.6)
+
+    def top():
+        click(107, 435, "scroll", -12)
+        time.sleep(0.65)
+
+    click(95, 514)  # advanced settings
+    click(72, 428)  # Crop
+    time.sleep(0.65)
+    click(225, 551)  # Manual
+    time.sleep(0.8)
+    capture("manual")
+    click(97, 448, "scroll", 2)
+    time.sleep(0.75)
+    enter(52, 447, "8")
+    click(206, 570)  # Series
+    time.sleep(0.35)
+    capture("crop-scope")
+    click(69, 648)  # Apply
+    time.sleep(1.3)
+    click(337, 191)  # page 2 should inherit the same crop
+    time.sleep(0.8)
+    capture("applied")
+    top()
+    click(72, 428)
+    time.sleep(0.6)
+    click(91, 385)  # Spreads and zoom
+    time.sleep(0.6)
+    enter(117, 597, "135")
+    click(419, 58)  # finish editing the zoom field
+    time.sleep(0.75)
+    click(197, 644)  # Crop to centre
+    time.sleep(1.0)
+    capture("zoomed")
+    top()
+    click(86, 385)
+    time.sleep(0.6)
+    click(69, 470)  # Look
+    time.sleep(0.6)
+    click(127, 600)  # Reset to neutral
+    time.sleep(0.8)
+    click(107, 450, "scroll", 17)
+    time.sleep(0.7)
+    click(78, 471)  # Patterned
+    time.sleep(1.0)
+    capture("shading")
+    for _ in range(40):
+        books = json.loads((profile / "library.json").read_text())["series"]
+        book = next(b for b in books if b["id"] == "my-import")
+        crops = book.get("crops", {})
+        series = crops.get("series") or {}
+        settings = book.get("settings", {})
+        expected = dict(contrast=50, dither="Ordered", zoom={"Percent": 135}, zoom_mode="Crop")
+        if (series.get("left") == 0.08 and not crops.get("pages") and not crops.get("chapters")
+                and all(settings.get(k) == v for k, v in expected.items())):
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"{name} saved different conversion choices: {crops} {settings}")
+
+
+def export_book(name, profile, click, type_keys, capture, env, editor=False):
     """Use displayed controls and the real writer on a disposable local folder."""
     click(790, 863)
     time.sleep(1.5)
@@ -348,6 +414,8 @@ def export_book(name, profile, click, type_keys, capture, env):
     click(635, 438)
     time.sleep(1.5)
     capture("ready")
+    if editor:
+        edit_pages(name, profile, click, type_keys, capture)
     click(1250, 782)
     history = profile / "exports.json"
     for _ in range(160):
@@ -372,6 +440,8 @@ def export_book(name, profile, click, type_keys, capture, env):
     if Path(entry["path"]) != target or entry["bytes"] != target.stat().st_size:
         raise RuntimeError(f"{name} recorded a different file than the one written")
     files = {target.name: xtc_contents(name, target)}
+    if editor:
+        return files, coverage
     # Dismiss the completion toast, resize Presets, then reach the lower
     # controls by scrolling the Send to panel. No profile values are edited.
     click(1394, 774)
@@ -434,7 +504,8 @@ def xtc_contents(name, target):
     return data[:created] + data[created + 4:]
 
 
-def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False, export=False):
+def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False, export=False, editor=False):
+    export = export or editor
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -496,7 +567,7 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                 print(f"Captured {name} {page}", flush=True)
 
             if export:
-                result, coverage = export_book(name, profile, click, type_keys, capture, isolated)
+                result, coverage = export_book(name, profile, click, type_keys, capture, isolated, editor)
                 if reference_export is not None and reference_export != result:
                     raise RuntimeError("XTC bytes differ outside the creation timestamp")
                 reference_export = result
@@ -586,6 +657,8 @@ def main():
     parser.add_argument("--catalog", action="store_true",
                         help="Include offline catalog search and chapters in the comparison")
     paths = parser.add_mutually_exclusive_group()
+    paths.add_argument("--editor", action="store_true",
+                       help="Apply crop, zoom and shading edits and compare the exported pages")
     paths.add_argument("--export", action="store_true",
                        help="Compare local XTC exports from the two real editors")
     paths.add_argument("--imported", action="store_true",
@@ -595,7 +668,7 @@ def main():
     paths.add_argument("--workflow", action="store_true",
                         help="Also download, read and upgrade a chapter in both temporary profiles")
     args = parser.parse_args()
-    if args.workflow or args.planner or args.imported or args.export:
+    if args.workflow or args.planner or args.imported or args.export or args.editor:
         args.catalog = True
     if args.catalog:
         args.compare = True
@@ -618,7 +691,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
         with private_display(Path(runtime), output, args.size) as env:
             if args.compare:
-                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported, args.export)
+                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported, args.export, args.editor)
             else:
                 walkthrough(binary, Path(runtime), output, env)
 

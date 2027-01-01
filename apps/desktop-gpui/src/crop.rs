@@ -1,137 +1,250 @@
-//! Crop coordinates refer to the prepared source, before it is fitted to the device.
+//! Crop interaction is local until Apply. Record the size of the actual
+//! image at pointer down so handles, zoom and letterboxing agree.
 use super::*;
 use library::CropRect;
 
-fn drag_edge(crop: CropRect, edge: usize, start: f32, delta: f32) -> CropRect {
-    let mut edges = crop.as_array();
-    let direction = if edge < 2 { 1. } else { -1. };
-    edges[edge] = (start + direction * delta).clamp(0., (0.99 - edges[(edge + 2) % 4]).max(0.));
-    let [left, top, right, bottom] = edges;
-    CropRect {
-        left,
-        top,
-        right,
-        bottom,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Handle {
+    NW,
+    N,
+    NE,
+    E,
+    SE,
+    S,
+    SW,
+    W,
+    Move,
+}
+use Handle::*;
+impl Handle {
+    fn cursor(self) -> CursorStyle {
+        match self {
+            NW | SE => CursorStyle::ResizeUpLeftDownRight,
+            NE | SW => CursorStyle::ResizeUpRightDownLeft,
+            N | S => CursorStyle::ResizeUpDown,
+            E | W => CursorStyle::ResizeLeftRight,
+            Move => CursorStyle::OpenHand,
+        }
+    }
+    fn apply(self, crop: CropRect, dx: f32, dy: f32) -> CropRect {
+        let [mut l, mut t, mut r, mut b] = crop.as_array();
+        if self == Move {
+            let x = dx.clamp(-l, r);
+            let y = dy.clamp(-t, b);
+            l += x;
+            r -= x;
+            t += y;
+            b -= y;
+        } else {
+            if matches!(self, W | NW | SW) {
+                l = (l + dx).clamp(0., (0.99 - r).max(0.))
+            }
+            if matches!(self, N | NW | NE) {
+                t = (t + dy).clamp(0., (0.99 - b).max(0.))
+            }
+            if matches!(self, E | NE | SE) {
+                r = (r - dx).clamp(0., (0.99 - l).max(0.))
+            }
+            if matches!(self, S | SE | SW) {
+                b = (b - dy).clamp(0., (0.99 - t).max(0.))
+            }
+        }
+        CropRect {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        }
+        .normalized()
     }
 }
+#[derive(Clone, Copy)]
+pub(super) struct Drag {
+    handle: Handle,
+    initial: CropRect,
+    start: gpui::Point<Pixels>,
+    size: Size<Pixels>,
+}
 impl Point {
+    fn begin_crop(&self, handle: Handle, size: Size<Pixels>, cx: &Context<Self>) -> Div {
+        div().absolute().cursor(handle.cursor()).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, e: &MouseDownEvent, window, cx| {
+                s.drag = Some(Drag {
+                    handle,
+                    initial: s.crop,
+                    start: e.position,
+                    size,
+                });
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+    }
     pub fn crop_editor(
         &self,
         image: Arc<Image>,
         ratio: f32,
-        available: f32,
+        width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        let width = available;
         let height = width / ratio;
+        let size = gpui::size(px(width), px(height));
         let [l, t, r, b] = self.crop.as_array();
+        let x = l * width;
+        let y = t * height;
+        let w = (1. - l - r) * width;
+        let h = (1. - t - b) * height;
         let mut editor = div()
             .relative()
             .flex_none()
             .w(px(width))
             .h(px(height))
+            .overflow_hidden()
             .child(img(image).size_full())
             .children(
                 [
-                    (0., 0., l, 1.),
-                    (1. - r, 0., r, 1.),
-                    (l, 0., 1. - l - r, t),
-                    (l, 1. - b, 1. - l - r, b),
+                    (0., 0., width, y),
+                    (0., y + h, width, b * height),
+                    (0., y, x, h),
+                    (x + w, y, r * width, h),
                 ]
                 .into_iter()
                 .filter(|(_, _, w, h)| *w > 0. && *h > 0.)
                 .map(|(x, y, w, h)| {
                     div()
                         .absolute()
-                        .left(px(x * width))
-                        .top(px(y * height))
-                        .w(px(w * width))
-                        .h(px(h * height))
-                        .bg(rgba(0x00000077))
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(w))
+                        .h(px(h))
+                        .bg(rgba(0x0000009e))
                 }),
             )
             .child(
-                div()
-                    .absolute()
-                    .left(px(l * width))
-                    .right(px(r * width))
-                    .top(px(t * height))
-                    .bottom(px(b * height))
-                    .border_2()
-                    .border_color(rgb(0xffcc75)),
-            )
-            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
-                if e.pressed_button == Some(MouseButton::Left)
-                    && let Some((edge, start, value)) = s.drag
-                {
-                    let delta = if edge % 2 == 0 {
-                        (f32::from(e.position.x) - start) / width
-                    } else {
-                        (f32::from(e.position.y) - start) / height
-                    };
-                    s.crop = drag_edge(s.crop, edge, value, delta);
-                    s.preview = None;
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    if s.drag.take().is_some() {
-                        s.refresh_crop();
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    if s.drag.take().is_some() {
-                        s.refresh_crop();
-                        cx.notify();
-                    }
-                }),
+                self.begin_crop(Move, size, cx)
+                    .debug_selector(|| "crop-move".into())
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(w))
+                    .h(px(h))
+                    .border_1()
+                    .border_color(rgb(scene::INK)),
             );
-        for (i, fraction) in [l, t, 1. - r, 1. - b].into_iter().enumerate() {
-            let edge = div()
-                .absolute()
-                .cursor_pointer()
-                .bg(rgba(0xffcc7555))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, e: &MouseDownEvent, _, _| {
-                        let start = if i % 2 == 0 {
-                            e.position.x
-                        } else {
-                            e.position.y
-                        };
-                        s.drag = Some((i, f32::from(start), s.crop.as_array()[i]));
-                    }),
+        for f in [0.33, 0.66] {
+            editor = editor
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(x + w * f))
+                        .top(px(y))
+                        .h(px(h))
+                        .w(px(1.))
+                        .bg(rgba(0xffffff70)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y + h * f))
+                        .w(px(w))
+                        .h(px(1.))
+                        .bg(rgba(0xffffff70)),
                 );
-            editor = editor.child(if i % 2 == 0 {
-                edge.top_0()
-                    .h_full()
-                    .w(px(10.))
-                    .left(px((width - 10.) * fraction))
-            } else {
-                edge.left_0()
-                    .w_full()
-                    .h(px(10.))
-                    .top(px((height - 10.) * fraction))
-            });
+        }
+        for (handle, fx, fy, id) in [
+            (NW, 0., 0., "crop-nw"),
+            (N, 0.5, 0., "crop-n"),
+            (NE, 1., 0., "crop-ne"),
+            (E, 1., 0.5, "crop-e"),
+            (SE, 1., 1., "crop-se"),
+            (S, 0.5, 1., "crop-s"),
+            (SW, 0., 1., "crop-sw"),
+            (W, 0., 0.5, "crop-w"),
+        ] {
+            editor = editor.child(
+                self.begin_crop(handle, size, cx)
+                    .debug_selector(move || id.into())
+                    .left(px(x + 1. + (w - 2.) * fx - 5.5))
+                    .top(px(y + 1. + (h - 2.) * fy - 5.5))
+                    .size(px(11.))
+                    .bg(white())
+                    .border_1()
+                    .border_color(black())
+                    .rounded(px(2.)),
+            );
         }
         editor
     }
+
+    fn finish_crop_drag(&mut self) {
+        if let Some(d) = self.drag.take()
+            && d.initial != self.crop
+        {
+            self.refresh_crop();
+        }
+    }
+    /// The overlay keeps receiving moves beyond the edges of the image,
+    /// even after the cursor has left the little square being dragged.
+    pub fn crop_drag_overlay(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let drag = self.drag?;
+        Some(
+            div()
+                .id("crop-capture")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor(if drag.handle == Move {
+                    CursorStyle::ClosedHand
+                } else {
+                    drag.handle.cursor()
+                })
+                .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        let delta = e.position - drag.start;
+                        s.crop = drag.handle.apply(
+                            drag.initial,
+                            delta.x / drag.size.width,
+                            delta.y / drag.size.height,
+                        );
+                    } else {
+                        s.finish_crop_drag();
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        s.finish_crop_drag();
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        s.finish_crop_drag();
+                        cx.notify();
+                    }),
+                ),
+        )
+    }
 }
+
 #[cfg(test)]
 mod tests {
-    use super::{CropRect, drag_edge};
+    use super::{CropRect, E, Move, NW, S, SE, W};
     #[test]
-    fn drag_preserves_opposite_edge_and_nonempty_area() {
-        let rect = drag_edge(CropRect::default(), 0, 0., 0.25);
-        let rect = drag_edge(rect, 2, 0., -0.9);
+    fn handles_keep_the_opposite_edge_and_moving_keeps_the_area() {
+        let rect = W.apply(CropRect::default(), 0.25, 0.);
+        let rect = E.apply(rect, -0.9, 0.);
         assert_eq!(rect.left, 0.25);
         assert!((rect.right - 0.74).abs() < 0.001);
-        assert_eq!(drag_edge(rect, 3, 0., 0.1).bottom, 0.);
+        assert_eq!(S.apply(rect, 0., 0.1).bottom, 0.);
+        let rect = SE.apply(NW.apply(Default::default(), 0.2, 0.1), -0.15, -0.25);
+        let moved = Move.apply(rect, 4., -4.);
+        assert_eq!(moved.top, 0.);
+        assert_eq!(moved.right, 0.);
+        assert!((moved.left - 0.35).abs() < 0.001 && (moved.bottom - 0.35).abs() < 0.001);
     }
 }

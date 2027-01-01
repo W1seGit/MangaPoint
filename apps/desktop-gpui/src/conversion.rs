@@ -12,7 +12,7 @@ use std::{cell::Cell, rc::Rc};
 
 type Edit = fn(&mut ConversionSettings, u16);
 struct Parameter(&'static str, u16, u16, u16, Edit);
-fn parameters(c: &ConversionSettings) -> [Parameter; 8] {
+fn parameters(c: &ConversionSettings) -> [Parameter; 4] {
     [
         Parameter("Contrast", c.contrast.into(), 0, 100, |c, n| {
             c.contrast = n as u8
@@ -30,18 +30,6 @@ fn parameters(c: &ConversionSettings) -> [Parameter; 8] {
         Parameter("Border kept", c.trim_padding.into(), 0, 40, |c, n| {
             c.trim_padding = n as u8
         }),
-        Parameter("Top", c.margins.top.into(), 0, 40, |c, n| {
-            c.margins.top = n as u8
-        }),
-        Parameter("Bottom", c.margins.bottom.into(), 0, 40, |c, n| {
-            c.margins.bottom = n as u8
-        }),
-        Parameter("Left", c.margins.left.into(), 0, 40, |c, n| {
-            c.margins.left = n as u8
-        }),
-        Parameter("Right", c.margins.right.into(), 0, 40, |c, n| {
-            c.margins.right = n as u8
-        }),
     ]
 }
 #[derive(Default)]
@@ -49,6 +37,7 @@ pub(super) struct Controls {
     fields: Vec<Entity<SliderState>>,
     open: [bool; 4],
     pub(super) manual: bool,
+    reveal_crop: bool,
     motion: [Option<(Instant, f32)>; 4],
     progress: [f32; 4],
     heights: [Rc<Cell<f32>>; 4],
@@ -67,7 +56,20 @@ impl Point {
             0.08
         };
         let now = cx.background_executor().now();
+        let reveal = self.ui.controls.manual
+            || self.ui.crop_key.as_ref().is_some_and(|(chapter, key)| {
+                self.edits.crops.effective(chapter, key).unwrap_or_default()
+                    != library::CropRect::default()
+            });
         let controls = &mut self.ui.controls;
+        if reveal && !controls.reveal_crop {
+            if !controls.open[2] {
+                controls.open[2] = true;
+                controls.motion[2] = Some((now, controls.progress[2]));
+            }
+            controls.tuning[2] = true;
+        }
+        controls.reveal_crop = reveal;
         for i in 0..4 {
             let end = if controls.open[i] { 1. } else { 0. };
             let Some((start, from)) = controls.motion[i] else {
@@ -84,6 +86,9 @@ impl Point {
         }
         if self.plan.folded[1] || device_profiles::is_original(&self.settings.device) {
             return;
+        }
+        if controls.open[2] || controls.progress[2] > 0. {
+            self.sync_crop_inputs(window, cx);
         }
         let fields = &mut self.ui.controls.fields;
         for (i, Parameter(_, value, min, max, edit)) in
@@ -553,21 +558,7 @@ impl Point {
                     col().gap_0().child(self.slider(2)).child(self.slider(3))
                 }))
             }
-            opt = opt.child(self.tune(2, "Edge cuts - all pages", cx, || {
-                let mut cuts = col().gap_0();
-                for i in 4..=7 {
-                    cuts = cuts.child(self.slider(i));
-                }
-                cuts.when(!c.margins.is_none(), |el| {
-                    el.child(
-                        button(cx, "Clear", false, |s, _| {
-                            s.edits.conversion.margins = Default::default();
-                            s.save_edits()
-                        })
-                        .bg(rgb(DARK)),
-                    )
-                })
-            }));
+            opt = opt.child(self.tune(2, "Edge cuts - all pages", cx, || self.edge_cuts(cx)));
         }
         opt
     }

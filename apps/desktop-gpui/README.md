@@ -66,6 +66,7 @@ python3 apps/desktop-gpui/headless.py --workflow
 python3 apps/desktop-gpui/headless.py --planner
 python3 apps/desktop-gpui/headless.py --imported
 python3 apps/desktop-gpui/headless.py --export
+python3 apps/desktop-gpui/headless.py --editor
 ```
 
 This needs the [original desktop build dependencies](../../README.md) as well as the tools above. The original binary links to libxdo. If you already have a local copy, the runner also checks `~/.cache/mangapoint-gpui/headless/libxdo/` for the linker name and its versioned library. The GPUI executable does not use libxdo.
@@ -77,6 +78,8 @@ The runner uses `swaymsg` on the private compositor socket to give both apps the
 Use `--workflow` to also select a chapter, download the five fixture pages, open them in the reader, upgrade to original quality and return with Escape. It checks both profiles for the same chapter key across the replacement and verifies that the last page was saved. The fixture and the downloaded files stay inside the temporary profiles.
 
 Use `--imported` to edit chapter names and numbers, cancel a deletion, rename a local book and make the first page its cover. The runner compares the JPEGs written by both apps byte for byte, then reopens each profile and checks the displayed art. The native details form has the same fields in a wider column so the title and tags stay legible.
+
+Use `--editor` to apply a series crop, type a conversion zoom, choose how to crop the zoomed page, reset contrast, and select a shading style. The runner checks the saved crop scope and settings, then compares the exported XTC files from both apps, ignoring only the creation timestamp.
 
 Use `--export` to add a downloaded title from the sample preview and write a 20-page book to a temporary folder. The check verifies the history record, file name, page count and navigation. The runner then drags the Presets divider, scrolls to the lower Send to controls, switches to XTCH and groups four chapters into two files. It compares the three output files from each app byte for byte apart from the creation time, which it checks separately. The sample preview also checks the weight and placement of four labels. For this comparison use the renderer defaults. The app honors explicit `GPUI_FONTS_GAMMA` and `GPUI_FONTS_GRAYSCALE_ENHANCED_CONTRAST` values on Linux.
 

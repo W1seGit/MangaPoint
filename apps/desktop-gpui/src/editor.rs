@@ -27,6 +27,7 @@ pub(super) struct Editor {
     thumbs: BTreeMap<usize, Arc<Image>>,
     pub(super) retired: Vec<Arc<Image>>,
     work: Option<Task<()>>,
+    redraw_crop: bool,
     rows: ScrollHandle,
     rail: ScrollHandle,
     grid: ScrollHandle,
@@ -53,6 +54,7 @@ impl Editor {
     }
     pub(super) fn clear(&mut self) {
         self.sheet = None;
+        self.redraw_crop = false;
         self.work = None;
         self.overview = false;
         self.visible = 0..0;
@@ -72,7 +74,11 @@ impl Editor {
     fn retire(&mut self, p: PageImages) {
         self.retired.push(p.reader);
     }
-    pub(super) fn remove_page(&mut self, index: usize) {
+    pub(super) fn request_crop(&mut self) {
+        self.work = None;
+        self.redraw_crop = true;
+    }
+    fn remove_page(&mut self, index: usize) {
         self.work = None;
         if let Some(page) = self.pages.remove(&index) {
             self.retire(page);
@@ -158,7 +164,6 @@ impl Point {
             return;
         };
         self.preview = Some(p.reader.clone());
-        self.crop = p.crop;
         let chapter = &ed.chapter;
         if self
             .ui
@@ -166,6 +171,9 @@ impl Point {
             .as_ref()
             .is_none_or(|(c, k)| c != chapter || k != &p.key)
         {
+            // Raster work can finish after another keystroke. Initialize
+            // the draft on a source change, never from an older render of it.
+            self.crop = p.crop;
             self.ui.crop_scope = self
                 .edits
                 .crops
@@ -183,6 +191,17 @@ impl Point {
         if self.ui.page == index {
             return;
         }
+        // A draft belongs to the selected source section. Discard any
+        // unsaved raster as well as the numeric draft on page change.
+        if let Some((chapter, key)) = &self.ui.crop_key
+            && self.crop != self.edits.crops.effective(chapter, key).unwrap_or_default()
+        {
+            self.ui.editor.remove_page(self.ui.page);
+        }
+        if !self.ui.inspector.margins_dirty {
+            self.ui.inspector.pending = None;
+        }
+        self.ui.editor.redraw_crop = false;
         self.ui.page = index;
         if !self.ui.editor.ready() {
             self.reset_preview();
@@ -212,8 +231,11 @@ impl Point {
             let edit = self.ui.controls.manual && row.group.contains(&active);
             row.art(if edit { active } else { i }, edit)
         };
+        let redraw = std::mem::take(&mut ed.redraw_crop);
         let missing = |i: &usize| {
-            !ed.pages.contains_key(i) || (compare && !ed.artwork.contains_key(&artwork(*i)))
+            (redraw && *i == active)
+                || !ed.pages.contains_key(i)
+                || (compare && !ed.artwork.contains_key(&artwork(*i)))
         };
         let full = std::iter::once(active)
             .chain(ed.visible.clone())
@@ -223,7 +245,8 @@ impl Point {
         else {
             return;
         };
-        let art = (full.is_some() && ed.pages.contains_key(&index)).then(|| artwork(index));
+        let art =
+            (!redraw && full.is_some() && ed.pages.contains_key(&index)).then(|| artwork(index));
         let draft = (index == active && self.ui.crop_key.is_some()).then_some(self.crop);
         let generation = self.ui.generation;
         ed.work = Some(cx.spawn(async move |view, cx| {

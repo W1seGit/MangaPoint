@@ -10,6 +10,8 @@ mod destination;
 mod diagrams;
 #[path = "editor.rs"]
 mod editor;
+#[path = "crop_inspector.rs"]
+mod inspector;
 #[path = "presets.rs"]
 mod presets;
 #[path = "split.rs"]
@@ -38,6 +40,7 @@ pub(super) struct Ui {
     count: usize,
     crop_key: Option<(String, String)>,
     crop_scope: library::CropScope,
+    inspector: inspector::Inputs,
     dimensions: Option<(u32, u32)>,
     pub section: usize,
     pub add_device: bool,
@@ -62,13 +65,6 @@ impl Ui {
 }
 fn wrap() -> Div {
     row().flex_wrap().gap_2()
-}
-fn section(name: &'static str) -> Div {
-    div()
-        .text_color(white())
-        .font_family(PIXEL)
-        .text_size(px(18.))
-        .child(name)
 }
 #[path = "export_panels.rs"]
 mod panels;
@@ -104,6 +100,7 @@ impl Point {
         }
     }
     pub fn first_preview(&mut self) {
+        self.ui.controls.manual = false;
         self.ui.range_error = None;
         self.ui.chapters_scroll = UniformListScrollHandle::new();
         self.ui.page = 0;
@@ -118,6 +115,10 @@ impl Point {
         self.ui.generation = 0;
     }
     pub fn reset_preview(&mut self) {
+        self.ui.inspector.pending = None;
+        if std::mem::take(&mut self.ui.inspector.margins_dirty) {
+            self.persist_edits();
+        }
         self.ui.editor.clear();
         self.ui.count = 0;
         self.ui.crop_key = None;
@@ -126,7 +127,13 @@ impl Point {
         self.refresh_crop();
     }
     pub fn refresh_crop(&mut self) {
-        self.ui.editor.remove_page(self.ui.page);
+        // During a crop keep the current result on screen until the new
+        // pixels arrive. The source and the chapter plan are unchanged.
+        if self.ui.editor.ready() && self.ui.crop_key.is_some() {
+            self.ui.editor.request_crop();
+            self.ui.preview_error = None;
+            return;
+        }
         self.ui.generation = self.ui.cache.invalidate();
         self.ui.preview_job = None;
         self.ui.preview_error = None;
@@ -257,9 +264,13 @@ impl Point {
             .collect()
     }
     fn save_edits(&mut self) {
+        self.ui.inspector.margins_dirty = false;
+        self.persist_edits();
+        self.reset_preview();
+    }
+    fn persist_edits(&mut self) {
         if self.book.is_empty() {
             self.update_sample();
-            self.reset_preview();
             return;
         }
         let Some(book) = self.db.series.iter_mut().find(|b| b.id == self.book) else {
@@ -277,7 +288,6 @@ impl Point {
             Command::SaveSeries(vec![(self.book.clone(), self.edits.clone())]),
             CancelFlag::new(),
         ));
-        self.reset_preview();
     }
     pub fn fit_reader_output(&mut self) {
         if self.page != Export
@@ -329,72 +339,6 @@ impl Point {
         if std::mem::take(&mut self.ui.outputs_dirty) {
             self.fit_reader_output();
         }
-    }
-    fn manual_crop(&self, cx: &Context<Self>) -> Div {
-        let mut options = col().gap_2();
-        let Some((chapter, key)) = &self.ui.crop_key else {
-            return options;
-        };
-        let inherited = match self.edits.crops.scope_for(chapter, key) {
-            Some(library::CropScope::Page) => "Saved on this page",
-            Some(library::CropScope::Chapter) => "Inherited from this chapter",
-            Some(library::CropScope::Series) => "Inherited from this series",
-            None => "No manual crop saved",
-        };
-        let modified = self.edits.crops.effective(chapter, key).unwrap_or_default() != self.crop;
-        options = options.child(section("Manual crop")).child(format!(
-            "{inherited}{}",
-            if modified { " · unsaved changes" } else { "" }
-        ));
-        for (i, name) in ["Left", "Top", "Right", "Bottom"].iter().enumerate() {
-            let change = move |s: &mut Self, delta: f32| {
-                let mut edges = s.crop.as_array();
-                edges[i] = (edges[i] + delta).clamp(0., (0.99 - edges[(i + 2) % 4]).max(0.));
-                let [left, top, right, bottom] = edges;
-                s.crop = library::CropRect {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                };
-                s.refresh_crop();
-            };
-            options = options.child(
-                row()
-                    .id(("crop", i))
-                    .child(format!(
-                        "{name} crop  {:.0}%",
-                        self.crop.as_array()[i] * 100.
-                    ))
-                    .child(div().flex_1())
-                    .child(button(cx, "−", false, move |s, _| change(s, -0.01)))
-                    .child(button(cx, "+", false, move |s, _| change(s, 0.01))),
-            );
-        }
-        use library::CropScope::*;
-        let mut scopes = wrap();
-        for (name, scope) in [
-            ("This page", Page),
-            ("Chapter", Chapter),
-            ("Series", Series),
-        ] {
-            scopes = scopes.child(button(
-                cx,
-                name,
-                self.ui.crop_scope == scope,
-                move |s, _| s.ui.crop_scope = scope,
-            ));
-        }
-        options.child(section("Apply to")).child(scopes).child(
-            wrap()
-                .child(button(cx, "Apply crop", true, |s, _| {
-                    s.apply_crop(Some(s.crop))
-                }))
-                .child(button(cx, "Clear crop", false, |s, _| s.apply_crop(None)))
-                .when(modified, |el| {
-                    el.child(button(cx, "Discard", false, |s, _| s.reset_preview()))
-                }),
-        )
     }
     pub fn export_view(&self, w: f32, h: f32, cx: &Context<Self>) -> Div {
         let Some(book) = self.export_book() else {
@@ -546,6 +490,7 @@ impl Point {
             .child(panes)
             .children(self.dividers(w, h, cx))
             .children(self.scrub_overlay(cx))
+            .children(self.crop_drag_overlay(cx))
     }
 }
 #[cfg(test)]

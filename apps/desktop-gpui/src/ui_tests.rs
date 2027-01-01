@@ -3994,3 +3994,129 @@ fn zoom_entry_supports_percent_width_and_scrubbing_with_escape(cx: &mut TestAppC
     cx.run_until_parked();
     assert_eq!(value(cx), PageZoom::Fit);
 }
+#[gpui::test]
+fn crop_handles_move_the_frame_and_apply_only_to_the_chosen_scope(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    let advance = |cx: &mut VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(220));
+        cx.run_until_parked();
+    };
+    advance(cx);
+    toggle_group(cx, "edit-Crop");
+    click(cx, "crop-manual");
+    advance(cx);
+    let frame = cx.debug_bounds("preview-crop").unwrap();
+    let drag = |cx: &mut VisualTestContext, name: &'static str, x: f32, y: f32| {
+        let start = cx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .center();
+        let end = start + gpui::point(frame.size.width * x, frame.size.height * y);
+        cx.simulate_mouse_down(start, Left, Default::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(end, Left, Default::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_up(end, Left, Default::default());
+        cx.run_until_parked();
+        advance(cx);
+    };
+    for name in [
+        "crop-nw", "crop-n", "crop-ne", "crop-e", "crop-se", "crop-s", "crop-sw", "crop-w",
+    ] {
+        assert!(cx.debug_bounds(name).is_some(), "manual crop needs {name}");
+    }
+    drag(cx, "crop-nw", 0.16, 0.08);
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.006, "expected {b}, got {a}");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        near(s.crop.left, 0.16);
+        near(s.crop.top, 0.08);
+        assert!(s.edits.crops.series.is_none());
+    });
+    drag(cx, "crop-move", -0.04, -0.05);
+    cx.update(|_, cx| {
+        let crop = view.read(cx).crop;
+        near(crop.left, 0.12);
+        near(crop.top, 0.03);
+        near(crop.right, 0.04);
+        near(crop.bottom, 0.05);
+    });
+    reveal(cx, "edit-panel", "crop-left");
+    click(cx, "crop-left");
+    cx.simulate_keystrokes("ctrl-a 1 7 . 5 enter");
+    cx.run_until_parked();
+    advance(cx);
+    cx.update(|_, cx| near(view.read(cx).crop.left, 0.175));
+    reveal(cx, "edit-panel", "crop-series");
+    click(cx, "crop-series");
+    reveal(cx, "edit-panel", "apply-crop");
+    click(cx, "apply-crop");
+    advance(cx);
+    cx.update(|_, cx| near(view.read(cx).edits.crops.series.unwrap().left, 0.175));
+    click(cx, "thumb-2");
+    advance(cx);
+    cx.update(|_, cx| near(view.read(cx).crop.left, 0.175));
+    reveal(cx, "edit-panel", "conversion-Keep whole");
+    click(cx, "conversion-Keep whole");
+    advance(cx);
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.crop, library::CropRect::default());
+        near(s.edits.crops.series.unwrap().left, 0.175);
+    });
+    click(cx, "thumb-1");
+    advance(cx);
+    cx.update(|_, cx| near(view.read(cx).crop.left, 0.175));
+    assert!(cx.debug_bounds("crop-left").is_some());
+}
+#[gpui::test]
+fn draft_crops_stay_local_and_advanced_edges_are_conversion_settings(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    let settle = |cx: &mut VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(230));
+        cx.run_until_parked();
+    };
+    settle(cx);
+    click(cx, "conversion-advanced");
+    toggle_group(cx, "edit-Crop");
+    click(cx, "crop-manual");
+    settle(cx);
+    let replace = |cx: &mut VisualTestContext, id: &'static str, keys: &str| {
+        reveal(cx, "edit-panel", id);
+        click(cx, id);
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        settle(cx);
+    };
+    replace(cx, "crop-top", "ctrl-a 1 2 enter");
+    assert!(cx.debug_bounds("discard-crop").is_some());
+    reveal(cx, "edit-panel", "discard-crop");
+    click(cx, "discard-crop");
+    settle(cx);
+    cx.update(|_, cx| assert_eq!(view.read(cx).crop.top, 0.));
+    replace(cx, "crop-top", "ctrl-a 1 8 enter");
+    click(cx, "thumb-2");
+    settle(cx);
+    click(cx, "thumb-1");
+    settle(cx);
+    cx.update(|_, cx| assert_eq!(view.read(cx).crop.top, 0.));
+    replace(cx, "margin-left", "ctrl-a 6 7 enter");
+    settle(cx);
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.edits.conversion.margins.left, 40);
+        assert_eq!(s.crop, library::CropRect::default());
+        assert_eq!(s.export_book().unwrap().settings.margins.left, 40);
+    });
+    reveal(cx, "edit-panel", "conversion-Trim margins");
+    click(cx, "conversion-Trim margins");
+    settle(cx);
+    cx.update(|_, cx| assert!(view.read(cx).edits.conversion.margins.is_none()));
+}
