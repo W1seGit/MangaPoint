@@ -1887,6 +1887,29 @@ fn choosing_default_quality_does_not_pin_a_saved_format(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn mixed_chapter_actions_fit_the_source_and_both_buttons(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            online_series(s, cx);
+            s.picked = (0..4).collect();
+        });
+    });
+    cx.run_until_parked();
+    let mut bounds = |id| cx.debug_bounds(id).unwrap();
+    let source = bounds("download-source");
+    assert_eq!(source.size.width, px(228.));
+    let delete = bounds("delete-picked");
+    assert_eq!(delete.size.width, px(39.));
+    assert_eq!(delete.left(), source.right() + px(10.));
+    let add = bounds("download-picked");
+    assert_eq!(add.left(), delete.right() + px(10.));
+    assert_eq!(add.size.width, px(40.));
+    assert!(add.right() <= bounds("chapter-actions").right() - px(34.));
+}
+
+#[gpui::test]
 fn one_source_shows_unavailable_and_excludes_queued_and_saved(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     cx.update(|_, cx| view.update(cx, online_series));
@@ -4240,6 +4263,25 @@ fn imported_book_edits_are_pinned_to_chapter_keys(cx: &mut TestAppContext) {
     click(cx, "export-chapters");
     cx.update(|_, cx| assert_eq!(view.read(cx).page, Page::Export));
 }
+#[gpui::test]
+fn imported_details_can_be_opened_from_the_keyboard(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |s, cx| {
+            sample(s, temp.path());
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    // Back, In your library, Edit details.
+    press_keys(cx, "tab tab tab enter");
+    assert!(cx.debug_bounds("detail-title").is_some());
+    assert!(cx.debug_bounds("edit-details").is_none());
+}
+
 #[gpui::test]
 fn imported_details_discard_a_draft_and_validate_the_title(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();

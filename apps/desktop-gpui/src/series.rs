@@ -524,20 +524,30 @@ impl Point {
             && (!self.busy || self.downloading);
         let compact = w < 1700. || (can_delete && new > 0 && w < 2450.);
         let labelled = |b: Button, icon_name: &str, color, text: String| {
+            let size = if icon_name == "trash" { 15. } else { 16. };
             let tip = text.clone();
             b.tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                 .gap_2()
                 .h(px(38.))
                 .text_size(px(13.775))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(icon(icon_name, color, 16.))
-                .when(compact, |el| el.px_0().w(px(40.)))
+                .child(icon(icon_name, color, size))
+                .when(compact, |el| el.px_0().w(px(24. + size)))
                 .when(!compact, |el| el.px(px(18.)).child(text))
         };
         let limit = if w <= 1100. { w - 24. } else { w * 0.5 - 140. };
         let max_width = limit
             - 260.
-            - if can_delete { 157. } else { 0. }
+            - if selection.queued > 0 && have > 0 {
+                100.
+            } else {
+                0.
+            }
+            - if can_delete {
+                if compact { 49. } else { 157. }
+            } else {
+                0.
+            }
             - if offered < new { 120. } else { 0. };
         let mut actions = row()
             .gap(px(10.))

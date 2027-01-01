@@ -62,7 +62,7 @@ impl Point {
                     .text_color(rgb(0x817f7f))
                     .text_size(px(13.05))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(icon("arrow-left", 0x817f7f, 16.))
+                    .child(button_icon("arrow-left", 16.))
                     .child(if self.series.origin == Search {
                         "Results"
                     } else {
@@ -138,15 +138,24 @@ impl Point {
         } else {
             FontWeight::SEMIBOLD
         })
-        .child(icon(
+        .child(button_icon(
             if saved {
                 "bookmark-check"
             } else {
                 "bookmark-plus"
             },
-            if saved { INK } else { DARK },
             16.,
         ))
+        .tooltip(tip(if saved {
+            "Remove it from your library"
+        } else {
+            "Keep it in your library without downloading anything"
+        }))
+        .aria_label(if saved {
+            "In your library"
+        } else {
+            "Add to library"
+        })
         .child(if saved {
             "In your library"
         } else {
@@ -167,23 +176,18 @@ impl Point {
             .child(bookmark)
             .when(imported, |r| {
                 r.child(
-                    row()
-                        .id("edit-details")
+                    button_base(cx, "edit-details", false, |_, _| {})
+                        .with_window(cx.listener(|s, _, window, cx| s.edit_details(window, cx)))
                         .debug_selector(|| "edit-details".into())
-                        .flex_none()
-                        .cursor_pointer()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(rgb(THIRD))
-                        .hover(|r| r.bg(rgb(0x52413a)))
+                        .aria_label("Edit details")
+                        .tooltip(tip("Change its name, description, author and cover"))
                         .h(px(38.))
                         .px(px(18.))
                         .gap_2()
                         .text_size(px(13.775))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(icon("pencil", INK, 16.))
-                        .child("Edit details")
-                        .on_click(cx.listener(|s, _, window, cx| s.edit_details(window, cx))),
+                        .child(button_icon("pencil", 16.))
+                        .child("Edit details"),
                 )
             });
         let time = self.time();
