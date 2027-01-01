@@ -1043,6 +1043,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     workflow = scenario == "workflow"
     planner = scenario == "planner"
     imported = scenario == "imported"
+    review = scenario == "review"
     export = scenario in ("export", "editor", "original")
     updates = scenario == "updates"
     settings = scenario == "settings"
@@ -1050,7 +1051,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     sources = scenario == "sources"
     onboarding = scenario == "onboarding"
     dock = scenario == "dock"
-    start_in_app = imported or export or updates or settings or devices or sources or dock
+    start_in_app = review or imported or export or updates or settings or devices or sources or dock
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -1061,6 +1062,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     reference_onboarding = None
     reference_sources = None
     reference_readers = None
+    reference_review = None
     reference_cover = None
     reference_export = None
     reference_coverage = None
@@ -1084,6 +1086,10 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                         XDG_CACHE_HOME=str(profile / "cache"),
                         XDG_CONFIG_HOME=str(profile / "config"),
                         XDG_DATA_HOME=str(profile / "data"))
+        if review:
+            inbox = profile / "inbox"
+            inbox.mkdir()
+            isolated["MANGAPOINT_IMPORT_WATCH"] = str(inbox)
         if name == "dioxus":
             isolated = reference_env(isolated)
         if onboarding:
@@ -1172,6 +1178,24 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                     if not 0.88 <= ratio <= 1.12:
                         raise RuntimeError("Text weight or placement differs from the original")
                 reference_coverage = coverage
+            elif review:
+                from runpy import run_path
+                fixture = run_path(str(Path(__file__).parent / "tests/fixtures/review.py"))
+                results = fixture["review"](
+                    profile, click, type_keys, capture,
+                    lambda points: check_colors(isolated, points),
+                    lambda *box: pixels_in(isolated, *box),
+                )
+                if reference_review is not None:
+                    for key, (details, images) in results.items():
+                        old, originals = reference_review[key]
+                        if details != old:
+                            diff = [k for k in old.keys() | details.keys() if old.get(k) != details.get(k)]
+                            raise RuntimeError(f"Different {key} data in {diff}")
+                        if images != originals:
+                            raise RuntimeError(f"Different cover or page bytes after {key}")
+                reference_review = results
+                displayed = pixels_in(isolated, 50, 250, 165, 180)
             elif imported:
                 cover = edit_import(name, profile, click, type_keys, capture)
                 if reference_cover is not None and reference_cover != cover:
@@ -1224,7 +1248,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
             if catalog:
                 (profile / "server-data/fixture.stop").touch()
 
-        if imported or settings or onboarding:
+        if imported or review or settings or onboarding:
             # Restart the normal binary against this exact disposable profile.
             # The same poster must be visible from disk with no cache present.
             time.sleep(0.4)
@@ -1285,6 +1309,7 @@ def main():
         "original": "Compare color previews and original-quality CBZ and PDF exports",
         "editor": "Apply crop, zoom and shading edits and compare the exported pages",
         "export": "Compare local XTC exports from the two real editors",
+        "review": "Review, combine and resolve duplicate imports, comparing saved bytes on disk",
         "imported": "Edit an imported book, compare cover bytes and verify a restart",
         "planner": "Plan a chapter from the library and verify the quality override",
         "workflow": "Also download, read and upgrade a chapter in both temporary profiles",

@@ -2396,7 +2396,13 @@ fn import_review_edits_in_memory_until_confirmed(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
             s.handle(
-                super::Event::ImportReport(Some(s.book.clone()), "Saved".into()),
+                super::Event::ImportReport(Ok(super::imports::Report {
+                    id: s.book.clone(),
+                    title: "Saved".into(),
+                    chapters: 1,
+                    pages: 2,
+                    ..Default::default()
+                })),
                 cx,
             );
             s.handle(super::Event::Finished(Ok("Imported".into())), cx);
@@ -2405,6 +2411,8 @@ fn import_review_edits_in_memory_until_confirmed(cx: &mut TestAppContext) {
             cx.notify();
         })
     });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toast-1").is_some());
     let rx = cx.update(|_, cx| view.update(cx, scan_fixture));
     cx.run_until_parked();
     click(cx, "import-cancel");
@@ -5366,4 +5374,121 @@ fn library_sort_uses_the_original_option_targets_and_keyboard(cx: &mut TestAppCo
     click(cx, "library-sort");
     cx.simulate_keystrokes("b enter");
     assert!(cx.debug_bounds("library-sort-size").is_some());
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn import_review_preserves_the_reference_controls_and_fold(cx: &mut TestAppContext) {
+    let mut context = linux_fonts(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(&mut context);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let rx = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            scan_fixture(s, cx)
+        })
+    });
+    cx.run_until_parked();
+    let status = cx.debug_bounds("detail-status").unwrap();
+    assert_eq!(status.size.width, px(320.));
+    assert!((f32::from(status.top()) - 400.).abs() <= 1., "{status:?}");
+    assert_eq!(
+        cx.debug_bounds("import-include").unwrap().size.width,
+        px(15.)
+    );
+    assert_eq!(
+        cx.debug_bounds("import-commit").unwrap().size.height,
+        px(38.)
+    );
+    click(cx, "detail-status");
+    let option = cx.debug_bounds("status-Completed").unwrap();
+    assert!(
+        option.contains(&gpui::point(px(614.), px(504.))),
+        "{option:?}"
+    );
+    cx.simulate_keystrokes("c o enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("status-Completed").is_none());
+    click(cx, "import-fold");
+    assert!(cx.debug_bounds("detail-status").is_none());
+    let panel = cx.debug_bounds("modal-panel").unwrap();
+    assert!(
+        (f32::from(panel.size.height) - 202.).abs() <= 1.,
+        "{panel:?}"
+    );
+    click(cx, "import-fold");
+    click(cx, "import-commit");
+    let super::Command::Import(books, None, false) = rx.try_recv().unwrap().0 else {
+        panic!()
+    };
+    assert_eq!(books[0].book.meta.status.to_lowercase(), "completed");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn import_description_resize_stays_with_the_pointer_as_the_dialog_recenters(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{MouseButton::Left, point};
+    let mut context = linux_fonts(cx);
+    let d = tempfile::tempdir().unwrap();
+    let (view, cx) = app(&mut context);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let _rx = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, d.path());
+            scan_fixture(s, cx)
+        })
+    });
+    cx.run_until_parked();
+    let start = point(px(1106.), px(554.));
+    cx.update(|w, cx| w.simulate_mouse_move(start, cx));
+    cx.simulate_mouse_down(start, Left, Default::default());
+    for i in 1..=18 {
+        cx.simulate_mouse_move(
+            start + point(px(0.), px((82 * i / 18) as f32)),
+            Left,
+            Default::default(),
+        );
+        advance_frame(cx, 16);
+    }
+    cx.simulate_mouse_up(point(px(1106.), px(636.)), Left, Default::default());
+    cx.run_until_parked();
+    let h = cx.debug_bounds("detail-description").unwrap().size.height;
+    assert!(
+        (f32::from(h) - 238.).abs() <= 4.,
+        "description height {h:?}"
+    );
+    assert!(cx.debug_bounds("import-include").unwrap().bottom() < px(701.));
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn import_fold_interpolates_and_reverses_from_the_visible_height(cx: &mut TestAppContext) {
+    let mut context = linux_fonts(cx);
+    let d = tempfile::tempdir().unwrap();
+    let (view, cx) = app(&mut context);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let _rx = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, d.path());
+            s.settings.animations = library::Animations::Clean;
+            scan_fixture(s, cx)
+        })
+    });
+    cx.run_until_parked();
+    let height = |cx: &mut VisualTestContext| cx.debug_bounds("modal-panel").unwrap().size.height;
+    advance_frame(cx, 400);
+    let expanded = height(cx);
+    click(cx, "import-fold");
+    advance_frame(cx, 125);
+    let middle = height(cx);
+    assert!(middle > px(203.) && middle < expanded, "{middle:?}");
+    click(cx, "import-fold");
+    assert!((height(cx) - middle).abs() < px(2.));
+    advance_frame(cx, 120);
+    assert!(height(cx) > middle && height(cx) < expanded);
+    advance_frame(cx, 200);
+    assert!((height(cx) - expanded).abs() < px(2.));
 }

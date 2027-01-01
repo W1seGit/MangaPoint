@@ -74,7 +74,17 @@ impl Point {
     }
 
     pub fn modal_with_exit(&self, width: f32, body: Div, exit: Option<f32>) -> Div {
-        let scrim = div().absolute().inset_0().bg(rgba(0x161210c7));
+        self.modal_surface(width, body, exit, div().id("modal-backdrop"))
+    }
+
+    pub fn modal_surface(
+        &self,
+        width: f32,
+        body: Div,
+        exit: Option<f32>,
+        scrim: Stateful<Div>,
+    ) -> Div {
+        let scrim = scrim.absolute().inset_0().bg(rgba(0x161210c7));
         let panel = body
             .relative()
             .debug_selector(|| "modal-panel".into())

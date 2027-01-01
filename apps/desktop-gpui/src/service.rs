@@ -1,7 +1,11 @@
 //! A single owner serializes writes to the native profile. No catalog, conversion,
 //! or library I/O runs on the window thread.
 use super::engine::Engine;
-use super::{catalog_search, import_rules, imports::Reviewed, quantity};
+use super::{
+    catalog_search, import_rules,
+    imports::{Report, Reviewed},
+    quantity,
+};
 use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender};
 use catalog::SuwayomiClient;
@@ -158,7 +162,7 @@ pub enum Event {
     Cover(String, Vec<u8>),
     Scanned(import::ScanResult),
     ImportProgress(usize),
-    ImportReport(Option<String>, String),
+    ImportReport(Result<Report, String>),
     LibraryFolder(PathBuf),
     Library(LibraryDb),
     Exports(library::ExportsDb),
@@ -527,7 +531,7 @@ impl Service {
                     chapter.skip = true;
                 }
                 book.warnings
-                    .push("Already imported. Tick the chapters you want to import again.".into());
+                    .push("Already imported: this same file was imported into the series before, so its chapters are left out. Tick the ones you want to import again.".into());
             }
         }
         scan
@@ -541,7 +545,7 @@ impl Service {
     ) -> Result<String> {
         let mut count = 0;
         let mut base = 0;
-        let books = if combine {
+        let books = if combine && target.is_none() && books.len() > 1 {
             let chose_cover = books.first().is_some_and(|b| b.chose_cover);
             let merged = import::ImportBook::merge(books.into_iter().map(|b| b.book).collect())
                 .context("No books selected")?;
@@ -555,14 +559,11 @@ impl Service {
         for reviewed in books {
             ensure!(!flag.is_cancelled(), "Import cancelled");
             let pages = reviewed.book.included_pages();
-            if pages == 0 {
-                continue;
-            }
             let label = reviewed.book.label.clone();
             match self.import_book(reviewed, target.as_deref(), base, flag) {
                 Ok(true) => count += 1,
                 Ok(false) => (),
-                Err(e) => self.emit(Event::ImportReport(None, format!("{label} — {e:#}"))),
+                Err(e) => self.emit(Event::ImportReport(Err(format!("{label} — {e:#}")))),
             }
             base += pages;
         }
@@ -589,16 +590,6 @@ impl Service {
             title,
             new_series,
         } = import_rules::resolve_series(&self.db, target, &wanted).map_err(anyhow::Error::msg)?;
-        if self.export.is_some() {
-            let plan = JsonFile::<mangapoint_desktop_core::export::SavedExport>::new(
-                self.paths.export_job_file(),
-            )
-            .load();
-            ensure!(
-                !plan.items.iter().any(|item| item.series_id == id),
-                "Finish or stop the export before replacing its chapters."
-            );
-        }
         let saved = self.db.find(&id);
         let has_cover = saved
             .and_then(|b| b.info.as_ref())
@@ -607,6 +598,26 @@ impl Service {
         let taken: Vec<_> = existing.iter().filter_map(|c| c.number).collect();
         book.number_chapters(&taken);
         book.meet_undecided(existing);
+        // Export readers may still be using existing page files. Independent
+        // new chapters in this batch can be committed as usual.
+        if self.export.is_some() {
+            let plan = JsonFile::<mangapoint_desktop_core::export::SavedExport>::new(
+                self.paths.export_job_file(),
+            )
+            .load();
+            if plan.items.iter().any(|item| item.series_id == id) {
+                let mut held = 0;
+                for ch in &mut book.chapters {
+                    if !ch.skip && !matches!(ch.into, import::Placement::New) {
+                        held += 1;
+                        ch.skip = true;
+                    }
+                }
+                if held > 0 {
+                    self.emit(Event::ImportReport(Err(format!("{} of {title} {} not changed, because the series is being exported. Import again when the export has finished.",quantity(held,"chapter"),if held==1{"was"}else{"were"}))));
+                }
+            }
+        }
         let already = book
             .chapters
             .iter()
@@ -635,25 +646,18 @@ impl Service {
                 flag,
             )?
         };
-        let mut message = format!(
-            "{title} · {}, {}",
-            quantity(outcome.chapters.len(), "chapter"),
-            quantity(pages.saturating_sub(outcome.skipped_pages), "page")
-        );
-        if already > 0 {
-            message.push_str(&format!(
-                " · {} already in the series",
-                quantity(already, "chapter")
-            ));
-        }
-        if outcome.skipped_pages > 0 {
-            message.push_str(&format!(
-                " · {} could not be read",
-                quantity(outcome.skipped_pages, "page")
-            ));
-        }
+        let report = Report {
+            id: id.clone(),
+            title: title.clone(),
+            chapters: outcome.chapters.len(),
+            pages: outcome.chapters.iter().map(|c| c.pages).sum(),
+            skipped: outcome.skipped_pages,
+            already,
+        };
         if outcome.chapters.is_empty() {
-            self.emit(Event::ImportReport(None, message));
+            if pages == 0 || report.skipped > 0 {
+                self.emit(Event::ImportReport(Ok(report)));
+            }
             return Ok(false);
         }
         let wrote_cover = (chose_cover || !has_cover)
@@ -694,7 +698,7 @@ impl Service {
         self.db
             .note_imported_books(&id, import::book_fingerprints(&book));
         self.save()?;
-        self.emit(Event::ImportReport(Some(id), message));
+        self.emit(Event::ImportReport(Ok(report)));
         Ok(true)
     }
     fn delete_downloads(&mut self, files: &LibraryFiles, id: &str, keys: &[String]) -> Result<()> {
@@ -1600,6 +1604,26 @@ mod tests {
         assert_eq!(book.page_count(), 2);
         let id = book.id.clone();
         let key = book.chapters[0].key.clone();
+        // A skipped collision still has a result row and must not change the files.
+        let mut duplicate = s
+            .scan(std::slice::from_ref(&folder), Some(&id), &flag)
+            .books
+            .remove(0);
+        duplicate.chapters[0].number = Some(1.);
+        duplicate.meet(&book.chapters);
+        assert!(duplicate.chapters[0].skip);
+        let before = rx.len();
+        s.import_books(
+            vec![Reviewed {
+                book: duplicate,
+                chose_cover: false,
+            }],
+            Some(id.clone()),
+            false,
+            &flag,
+        )?;
+        assert_eq!(rx.len(), before + 1);
+        assert_eq!(s.db.find(&id).unwrap().page_count(), 2);
         for (choice, expected) in [
             (import::Placement::Append(key.clone()), 4),
             (import::Placement::Replace(key.clone()), 2),

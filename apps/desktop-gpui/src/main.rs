@@ -447,8 +447,16 @@ impl Point {
             Event::Update(msg) => self.update_message(msg, cx),
             Event::CatalogPort(port) => self.updates.port = Some(port),
             Event::Scanned(scan) => self.review.receive(scan),
-            Event::ImportProgress(n) => self.review.done = n,
-            Event::ImportReport(id, msg) => self.review.reports.push((id, msg)),
+            Event::ImportProgress(n) => {
+                if self.review.writing() {
+                    self.review.done = n
+                }
+            }
+            Event::ImportReport(report) => {
+                if self.review.writing() {
+                    self.review.reports.push(report)
+                }
+            }
             Event::Cover(url, bytes) => {
                 if let Some(slot) = self.covers.get_mut(&url) {
                     let fmt = if bytes.starts_with(b"\x89PNG") {
@@ -675,7 +683,9 @@ impl Point {
             Event::Finished(result) => {
                 self.busy = false;
                 self.cancellable = false;
-                self.review.finish(&result);
+                if let Some(message) = self.review.finish(&result) {
+                    self.success(message);
+                }
                 if self.downloading {
                     self.downloading = false;
                     self.finish_download(result);

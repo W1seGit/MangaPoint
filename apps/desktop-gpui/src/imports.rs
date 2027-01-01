@@ -1,8 +1,23 @@
 //! Import stays in memory until the review is accepted. Only the worker opens
 //! books, decodes pictures or changes files in the library.
 use super::{illustrations::icon, scene::*, *};
+use crate::dialogs::{Tone, modal_actions, modal_button, modal_title};
+use gpui_component::scroll::Scrollbar;
 use pipeline::import::{self, ImportBook, Placement};
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap, rc::Rc};
+
+const MUTED: u32 = 0x817f7f;
+const WARN: u32 = 0xe3b341;
+
+#[derive(Default)]
+pub struct Report {
+    pub id: String,
+    pub title: String,
+    pub chapters: usize,
+    pub pages: usize,
+    pub skipped: usize,
+    pub already: usize,
+}
 
 pub struct Reviewed {
     pub book: ImportBook,
@@ -29,8 +44,10 @@ pub struct Review {
     warnings: Vec<String>,
     combine: bool,
     total: usize,
+    scroll: ScrollHandle,
     pub done: usize,
-    pub reports: Vec<(Option<String>, String)>,
+    pub reports: Vec<Result<Report, String>>,
+    choice: Option<Choice>,
 }
 
 type Field = Entity<InputState>;
@@ -43,6 +60,12 @@ struct Draft {
     image: Option<Arc<Image>>,
     chose_cover: bool,
     open: bool,
+    folded: Option<(Instant, f32)>,
+    height: Rc<Cell<f32>>,
+    page_count: usize,
+    rows: ListState,
+    conflicts: usize,
+    unchecked: HashMap<usize, bool>,
     arrived: Instant,
     leaving: Option<Instant>,
 }
@@ -93,7 +116,11 @@ pub(super) async fn pick_cover(cx: &mut AsyncApp) -> Option<Option<Vec<u8>>> {
 }
 
 impl Draft {
-    fn new(id: usize, book: ImportBook, window: &mut Window, cx: &mut App) -> Self {
+    fn new(id: usize, mut book: ImportBook, window: &mut Window, cx: &mut App) -> Self {
+        let status = library::status_label(&book.meta.status);
+        if !status.is_empty() {
+            book.meta.status = status;
+        }
         let fields = details::Fields::new(&book.meta, false, window, cx);
         let image = book.cover.as_deref().map(thumbnail);
         Self {
@@ -102,12 +129,34 @@ impl Draft {
             image,
             chose_cover: false,
             open: true,
-            arrived: Instant::now(),
+            folded: None,
+            height: Rc::default(),
+            page_count: book.chapters.iter().map(|c| c.pages.len()).sum(),
+            arrived: cx.background_executor().now(),
             leaving: None,
             chapter_fields: HashMap::new(),
-            pages: book.included_pages(),
+            rows: ListState::new(book.chapters.len(), ListAlignment::Top, px(48.)),
+            conflicts: book.chapters.iter().filter(|c| c.meets.is_some()).count(),
+            unchecked: HashMap::default(),
+            pages: book
+                .chapters
+                .iter()
+                .filter(|c| !c.skip || c.meets.is_some())
+                .map(|c| c.pages.len())
+                .sum(),
             book,
         }
+    }
+
+    fn expansion(&self, now: Instant, full: bool) -> f32 {
+        let to = f32::from(self.open);
+        if full && let Some((start, from)) = self.folded {
+            let t = now.duration_since(start).as_secs_f32() / 0.28;
+            if t < 1. {
+                return from + (to - from) * ease(t, [0.25, 0.1, 0.25, 1.]);
+            }
+        }
+        to
     }
 
     fn apply(mut self, cx: &App) -> Reviewed {
@@ -159,21 +208,32 @@ impl Review {
         if self.stage != Stage::Scanning {
             return;
         }
+        self.warnings = scan.failures.into_iter().map(|f| f.message).collect();
+        if scan.books.is_empty() && self.warnings.is_empty() {
+            self.warnings
+                .push("There is nothing to import there.".into());
+        }
         self.pending.extend(scan.books);
-        self.warnings.extend(
-            scan.failures
-                .into_iter()
-                .map(|f| format!("{} — {}", f.file, f.message)),
-        );
         self.stage = Stage::Editing;
     }
-    pub fn finish(&mut self, result: &anyhow::Result<String>) {
+    pub fn finish(&mut self, result: &anyhow::Result<String>) -> Option<String> {
         match self.stage {
             Stage::Writing => {
                 if let Err(err) = result {
-                    self.reports.push((None, err.to_string()));
+                    self.reports.push(Err(err.to_string()));
                 }
                 self.stage = Stage::Finished;
+                let mut saved = self.reports.iter().filter_map(|r| r.as_ref().ok());
+                let chapters: usize = saved.clone().map(|r| r.chapters).sum();
+                if let Some(first) = saved.next()
+                    && chapters > 0
+                {
+                    return Some(format!(
+                        "Imported {} into {}.",
+                        quantity(chapters, "chapter"),
+                        first.title
+                    ));
+                }
             }
             Stage::Scanning => {
                 if let Err(err) = result {
@@ -183,6 +243,7 @@ impl Review {
             }
             _ => (),
         }
+        None
     }
     fn pages(&self) -> usize {
         self.drafts
@@ -222,12 +283,10 @@ impl Point {
     }
     pub fn close_import(&mut self) {
         if self.busy {
-            if self.cancellable {
-                self.flag.cancel();
-            }
-            if self.review.stage != Stage::Scanning {
+            if !self.cancellable {
                 return;
             }
+            self.flag.cancel();
         }
         self.review = Review::default();
         if !self.busy {
@@ -239,7 +298,19 @@ impl Point {
         if self.busy || !review.ready() {
             return;
         }
-        review.total = review.pages();
+        review.total = review
+            .drafts
+            .iter()
+            .filter(|d| d.leaving.is_none())
+            .map(|d| d.book.included_pages())
+            .sum();
+        if review.total == 0 {
+            // All the visible choices were left on Skip. Keep the user's
+            // edits and the current scroll position until they decide.
+            self.status = "Nothing is chosen to import.".into();
+            return;
+        }
+        review.choice = None;
         let books = review
             .drafts
             .drain(..)
@@ -254,7 +325,7 @@ impl Point {
             Stage::Finished
         };
         if !self.busy {
-            self.review.reports.push((None, self.status.clone()));
+            self.review.reports.push(Err(self.status.clone()));
         }
     }
 
@@ -301,445 +372,87 @@ impl Point {
             })
             .map(|c| c.key.clone());
         if let Some(d) = self.review.draft_mut(id) {
-            let chapter = &mut d.book.chapters[i];
-            chapter.number = n;
-            if chapter.meets != meets {
-                chapter.into = Placement::New;
-                chapter.meets = meets;
-                let free = chapter.meets.is_none();
-                d.include(i, free);
+            let ch = &mut d.book.chapters[i];
+            ch.number = n;
+            if ch.meets == meets {
+                return;
             }
-        }
-    }
-
-    // Lazily create just the visible inputs. Keep edits even after their row scrolls away.
-    fn import_chapter(
-        &mut self,
-        id: usize,
-        i: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let Some(d) = self.review.draft_mut(id) else {
-            return div();
-        };
-        let ch = &d.book.chapters[i];
-        let (number, name) = d.chapter_fields.entry(i).or_insert_with(|| {
-            let number = field(
-                &ch.number.map(import::plain).unwrap_or_default(),
-                "No.",
-                window,
-                cx,
-            );
-            cx.subscribe(&number, move |s, input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    s.edit_number(id, i, &input.read(cx).value());
-                    cx.notify();
-                }
-            })
-            .detach();
-            (number, field(&ch.name, "Chapter name", window, cx))
-        });
-        let mut line = row().w_full().h(px(40.)).gap_2();
-        if let Some(key) = &ch.meets {
-            let key = key.clone();
-            let choice = if ch.skip {
-                0
-            } else {
-                match ch.into {
-                    Placement::Append(_) => 1,
-                    Placement::Replace(_) => 2,
-                    Placement::New => 3,
-                }
-            };
-            for (j, text) in ["Skip", "Append", "Replace", "Keep both"]
-                .into_iter()
-                .enumerate()
-            {
-                let key = key.clone();
-                line = line.child(
-                    button_base(
-                        cx,
-                        format!("place-{id}-{i}-{j}"),
-                        choice == j,
-                        move |s, _| {
-                            if let Some(d) = s.review.draft_mut(id) {
-                                d.include(i, j != 0);
-                                d.book.chapters[i].into = match j {
-                                    1 => Placement::Append(key.clone()),
-                                    2 => Placement::Replace(key.clone()),
-                                    _ => Placement::New,
-                                };
-                            }
-                        },
-                    )
-                    .px_2()
-                    .text_size(px(12.))
-                    .child(text),
-                );
-            }
-        } else {
-            line = line.child(
-                button_base(cx, format!("include-{id}-{i}"), !ch.skip, move |s, _| {
-                    if let Some(d) = s.review.draft_mut(id) {
-                        d.include(i, d.book.chapters[i].skip);
+            let was = ch.meets.is_some();
+            let now = meets.is_some();
+            match (was, meets.as_ref()) {
+                (false, Some(_)) => {
+                    d.unchecked.insert(i, ch.skip);
+                    if ch.skip {
+                        d.pages += ch.pages.len();
                     }
-                })
-                .debug_selector(|| "import-include".into())
-                .size(px(20.))
-                .px_0()
-                .rounded(px(5.))
-                .when(!ch.skip, |b| b.child(icon("check", DARK, 14.))),
-            );
-        }
-        line.opacity(if ch.skip && ch.meets.is_none() {
-            0.55
-        } else {
-            1.
-        })
-        .child(div().w(px(74.)).child(Input::new(number)))
-        .child(div().min_w_0().flex_1().child(Input::new(name)))
-        .child(
-            div()
-                .text_size(px(12.))
-                .child(quantity(ch.pages.len(), "page")),
-        )
-    }
-    fn draft_card(
-        &self,
-        d: &Draft,
-        first: bool,
-        window: &mut Window,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let id = d.id;
-        let full = self.settings.animations == library::Animations::Clean;
-        let adding = self.review.target.is_some();
-        let details = !adding && (!self.review.combine || first);
-        let entering = if full {
-            ease(
-                d.arrived.elapsed().as_secs_f32() / 0.28,
-                [0.2, 0.8, 0.2, 1.],
-            )
-        } else {
-            1.
-        };
-        let exiting = d
-            .leaving
-            .map(|t| ease(t.elapsed().as_secs_f32() / 0.2, [0.25, 0.1, 0.25, 1.]))
-            .unwrap_or(0.);
-        if entering < 1. || d.leaving.is_some() {
-            window.request_animation_frame()
-        }
-        let bar = row()
-            .p_2()
-            .gap_2()
-            .child(
-                button_base(cx, "fold", false, move |s, _| {
-                    if let Some(d) = s.review.draft_mut(id) {
-                        d.open = !d.open;
+                    ch.skip = true;
+                    d.conflicts += 1;
+                }
+                (true, None) => {
+                    ch.skip = d.unchecked.remove(&i).unwrap_or(true);
+                    if ch.skip {
+                        d.pages -= ch.pages.len();
                     }
-                })
-                .w(px(30.))
-                .px_0()
-                .child(icon(
-                    if d.open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    INK,
-                    15.,
-                )),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .debug_selector(|| "import-title".into())
-                    .when(details, |a| a.child(Input::new(&d.fields.read(cx).title)))
-                    .when(!details, |a| {
-                        a.truncate()
-                            .text_color(rgb(LIGHT))
-                            .child(import_rules::wanted_title(
-                                &d.book.meta.title,
-                                &d.book.label,
-                            ))
-                    }),
-            )
-            .child(
-                div()
-                    .max_w(px(200.))
-                    .min_w_0()
-                    .truncate()
-                    .child(d.book.label.clone()),
-            )
-            .child(
-                div()
-                    .bg(rgb(THIRD))
-                    .rounded_full()
-                    .px_2()
-                    .text_size(px(12.))
-                    .child(d.book.format.label()),
-            )
-            .child(
-                button_base(cx, "remove", false, move |s, _| {
-                    if let Some(d) = s.review.draft_mut(id) {
-                        d.leaving = Some(Instant::now());
-                    }
-                })
-                .w(px(30.))
-                .px_0()
-                .child(icon("x", INK, 15.)),
-            );
-        let card = col()
-            .id(("import-book", id))
-            .relative()
-            .top(px(10. * (1. - entering)))
-            .left(px(24. * exiting))
-            .opacity(entering * (1. - exiting))
-            .gap_0()
-            .flex_none()
-            .rounded(px(10.))
-            .bg(rgb(SUB))
-            .border_1()
-            .border_color(rgb(THIRD))
-            .child(bar);
-        if !d.open {
-            return card;
-        }
-        let mut body = row().gap(px(14.)).p_3().pt_1().items_start();
-        if !adding {
-            let cover = div()
-                .relative()
-                .flex_none()
-                .w(px(112.))
-                .h(px(168.))
-                .rounded(px(6.))
-                .overflow_hidden()
-                .bg(rgb(THIRD))
-                .when(d.image.is_none(), |v| v.child(illustrations::placeholder()))
-                .when_some(d.image.clone(), |el, image| {
-                    el.child(img(image).size_full().object_fit(ObjectFit::Cover))
-                })
-                .when(details, |el| {
-                    el.child(
-                        button(cx, "Change", false, move |s, cx| {
-                            s.choose_import_cover(id, cx)
-                        })
-                        .absolute()
-                        .bottom_1()
-                        .left_2(),
-                    )
-                });
-            body = body.child(cover);
-        }
-        let mut main = col()
-            .gap_2()
-            .flex_1()
-            .min_w_0()
-            .child(format!(
-                "{} · {}",
-                quantity(d.book.chapters.len(), "chapter"),
-                quantity(d.pages, "page")
-            ))
-            .children(
-                d.book
-                    .warnings
-                    .iter()
-                    .map(|msg| div().text_color(rgb(0xe1ae78)).child(msg.clone())),
-            );
-        if details {
-            main = main.child(d.fields.clone());
-        }
-        let n = d.book.chapters.len();
-        let list = uniform_list(
-            ("import-chapters", id),
-            n,
-            cx.processor(move |s, range: std::ops::Range<usize>, window, cx| {
-                range.map(|i| s.import_chapter(id, i, window, cx)).collect()
-            }),
-        )
-        .w_full()
-        .h(px(n.min(6) as f32 * 40.));
-        card.child(body.child(main.child(list)))
-    }
-
-    pub fn import_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.review.active() {
-            return None;
-        }
-        let review = &mut self.review;
-        let full = self.settings.animations == library::Animations::Clean;
-        review.drafts.retain(|d| {
-            d.leaving
-                .is_none_or(|t| full && t.elapsed().as_secs_f32() < 0.22)
-        });
-        if review.drafts.len() + review.pending.len() < 2 {
-            review.combine = false;
-        }
-        for book in review.pending.drain(..) {
-            review.next_id += 1;
-            review
-                .drafts
-                .push(Draft::new(review.next_id, book, window, cx));
-        }
-        let r = &self.review;
-        let title = if r.finished() {
-            "Import finished".into()
-        } else if let Some(b) = r.target.as_deref().and_then(|id| self.db.find(id)) {
-            format!("Add pages to {}", b.title)
-        } else {
-            "Import".into()
-        };
-        let heading = row()
-            .justify_between()
-            .child(label(title).truncate())
-            .child(
-                button_base(cx, "close-import", false, |s, _| s.close_import())
-                    .size(px(30.))
-                    .px_0()
-                    .child(icon("x", INK, 16.)),
-            );
-        let cancel = button(cx, "Cancel", false, |s, _| s.close_import())
-            .debug_selector(|| "import-cancel".into());
-        let mut actions = row().justify_end().flex_wrap().gap_2().flex_none();
-        let mut body = col().id("import-body").min_h_0().overflow_y_scroll().p_1();
-        match r.stage {
-            Stage::Closed => return None,
-            Stage::Scanning => {
-                body = body.child(div().py(px(30.)).child("Reading what you chose…"));
-                actions = actions.child(cancel);
+                    ch.into = Placement::New;
+                    d.conflicts -= 1;
+                }
+                (true, Some(key)) => match &mut ch.into {
+                    Placement::Append(v) | Placement::Replace(v) => v.clone_from(key),
+                    Placement::New => {}
+                },
+                (false, None) => {}
             }
-            Stage::Writing => {
-                let fraction = (r.done as f32 / r.total.max(1) as f32).min(1.);
-                body = body
-                    .child(
-                        div().rounded_full().h(px(6.)).bg(rgb(THIRD)).child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(rgb(INK))
-                                .w(relative(fraction)),
-                        ),
-                    )
-                    .child(format!("{} of {}", r.done, quantity(r.total, "page")));
-                actions = actions.child(cancel);
-            }
-            Stage::Editing => {
-                for warning in &r.warnings {
-                    body = body.child(div().text_color(rgb(0xe1ae78)).child(warning.clone()));
-                }
-                let n = r.drafts.iter().filter(|d| d.leaving.is_none()).count();
-                if n == 0 {
-                    body = body.child("Nothing could be imported from what you chose.");
-                }
-                if r.target.is_none() && n > 1 {
-                    body = body.child(
-                        button(
-                            cx,
-                            "Make one series of all of these, with the first one's details",
-                            r.combine,
-                            |s, _| s.review.combine = !s.review.combine,
-                        )
-                        .debug_selector(|| "import-combine".into())
-                        .self_start(),
-                    );
-                }
-                for (i, d) in r.drafts.iter().enumerate() {
-                    body = body.child(self.draft_card(d, i == 0, window, cx));
-                }
-                let pages = quantity(r.pages(), "page");
-                let caption = if r.target.is_some() {
-                    "Add the pages".into()
-                } else if r.combine && n > 1 {
-                    format!("Import as one series ({pages})")
-                } else {
-                    format!("Import {} ({pages})", quantity(n, "book"))
-                };
-                let ready = r.ready() && !self.busy;
-                actions = actions
-                    .child(cancel)
-                    .child(button(cx, "Add more files", false, |s, cx| {
-                        s.file_dialog(false, false, cx)
-                    }))
-                    .child(button(cx, "Add a folder", false, |s, cx| {
-                        s.file_dialog(true, false, cx)
-                    }))
-                    .child(
-                        button(cx, caption, true, |s, cx| s.commit_review(cx))
-                            .debug_selector(|| "import-commit".into())
-                            .disabled(!ready),
-                    );
-            }
-            Stage::Finished => {
-                let mut ids = vec![];
-                for (id, msg) in &r.reports {
-                    if let Some(id) = id {
-                        ids.push(id.clone());
-                    }
-                    body = body.child(
-                        div()
-                            .text_color(rgb(if id.is_some() { LIGHT } else { 0xe1ae78 }))
-                            .child(msg.clone()),
-                    );
-                }
-                if r.reports.is_empty() {
-                    body = body.child("There was nothing to add.");
-                }
-                actions = actions.child(button(cx, "Done", false, |s, _| s.close_import()));
-                if let [id] = ids.as_slice() {
-                    let id = id.clone();
-                    actions = actions.child(button(cx, "Open it", true, move |s, _| {
-                        s.close_import();
-                        s.select(id.clone());
-                    }));
-                } else if !ids.is_empty() {
-                    actions = actions.child(button(cx, "Go to the library", true, |s, _| {
-                        s.close_import();
-                        s.go(Library);
-                    }));
-                }
+            ch.meets = meets;
+            if now != was {
+                d.rows.splice(i..i + 1, 1);
             }
         }
-        let panel = col()
-            .id("import-dialog")
-            .occlude()
-            .bg(rgb(BG))
-            .rounded(px(24.))
-            .shadow_lg()
-            .p_6()
-            .w(px(860.))
-            .max_w(relative(0.94))
-            .max_h(relative(0.9))
-            .child(heading)
-            .child(body)
-            .child(actions);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .id("import-overlay")
-                        .occlude()
-                        .absolute()
-                        .inset_0()
-                        .bg(rgba(0x00000099))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            if !s.busy {
-                                s.close_import();
-                                cx.notify();
-                            }
-                        })),
-                )
-                .child(panel),
-        )
     }
 }
+
+struct Choice {
+    book: usize,
+    chapter: usize,
+    cursor: select::Cursor,
+}
+
+const PLACEMENTS: [&str; 4] = [
+    "Already have it: skip",
+    "Add these pages to it",
+    "Replace it",
+    "Keep both",
+];
+
+impl Review {
+    fn place(&mut self, book: usize, i: usize, choice: usize) {
+        self.choice = None;
+        let Some(d) = self.draft_mut(book) else {
+            return;
+        };
+        let ch = &mut d.book.chapters[i];
+        let Some(key) = &ch.meets else { return };
+        ch.skip = choice == 0;
+        ch.into = match choice {
+            1 => Placement::Append(key.clone()),
+            2 => Placement::Replace(key.clone()),
+            _ => Placement::New,
+        };
+    }
+    pub fn choice_key(&mut self, key: &str, now: Instant) -> bool {
+        let Some(menu) = &mut self.choice else {
+            return false;
+        };
+        let (id, i) = (menu.book, menu.chapter);
+        match menu.cursor.key(key, &PLACEMENTS, now) {
+            select::Action::Accept(j) => self.place(id, i, j),
+            select::Action::Cancel => self.choice = None,
+            select::Action::Move => {}
+        }
+        true
+    }
+}
+
+mod view;
 
 #[cfg(test)]
 mod tests {

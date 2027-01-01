@@ -291,7 +291,8 @@ impl Render for Point {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self
             .render_page(window, cx)
-            .children(self.toast_host(window, cx));
+            .children(self.toast_host(window, cx))
+            .children(self.import_dialog(window, cx));
         if let Some(dialog) = self
             .close_dialog(cx)
             .or_else(|| self.drive_confirmation(cx))
@@ -429,6 +430,13 @@ impl Point {
                     return;
                 }
                 if s.review.active() {
+                    if s.review
+                        .choice_key(&e.keystroke.key, cx.background_executor().now())
+                    {
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                     if e.keystroke.key == "escape" {
                         if !s.review.dismiss_picker(cx) {
                             s.close_import();
@@ -658,6 +666,5 @@ impl Point {
             .children(self.folder_dialog(cx))
             .children(self.delete_chapter_dialog(cx))
             .children(self.source_dialog(window, cx))
-            .children(self.import_dialog(window, cx))
     }
 }

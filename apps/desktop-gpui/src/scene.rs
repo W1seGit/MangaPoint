@@ -747,9 +747,12 @@ pub fn checkbox(on: bool) -> Div {
         .size(px(15.))
         .rounded(px(4.))
         .bg(rgb(if on { INK } else { 0x2b2b2b }))
-        .border_1()
-        .border_color(rgb(if on { INK } else { 0x464646 }))
+        .when(!on,|v|v.border_1().border_color(rgb(0x464646)))
         .when(on, |el| {
-            el.child(illustrations::icon("check", 0xffffff, 13.))
+            // The desktop checkbox has a thicker, edge-to-edge tick than
+            // the Lucide check used on action buttons.
+            el.child(svg().size_full().text_color(white()).data(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 15 15"><path d="M4.5 6.8L8 10.2L16 2.2" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>"#.as_slice()
+            ))
         })
 }
