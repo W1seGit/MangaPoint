@@ -84,7 +84,7 @@ The runner uses `swaymsg` on the private compositor socket to give both apps the
 
 Use `--dock` to compare both apps at 100% and 150% display scale. It captures all five buttons at rest, on hover and after selection, holds Library down to check the pressed state, then measures the icon movement, selected circles, label bounds and letter coverage. All input stays on the private compositor.
 
-Use `--workflow` to also select a chapter, download the five fixture pages, open them in the reader, upgrade to original quality and return with Escape. It checks both profiles for the same chapter key across the replacement and verifies that the last page was saved. The fixture and the downloaded files stay inside the temporary profiles.
+Use `--workflow` to also select a chapter, choose a source, verify the selection and return to Adaptive, download the five fixture pages, open them in the reader, upgrade to original quality and return with Escape. It checks both profiles for the same chapter key across the replacement and verifies that the last page was saved. The fixture and the downloaded files stay inside the temporary profiles.
 
 Use `--imported` to edit chapter names and numbers, cancel a deletion, rename a local book and make the first page its cover. The runner compares the JPEGs written by both apps byte for byte, then reopens each profile and checks the displayed art. The native details form has the same fields in a wider column so the title and tags stay legible.
 

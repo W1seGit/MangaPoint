@@ -32,7 +32,8 @@ struct Selection<'a> {
 pub struct Table {
     local: imported::LocalBook,
     choice: pipeline::SourceChoice,
-    picker: bool,
+    picker: Option<select::Cursor>,
+    picker_scroll: ScrollHandle,
     delete: Vec<String>,
     pub generation: u64,
     pub loading: bool,
@@ -56,7 +57,7 @@ pub struct Table {
 }
 impl Table {
     pub fn dismiss(&mut self) {
-        self.picker = false;
+        self.picker = None;
         self.delete.clear();
     }
     pub fn new(window: &mut Window, cx: &mut Context<Point>) -> Self {
@@ -71,7 +72,8 @@ impl Table {
         Self {
             local: Default::default(),
             choice: Default::default(),
-            picker: false,
+            picker: None,
+            picker_scroll: Default::default(),
             delete: vec![],
             generation: 0,
             loading: false,
@@ -203,7 +205,7 @@ impl Point {
         }
     }
     pub fn back_from_series(&mut self, cx: &mut Context<Self>) {
-        if self.series.picker || !self.series.delete.is_empty() {
+        if self.series.picker.is_some() || !self.series.delete.is_empty() {
             self.series.dismiss()
         } else if !self.dismiss_details(cx) {
             if self.picked.is_empty() {
@@ -298,104 +300,130 @@ impl Point {
         }
         selected
     }
-    fn choose_source(&self, selection: &Selection, max_width: f32, cx: &Context<Self>) -> Div {
-        let current = selection
-            .single
-            .map_or("Adaptive (recommended)", |(_, name, _)| name);
-        let field = button_base(cx, "download-source", false, |s, _| {
-            s.series.picker = !s.series.picker
-        })
-        .debug_selector(|| "download-source".into())
-        .gap_2()
-        .px_3()
-        .h(px(44.))
-        .bg(rgb(0x383838))
-        .rounded(px(13.))
-        .border_1()
-        .border_color(rgb(0x454545))
-        .w(px(max_width.clamp(56., 230.)))
-        .text_size(px(14.5))
-        .justify_start()
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .truncate()
-                .child(current.to_owned()),
-        )
-        .child(icon("chevron-down", 0xeeeeee, 14.));
-        let mut picker = row()
-            .relative()
-            .gap_2()
-            .child(icon("layers", 0x817f7f, 15.))
-            .child(field);
-        if self.series.picker {
-            let choice = |value: pipeline::SourceChoice, id: String, text: String, on: bool| {
-                button_base(cx, id.clone(), on, move |s, _| {
-                    s.series.picker = false;
-                    s.series.choice = value.clone();
-                })
-                .debug_selector(move || id.clone())
-                .w_full()
-                .justify_start()
-                .child(div().truncate().child(text))
-            };
-            let menu =
-                col()
-                    .id("download-source-menu")
-                    .occlude()
-                    .gap_1()
-                    .p_2()
-                    .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-                        s.series.picker = false;
-                        cx.notify()
-                    }))
-                    .w(px(325.))
-                    .max_h(px(314.))
-                    .overflow_y_scroll()
-                    .bg(rgb(DARK))
-                    .rounded(px(18.))
-                    .border_1()
-                    .border_color(rgb(THIRD))
-                    .shadow_lg()
-                    .child(choice(
-                        pipeline::SourceChoice::Adaptive,
-                        "use-adaptive".into(),
-                        "Adaptive (recommended)".into(),
-                        selection.single.is_none(),
-                    ))
-                    .children(selection.coverage.iter().enumerate().map(
-                        |(i, &(id, name, count))| {
-                            let rate = self
-                                .speeds
-                                .speed(id)
-                                .map_or_else(String::new, |v| format!(" · about {v:.0} pages/s"));
-                            let text =
-                                format!("{name} · {count} of {}{rate}", selection.pending.len());
-                            choice(
-                                pipeline::SourceChoice::Only(id.to_owned()),
-                                format!("use-source-{i}"),
-                                text,
-                                selection.single.is_some_and(|v| v.0 == id),
-                            )
-                        },
-                    ));
+    pub fn chapter_source_key(&mut self, key: &str, now: Instant) -> bool {
+        let Some(mut cursor) = self.series.picker.take() else {
+            return false;
+        };
+        let selected = self.pending_chapters();
+        let mut labels = vec!["Adaptive (recommended)"];
+        labels.extend(selected.coverage.iter().map(|entry| entry.1));
+        match cursor.key(key, &labels, now) {
+            select::Action::Accept(i) => {
+                self.series.choice = if i == 0 {
+                    pipeline::SourceChoice::Adaptive
+                } else {
+                    pipeline::SourceChoice::Only(selected.coverage[i - 1].0.to_owned())
+                };
+            }
+            select::Action::Cancel => {}
+            select::Action::Move => {
+                self.series.picker_scroll.scroll_to_item(cursor.index);
+                self.series.picker = Some(cursor);
+            }
+        }
+        true
+    }
+
+    fn choose_source(
+        &self,
+        selection: &Selection,
+        max_width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let total = selection.pending.len();
+        let mut labels: Vec<SharedString> = vec!["Adaptive (recommended)".into()];
+        let mut current = 0;
+        let mut width = 228.0_f32;
+        for (i, &(id, name, count)) in selection.coverage.iter().enumerate() {
+            if selection.single.is_some_and(|v| v.0 == id) {
+                current = i + 1;
+            }
+            let rate = self
+                .speeds
+                .speed(id)
+                .map_or_else(String::new, |v| format!(" · about {v:.0} pages/s"));
+            let label: SharedString = format!("{name} · {count} of {total}{rate}").into();
+            let run = window.text_style().to_run(label.len());
+            let size = window
+                .text_system()
+                .shape_line(label.clone(), px(14.5), &[run], None)
+                .width;
+            width = width.max(f32::from(size).ceil() + 52.);
+            labels.push(label);
+        }
+        let width = width.min(max_width.clamp(56., 330.));
+        let open = self.series.picker.is_some();
+        let field = select::field("download-source", labels[current].clone(), open)
+            .pl(px(19.))
+            .text_size(px(14.5))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.series.picker = Some(select::Cursor::new(current));
+                s.series.picker_scroll.scroll_to_item(current);
+                cx.notify();
+            }));
+        let mut picker = div().relative().w(px(width)).child(field);
+        if let Some(cursor) = &self.series.picker {
+            let mut list = select::surface(width.max(228.))
+                .id("download-source-menu")
+                .debug_selector(|| "download-source-menu".into())
+                .max_h(px(302.))
+                .overflow_y_scroll()
+                .track_scroll(&self.series.picker_scroll)
+                .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                    s.series.picker = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }));
+            for (i, label) in labels.into_iter().enumerate() {
+                let choice = if i == 0 {
+                    pipeline::SourceChoice::Adaptive
+                } else {
+                    pipeline::SourceChoice::Only(selection.coverage[i - 1].0.to_owned())
+                };
+                list = list.child(
+                    select::option(("download-source-option", i), label, cursor.index == i)
+                        .debug_selector(move || {
+                            if i == 0 {
+                                "use-adaptive".into()
+                            } else {
+                                format!("use-source-{}", i - 1)
+                            }
+                        })
+                        .on_hover(cx.listener(move |s, v, _, cx| {
+                            if *v
+                                && let Some(cursor) = &mut s.series.picker
+                                && cursor.index != i
+                            {
+                                cursor.index = i;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.series.picker = None;
+                            s.series.choice = choice.clone();
+                            cx.notify();
+                        })),
+                );
+            }
             picker = picker.child(
-                div().absolute().right_0().top_0().child(
+                div().absolute().left_0().top_0().child(
                     deferred(
                         anchored()
-                            .anchor(Anchor::BottomRight)
-                            .offset(point(px(0.), px(-6.)))
+                            .anchor(Anchor::BottomLeft)
                             .snap_to_window_with_margin(px(12.))
-                            .child(menu),
+                            .child(list),
                     )
                     .with_priority(2),
                 ),
             );
         }
-        picker
+        row()
+            .gap(px(8.))
+            .child(icon("layers", 0x817f7f, 15.))
+            .child(picker)
     }
-    pub fn selection_bar(&self, w: f32, cx: &Context<Self>) -> Div {
+    pub fn selection_bar(&self, w: f32, window: &Window, cx: &Context<Self>) -> Div {
         let selection = self.pending_chapters();
         let new = selection.pending.len();
         let offered = selection.single.map_or(new, |entry| entry.2);
@@ -431,7 +459,7 @@ impl Point {
             .gap(px(10.))
             .min_w_0()
             .when(selection.coverage.len() >= 2 && new > 0, |r| {
-                r.child(self.choose_source(&selection, max_width, cx))
+                r.child(self.choose_source(&selection, max_width, window, cx))
             })
             .when(offered < new, |r| {
                 r.child(

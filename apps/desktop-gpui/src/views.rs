@@ -452,6 +452,13 @@ impl Point {
                     return;
                 }
                 if matches!(s.page, Book | Chapters)
+                    && s.chapter_source_key(&e.keystroke.key, cx.background_executor().now())
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if matches!(s.page, Book | Chapters)
                     && e.keystroke.key == "escape"
                     && s.shelf.dismiss()
                 {
@@ -637,7 +644,7 @@ impl Point {
             .child(self.dock(w, cx))
             .when(
                 matches!(self.page, Book | Chapters) && !self.picked.is_empty(),
-                |root| root.child(self.selection_bar(w, cx)),
+                |root| root.child(self.selection_bar(w, window, cx)),
             )
             .when(self.page == Planner, |r| {
                 r.child(self.planner_actions(w, cx))
