@@ -2625,6 +2625,39 @@ fn export_uses_the_visible_location_without_a_second_dialog(cx: &mut TestAppCont
     );
 }
 #[gpui::test]
+fn export_divider_highlight_animates_and_tracks_the_drag(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let (_, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    let hit = cx.debug_bounds("split-presets").unwrap();
+    let line = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("split-presets-line")
+            .expect("resize indicator")
+    };
+    assert_eq!(hit.size.height, px(7.));
+    assert_eq!(line(cx).size.height, px(1.));
+    cx.simulate_mouse_move(hit.center(), None, Default::default());
+    advance_frame(cx, 0);
+    advance_frame(cx, 40);
+    assert_eq!(line(cx).size.height, px(2.));
+    advance_frame(cx, 90);
+    assert_eq!(line(cx).size.height, px(3.));
+    cx.simulate_mouse_down(hit.center(), Left, Default::default());
+    cx.run_until_parked();
+    let end = hit.center() - gpui::point(px(0.), px(58.));
+    cx.simulate_mouse_move(end, Left, Default::default());
+    advance_frame(cx, 140);
+    assert_eq!(line(cx).size.height, px(3.));
+    assert_eq!(line(cx).center().y, end.y);
+    cx.simulate_mouse_up(end, Left, Default::default());
+    cx.simulate_mouse_move(gpui::point(px(900.), px(722.)), None, Default::default());
+    advance_frame(cx, 0);
+    advance_frame(cx, 140);
+    assert_eq!(line(cx).size.height, px(1.));
+}
+
+#[gpui::test]
 fn resize_export_columns_and_panels(cx: &mut TestAppContext) {
     use gpui::MouseButton::Left;
     let (view, cx) = app(cx);

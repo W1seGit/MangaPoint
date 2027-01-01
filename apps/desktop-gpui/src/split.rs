@@ -111,6 +111,58 @@ impl Edge {
     }
 }
 
+/// Keep the seven-pixel target fixed while its center line animates.
+/// During a drag the capture overlay owns the pointer, so the line must
+/// also follow the active edge when the handle is no longer hovered.
+#[derive(IntoElement)]
+struct Grip {
+    key: &'static str,
+    edge: Edge,
+    held: bool,
+}
+impl RenderOnce for Grip {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let over = window.use_state(cx, |_, _| false);
+        let t = animate_value(
+            "highlight",
+            f32::from(self.held || *over.read(cx)),
+            0.12,
+            [0.25, 0.1, 0.25, 1.],
+            window,
+            cx,
+        );
+        let line = div()
+            .absolute()
+            .debug_selector(move || format!("{}-line", self.key));
+        let line = if self.edge.vertical() {
+            // Only the innermost pixel of the highlight falls inside
+            // the column. Leave the pane border and the preview alone.
+            line.h_full()
+                .w(px(1.))
+                .left(px(if self.edge == Edge::Left { 2. } else { 4. }))
+                .bg(rgb(INK))
+                .opacity(t)
+        } else {
+            line.w_full()
+                .h(px(1. + 2. * t))
+                .top(px(3. - t))
+                .bg(mix_color(THIRD, INK, t))
+        };
+        div()
+            .id("grip")
+            .size_full()
+            .on_hover(move |value, _, cx| {
+                over.update(cx, |old, cx| {
+                    if *old != *value {
+                        *old = *value;
+                        cx.notify();
+                    }
+                })
+            })
+            .child(line)
+    }
+}
+
 struct Drag {
     edge: Edge,
     start: gpui::Point<Pixels>,
@@ -167,8 +219,8 @@ impl Point {
         use Edge::*;
         let split = &self.ui.split;
         let mut out = Vec::with_capacity(5);
-        if let Some(drag) = &split.drag {
-            let overlay = div()
+        let overlay = split.drag.as_ref().map(|drag| {
+            div()
                 .id("resize-export")
                 .absolute()
                 .inset_0()
@@ -212,10 +264,9 @@ impl Point {
                         s.end_resize();
                         cx.notify()
                     }),
-                );
-            out.push(overlay.into_any_element());
-            return out;
-        }
+                )
+                .into_any_element()
+        });
         let narrow = w < 1080.;
         let (left, _, right) = split.layout.widths(w);
         let mut add = |key: &'static str,
@@ -242,7 +293,11 @@ impl Point {
                     .w(px(width))
                     .h(px(height))
                     .cursor(edge.cursor())
-                    .hover(|el| el.bg(rgba(0xaa8d7e88)))
+                    .child(Grip {
+                        key,
+                        edge,
+                        held: split.drag.as_ref().is_some_and(|d| d.edge == edge),
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e: &MouseDownEvent, _, cx| {
@@ -265,7 +320,7 @@ impl Point {
             add(
                 "split-left",
                 Left,
-                left - 3.5,
+                left - 4.,
                 0.,
                 7.,
                 bottom,
@@ -275,7 +330,7 @@ impl Point {
             add(
                 "split-right",
                 Right,
-                w - right - 3.5,
+                w - right - 3.,
                 0.,
                 7.,
                 bottom,
@@ -290,7 +345,7 @@ impl Point {
                     "split-presets",
                     Presets,
                     0.,
-                    top + p - 3.5,
+                    top + p - 3.,
                     left,
                     7.,
                     p,
@@ -302,7 +357,7 @@ impl Point {
                     "split-series",
                     Series,
                     0.,
-                    bottom - s - 3.5,
+                    bottom - s - 3.,
                     left,
                     7.,
                     s,
@@ -315,13 +370,14 @@ impl Point {
                 "split-send",
                 Send,
                 w - right,
-                top + c - 4.5,
+                top + c - 4.,
                 right,
                 7.,
                 d,
                 d + c - MIN_PANEL,
             );
         }
+        out.extend(overlay);
         out
     }
 }
