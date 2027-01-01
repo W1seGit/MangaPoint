@@ -3,6 +3,11 @@
 use super::*;
 use library::ConversionSettings;
 
+pub(super) struct NameEdit {
+    id: String,
+    submitted: String,
+}
+
 pub(super) enum Prompt {
     Load(Option<String>, String, ConversionSettings),
     Save(String, String),
@@ -68,7 +73,7 @@ impl Point {
     }
 
     pub fn sync_preset_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ui.renaming == self.edits.preset {
+        if self.ui.renaming.as_ref().map(|draft| &draft.id) == self.edits.preset.as_ref() {
             return;
         }
         let entry = self
@@ -76,7 +81,10 @@ impl Point {
             .preset
             .as_deref()
             .and_then(|id| self.presets.presets.iter().find(|p| p.id == id));
-        self.ui.renaming = entry.map(|p| p.id.clone());
+        self.ui.renaming = entry.map(|p| NameEdit {
+            id: p.id.clone(),
+            submitted: p.name.clone(),
+        });
         if let Some(preset) = entry {
             self.preset_name.update(cx, |field, cx| {
                 field.set_value(preset.name.clone(), window, cx)
@@ -84,19 +92,30 @@ impl Point {
         }
     }
     pub fn rename_preset(&mut self, name: &str) {
-        let Some(id) = &self.ui.renaming else { return };
-        if self
-            .presets
-            .find(id)
-            .is_none_or(|p| p.builtin || p.preset.name == name)
-        {
+        let Some(edit) = &mut self.ui.renaming else {
+            return;
+        };
+        // Enter and blur can submit the same edit. Leave invalid text
+        // available for correction without reporting the error twice.
+        if edit.submitted == name {
             return;
         }
-        match self.presets.rename(id, name) {
-            Ok(()) => self.persist_presets(),
+        edit.submitted = name.to_owned();
+        match self.presets.rename(&edit.id, name) {
+            Ok(()) => {
+                // Only reset the caret when the stored text differs
+                // (for example after trimming repeated whitespace).
+                if self
+                    .presets
+                    .find(&edit.id)
+                    .is_some_and(|p| p.preset.name != name)
+                {
+                    self.ui.renaming = None;
+                }
+                self.persist_presets();
+            }
             Err(e) => self.problem(e.to_string()),
         }
-        self.ui.renaming = None;
     }
 
     fn accept_preset(&mut self) {

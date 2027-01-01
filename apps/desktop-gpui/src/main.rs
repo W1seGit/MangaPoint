@@ -39,6 +39,7 @@ mod imports;
 #[allow(dead_code, clippy::collapsible_if)]
 #[path="../../desktop/src/logic/import_run.rs"]
 mod import_rules;
+mod name_input;
 mod planner;
 mod preferences;
 mod preview;
@@ -210,19 +211,21 @@ impl Point {
             }
         })
         .detach();
-        let preset_name = cx.new(|cx| InputState::new(window, cx).placeholder("New preset name"));
+        let preset_name = cx.new(|cx| name_input::new(window, cx));
         cx.subscribe(&preset_name, |s, field, e: &InputEvent, cx| {
             if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 s.rename_preset(field.read(cx).value().as_ref());
+                if matches!(e, InputEvent::Blur) {
+                    field.update(cx, |input, cx| {
+                        input.set_scroll_offset(Default::default(), cx)
+                    });
+                }
                 cx.notify();
             }
         })
         .detach();
-        let device_query = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search readers, or type a name")
-                .validate(|s, _| s.encode_utf16().count() <= 40)
-        });
+        let device_query =
+            cx.new(|cx| name_input::new(window, cx).placeholder("Search readers, or type a name"));
         cx.subscribe(&device_query, |s, field, e: &InputEvent, cx| {
             match e {
                 InputEvent::Focus => s.setup.picker_focused = true,

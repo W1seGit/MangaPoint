@@ -2703,6 +2703,88 @@ fn resize_export_columns_and_panels(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn rejected_preset_names_remain_editable_and_do_not_replace_the_saved_name(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = app(cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let (tx, _rx) = async_channel::unbounded();
+    cx.update(|_, cx| view.update(cx, |s, _| s.tx = tx));
+    click(cx, "dock-Export");
+    click(cx, "new-preset");
+    let field = cx.update(|_, cx| view.read(cx).preset_name.clone());
+    let value = |cx: &mut VisualTestContext| cx.update(|_, cx| field.read(cx).value().to_string());
+    let saved = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            s.presets
+                .find(s.edits.preset.as_deref().unwrap())
+                .unwrap()
+                .preset
+                .name
+        })
+    };
+    click(cx, "preset-name");
+    cx.simulate_keystrokes("ctrl-a m a n g a enter");
+    cx.run_until_parked();
+    assert_eq!(value(cx), "manga");
+    assert_eq!(saved(cx), "My preset");
+    cx.simulate_keystrokes("ctrl-a backspace enter");
+    cx.run_until_parked();
+    assert_eq!(value(cx), "");
+    assert_eq!(saved(cx), "My preset");
+    cx.simulate_input(&"w".repeat(41));
+    assert_eq!(value(cx), "w".repeat(40));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.update(|window, cx| {
+        field.update(cx, |input, cx| {
+            input.replace_all(format!("{}😀x", "a".repeat(38)), window, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(value(cx), format!("{}😀", "a".repeat(38)));
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    assert_eq!(
+        value(cx),
+        "w".repeat(40),
+        "undo must restore the text before a long insertion"
+    );
+    cx.simulate_keystrokes("ctrl-a p a g e");
+    cx.update(|window, cx| {
+        field.update(cx, |input, cx| {
+            use gpui::EntityInputHandler;
+            input.replace_text_in_range(Some(1..3), &"o".repeat(44), window, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(value(cx), format!("p{}e", "o".repeat(38)));
+    cx.simulate_keystrokes("end enter");
+    cx.run_until_parked();
+    click(cx, "export-range");
+    advance_frame(cx, 20);
+    assert!(cx.update(|window, cx| {
+        use gpui::Focusable;
+        view.read(cx)
+            .export_range
+            .focus_handle(cx)
+            .is_focused(window)
+    }));
+    assert_eq!(
+        cx.update(|_, cx| field.read(cx).scroll_offset().x),
+        px(0.),
+        "an unfocused name should show its beginning"
+    );
+    click(cx, "preset-name");
+    cx.simulate_keystrokes("ctrl-a p a p e r enter");
+    cx.run_until_parked();
+    assert_eq!(value(cx), "paper");
+    assert_eq!(saved(cx), "paper");
+}
+
+#[gpui::test]
 fn preset_management_and_confirmation(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     let window = cx.windows()[0];

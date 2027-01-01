@@ -29,7 +29,7 @@ pub(super) struct Ui {
     controls: conversion::Controls,
     zoom: zoom::Fields,
     preset_prompt: Option<presets::Prompt>,
-    renaming: Option<String>,
+    renaming: Option<presets::NameEdit>,
     pub chapter: usize,
     pub outputs_dirty: bool,
     range_error: Option<String>,

@@ -63,11 +63,7 @@ impl Editor {
         } else {
             saved.clone()
         };
-        let name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(draft.name.clone())
-                .validate(|s, _| s.encode_utf16().count() <= 40)
-        });
+        let name = cx.new(|cx| name_input::new(window, cx).default_value(draft.name.clone()));
         let mut input = |v: String, hint: &'static str| {
             cx.new(|cx| {
                 InputState::new(window, cx)
