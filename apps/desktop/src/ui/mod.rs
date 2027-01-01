@@ -70,7 +70,7 @@ pub fn App() -> Element {
     });
     // An earlier update leaves nothing behind, and a new one is looked for once a day.
     use_hook(|| {
-        crate::updates::clear_leftovers();
+        crate::updates::clear_leftovers(crate::state::paths());
         spawn_forever(update_dialog::check_at_startup(state));
     });
     // A staging folder an import left when the app was closed in the middle of it

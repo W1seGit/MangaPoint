@@ -26,7 +26,7 @@ fn start_update(state: AppState, update: Update) {
         let mut phase = state.update_phase;
         phase.set(UpdatePhase::Downloading(0.0));
         let mut last = 0.0f32;
-        let downloaded = updates::download(&update, |f| {
+        let downloaded = updates::download(crate::state::paths(), &update, |f| {
             if f - last >= 0.01 || f >= 1.0 {
                 last = f;
                 phase.set(UpdatePhase::Downloading(f));

@@ -19,6 +19,7 @@ pub mod export;
 mod logfile;
 pub mod reader_target;
 pub mod reading;
+pub mod updates;
 use tracing_subscriber::fmt::time::SystemTime;
 use tracing_subscriber::EnvFilter;
 

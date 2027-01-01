@@ -13,7 +13,7 @@ mod queue;
 mod reading_state;
 mod sample;
 mod state;
-mod updates;
+use mangapoint_desktop_core::updates;
 mod ui;
 
 use dioxus::desktop::tao::window::Icon;

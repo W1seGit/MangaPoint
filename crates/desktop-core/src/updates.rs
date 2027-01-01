@@ -19,6 +19,7 @@
 //! folder is emptied the next time the app starts.
 
 use futures_util::StreamExt;
+use library::AppPaths;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::PathBuf;
@@ -111,7 +112,11 @@ const SUMMARY_WIDTH: usize = 96;
 /// Headings, links and code marks are dropped, and long lines cut at a word.
 pub fn summarize(notes: &str) -> Vec<String> {
     let clean = |line: &str| -> String {
-        let mut s = line.trim().trim_start_matches(['-', '*', '+']).trim().to_string();
+        let mut s = line
+            .trim()
+            .trim_start_matches(['-', '*', '+'])
+            .trim()
+            .to_string();
         // [text](url) -> text
         while let (Some(a), Some(b)) = (s.find('['), s.find("](")) {
             if b < a {
@@ -130,7 +135,10 @@ pub fn summarize(notes: &str) -> Vec<String> {
         if let Some(i) = cut.rfind(' ') {
             cut.truncate(i);
         }
-        format!("{}\u{2026}", cut.trim_end_matches(['.', ',', ';', ':', ' ']))
+        format!(
+            "{}\u{2026}",
+            cut.trim_end_matches(['.', ',', ';', ':', ' '])
+        )
     };
     let bullets: Vec<String> = notes
         .lines()
@@ -180,14 +188,23 @@ pub fn choose_asset(names: &[String], version: &str) -> Option<(String, Apply)> 
         return want("windows-x86_64-portable.exe").map(|n| (n, Apply::Reveal));
     }
     if cfg!(target_os = "macos") {
-        let suffix = if arch == "aarch64" { "macos-arm64.dmg" } else { "macos-x86_64.dmg" };
+        let suffix = if arch == "aarch64" {
+            "macos-arm64.dmg"
+        } else {
+            "macos-x86_64.dmg"
+        };
         return want(suffix).map(|n| (n, Apply::Open));
     }
     // Linux: a package where this program came from one, else the bare program.
     let packaged = std::env::current_exe().is_ok_and(|p| p.starts_with("/usr"));
     if packaged {
         let deb = std::path::Path::new("/var/lib/dpkg").is_dir();
-        return want(if deb { "linux-x86_64.deb" } else { "linux-x86_64.rpm" }).map(|n| (n, Apply::Reveal));
+        return want(if deb {
+            "linux-x86_64.deb"
+        } else {
+            "linux-x86_64.rpm"
+        })
+        .map(|n| (n, Apply::Reveal));
     }
     want("linux-x86_64").map(|n| (n, Apply::Reveal))
 }
@@ -261,16 +278,23 @@ async fn save_stream(
             .await
             .map_err(|_| stalled_message(stall))?;
         let Some(chunk) = next else { break };
-        let chunk = chunk.map_err(|_| "The download was interrupted. Check your internet connection and try again.".to_string())?;
+        let chunk = chunk.map_err(|_| {
+            "The download was interrupted. Check your internet connection and try again."
+                .to_string()
+        })?;
         hasher.update(&chunk);
-        file.write_all(&chunk).map_err(|e| format!("Could not save the download: {e}"))?;
+        file.write_all(&chunk)
+            .map_err(|e| format!("Could not save the download: {e}"))?;
         got += chunk.len() as u64;
         if total > 0 {
             progress((got as f32 / total as f32).min(1.0));
         }
     }
     if total > 0 && got < total {
-        return Err("The download was interrupted. Check your internet connection and try again.".to_string());
+        return Err(
+            "The download was interrupted. Check your internet connection and try again."
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -312,7 +336,10 @@ fn update_from(release: Release, current: &str) -> Option<Update> {
             .assets
             .iter()
             .find(|a| a.name == name)
-            .map(|a| Asset { name: a.name.clone(), url: a.browser_download_url.clone() })
+            .map(|a| Asset {
+                name: a.name.clone(),
+                url: a.browser_download_url.clone(),
+            })
     };
     let (asset, apply) = match choose_asset(&names, &version) {
         Some((name, apply)) => (find(&name), apply),
@@ -321,7 +348,11 @@ fn update_from(release: Release, current: &str) -> Option<Update> {
     let apply = if asset.is_some() { apply } else { Apply::Page };
     Some(Update {
         summary: summarize(&release.body),
-        page: if release.html_url.is_empty() { RELEASES_PAGE.to_string() } else { release.html_url },
+        page: if release.html_url.is_empty() {
+            RELEASES_PAGE.to_string()
+        } else {
+            release.html_url
+        },
         sums: find("SHA256SUMS.txt"),
         asset,
         apply,
@@ -339,7 +370,10 @@ pub async fn check() -> Result<Option<Update>, String> {
         .await
         .map_err(|_| "Could not reach GitHub to look for a newer version.".to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("GitHub answered {} when looking for a newer version.", resp.status().as_u16()));
+        return Err(format!(
+            "GitHub answered {} when looking for a newer version.",
+            resp.status().as_u16()
+        ));
     }
     let release: Release = resp
         .json()
@@ -351,14 +385,14 @@ pub async fn check() -> Result<Option<Update>, String> {
 // ---- getting it ------------------------------------------------------------
 
 /// The folder the one download lives in.
-pub fn download_dir() -> PathBuf {
-    crate::state::paths().root().join("update")
+fn download_dir(paths: &AppPaths) -> PathBuf {
+    paths.root().join("update")
 }
 
 /// Remove whatever an earlier update left. Called when the app starts.
-pub fn clear_leftovers() {
-    let dir = download_dir();
-    if dir.starts_with(crate::state::paths().root()) && dir.is_dir() {
+pub fn clear_leftovers(paths: &AppPaths) {
+    let dir = download_dir(paths);
+    if dir.starts_with(paths.root()) && dir.is_dir() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -375,9 +409,19 @@ pub fn checksum_for(sums: &str, name: &str) -> Option<String> {
 /// Download the file of `update`, checking it against the release's checksums.
 /// `progress` gets the fraction done (0.0 to 1.0). On any problem the partly
 /// downloaded file is removed.
-pub async fn download(update: &Update, mut progress: impl FnMut(f32)) -> Result<PathBuf, String> {
-    let asset = update.asset.as_ref().ok_or("This release has no file for your system.")?;
-    let sums = update.sums.as_ref().ok_or("This release has no list of checksums, so the file cannot be checked.")?;
+pub async fn download(
+    paths: &AppPaths,
+    update: &Update,
+    mut progress: impl FnMut(f32),
+) -> Result<PathBuf, String> {
+    let asset = update
+        .asset
+        .as_ref()
+        .ok_or("This release has no file for your system.")?;
+    let sums = update
+        .sums
+        .as_ref()
+        .ok_or("This release has no list of checksums, so the file cannot be checked.")?;
     let client = client()?;
     let big_client = download_client()?;
     let text = client
@@ -389,11 +433,13 @@ pub async fn download(update: &Update, mut progress: impl FnMut(f32)) -> Result<
         .text()
         .await
         .map_err(|_| "Could not read the list of checksums.".to_string())?;
-    let want = checksum_for(&text, &asset.name).ok_or("The release's checksums do not list this file.")?;
+    let want =
+        checksum_for(&text, &asset.name).ok_or("The release's checksums do not list this file.")?;
 
-    let dir = download_dir();
+    let dir = download_dir(paths);
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make room for the download: {e}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not make room for the download: {e}"))?;
     let part = dir.join(format!("{}.part", asset.name));
     let done = dir.join(&asset.name);
     let result = async {
@@ -402,10 +448,12 @@ pub async fn download(update: &Update, mut progress: impl FnMut(f32)) -> Result<
             .map_err(|_| stalled_message(STALL))?
             .and_then(|r| r.error_for_status())
             .map_err(|_| "The download could not be started.".to_string())?;
-        let mut file = std::fs::File::create(&part).map_err(|e| format!("Could not save the download: {e}"))?;
+        let mut file = std::fs::File::create(&part)
+            .map_err(|e| format!("Could not save the download: {e}"))?;
         let mut hasher = Sha256::new();
         save_stream(resp, &mut file, &mut hasher, STALL, &mut progress).await?;
-        file.flush().map_err(|e| format!("Could not save the download: {e}"))?;
+        file.flush()
+            .map_err(|e| format!("Could not save the download: {e}"))?;
         drop(file);
         let have = hasher
             .finalize()
@@ -413,7 +461,9 @@ pub async fn download(update: &Update, mut progress: impl FnMut(f32)) -> Result<
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
         if have != want {
-            return Err("The download does not match its checksum, so it was thrown away.".to_string());
+            return Err(
+                "The download does not match its checksum, so it was thrown away.".to_string(),
+            );
         }
         std::fs::rename(&part, &done).map_err(|e| format!("Could not finish the download: {e}"))?;
         Ok(done.clone())
@@ -433,7 +483,10 @@ pub enum Applied {
     #[cfg_attr(not(windows), allow(dead_code))]
     Replacing,
     /// The file was opened or shown. Say what to do next.
-    Handed { path: PathBuf, command: Option<String> },
+    Handed {
+        path: PathBuf,
+        command: Option<String>,
+    },
 }
 
 /// Do what the update calls for with the downloaded `path`.
@@ -458,18 +511,27 @@ pub fn apply(update: &Update, path: &std::path::Path) -> Result<Applied, String>
         Apply::Open => {
             #[cfg(target_os = "macos")]
             let _ = std::process::Command::new("open").arg(path).spawn();
-            Ok(Applied::Handed { path: path.to_path_buf(), command: None })
+            Ok(Applied::Handed {
+                path: path.to_path_buf(),
+                command: None,
+            })
         }
         Apply::Reveal => {
             let dir = path.parent().unwrap_or(path);
             #[cfg(windows)]
-            let _ = std::process::Command::new("explorer").arg("/select,").arg(path).spawn();
+            let _ = std::process::Command::new("explorer")
+                .arg("/select,")
+                .arg(path)
+                .spawn();
             #[cfg(target_os = "macos")]
             let _ = std::process::Command::new("open").arg(dir).spawn();
             #[cfg(all(unix, not(target_os = "macos")))]
             let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
             let _ = dir;
-            Ok(Applied::Handed { path: path.to_path_buf(), command: install_command(path) })
+            Ok(Applied::Handed {
+                path: path.to_path_buf(),
+                command: install_command(path),
+            })
         }
         Apply::Page => Err("This release has no file for your system.".into()),
     }
@@ -501,7 +563,10 @@ mod tests {
         assert!(is_newer("2.0.0", "1.99.99"));
         assert!(!is_newer("1.0.1", "1.0.1"));
         assert!(!is_newer("1.0.0", "1.0.1"), "never a downgrade");
-        assert!(!is_newer("1.1.0-beta", "1.0.1"), "a pre-release is not offered");
+        assert!(
+            !is_newer("1.1.0-beta", "1.0.1"),
+            "a pre-release is not offered"
+        );
         assert!(!is_newer("nonsense", "1.0.1"));
         assert_eq!(parse_version("v1.2.3"), Some((1, 2, 3)));
         assert_eq!(parse_version("1.2"), None);
@@ -512,7 +577,10 @@ mod tests {
     fn a_skipped_version_is_not_offered_but_the_next_one_is() {
         assert!(!offer_unasked("1.1.0", "1.1.0"));
         assert!(!offer_unasked("1.1.0", "v1.1.0"));
-        assert!(offer_unasked("1.2.0", "1.1.0"), "a newer version comes back");
+        assert!(
+            offer_unasked("1.2.0", "1.1.0"),
+            "a newer version comes back"
+        );
         assert!(offer_unasked("1.1.0", ""));
     }
 
@@ -523,7 +591,10 @@ mod tests {
         assert!(!check_due(true, 1_000_000 - day + 1, 1_000_000));
         assert!(check_due(true, 1_000_000 - day, 1_000_000));
         assert!(!check_due(false, 0, 1_000_000), "off means off");
-        assert!(!check_due(true, 2_000_000, 1_000_000), "a clock that went back does not check at every start");
+        assert!(
+            !check_due(true, 2_000_000, 1_000_000),
+            "a clock that went back does not check at every start"
+        );
     }
 
     #[test]
@@ -531,12 +602,24 @@ mod tests {
         let notes = "### Features\n\n- Export as **CBZ**, a comic archive with the series and the [chapters](https://x.y/z).\n- `Ultra save` pages are about a tenth of the size.\n\n### Fixes\n\n- The Export button stays on screen in a short window, which it did not before when the window was made as small as the app allows it to be.\n- One\n- Two\n- Three\n- Four\n";
         let s = summarize(notes);
         assert_eq!(s.len(), SUMMARY_LINES);
-        assert_eq!(s[0], "Export as CBZ, a comic archive with the series and the chapters.");
+        assert_eq!(
+            s[0],
+            "Export as CBZ, a comic archive with the series and the chapters."
+        );
         assert_eq!(s[1], "Ultra save pages are about a tenth of the size.");
-        assert!(s[2].ends_with('\u{2026}') && s[2].chars().count() <= SUMMARY_WIDTH + 1, "{}", s[2]);
-        assert!(!s.iter().any(|l| l.contains('#') || l.contains('`') || l.contains("](")));
+        assert!(
+            s[2].ends_with('\u{2026}') && s[2].chars().count() <= SUMMARY_WIDTH + 1,
+            "{}",
+            s[2]
+        );
+        assert!(!s
+            .iter()
+            .any(|l| l.contains('#') || l.contains('`') || l.contains("](")));
         // Notes with no bullets give their first lines.
-        assert_eq!(summarize("## 1.1\n\nA calmer release.\nMore later.\n"), ["A calmer release.", "More later."]);
+        assert_eq!(
+            summarize("## 1.1\n\nA calmer release.\nMore later.\n"),
+            ["A calmer release.", "More later."]
+        );
         assert!(summarize("").is_empty());
     }
 
@@ -544,11 +627,23 @@ mod tests {
     fn the_checksum_of_a_file_is_found_by_name() {
         let h = "a".repeat(64);
         let g = "B".repeat(64);
-        let sums = format!("{h}  MangaPoint-1.1.0-macos-arm64.dmg\r\n{g} *MangaPoint-1.1.0-linux-x86_64.deb\n");
-        assert_eq!(checksum_for(&sums, "MangaPoint-1.1.0-macos-arm64.dmg"), Some(h));
-        assert_eq!(checksum_for(&sums, "MangaPoint-1.1.0-linux-x86_64.deb"), Some("b".repeat(64)));
+        let sums = format!(
+            "{h}  MangaPoint-1.1.0-macos-arm64.dmg\r\n{g} *MangaPoint-1.1.0-linux-x86_64.deb\n"
+        );
+        assert_eq!(
+            checksum_for(&sums, "MangaPoint-1.1.0-macos-arm64.dmg"),
+            Some(h)
+        );
+        assert_eq!(
+            checksum_for(&sums, "MangaPoint-1.1.0-linux-x86_64.deb"),
+            Some("b".repeat(64))
+        );
         assert_eq!(checksum_for(&sums, "other"), None);
-        assert_eq!(checksum_for("short  file", "file"), None, "a line that is not a checksum is not one");
+        assert_eq!(
+            checksum_for("short  file", "file"),
+            None,
+            "a line that is not a checksum is not one"
+        );
     }
 
     #[test]
@@ -560,15 +655,33 @@ mod tests {
             draft,
             prerelease: pre,
             assets: vec![
-                ReleaseAsset { name: "SHA256SUMS.txt".into(), browser_download_url: "https://example.test/sums".into() },
-                ReleaseAsset { name: format!("MangaPoint-{}-linux-x86_64", tag.trim_start_matches('v')), browser_download_url: "https://example.test/f".into() },
+                ReleaseAsset {
+                    name: "SHA256SUMS.txt".into(),
+                    browser_download_url: "https://example.test/sums".into(),
+                },
+                ReleaseAsset {
+                    name: format!("MangaPoint-{}-linux-x86_64", tag.trim_start_matches('v')),
+                    browser_download_url: "https://example.test/f".into(),
+                },
             ],
         };
-        assert!(update_from(release("v9.9.9", true, false), "1.0.1").is_none(), "a draft");
-        assert!(update_from(release("v9.9.9", false, true), "1.0.1").is_none(), "a pre-release");
-        assert!(update_from(release("v1.0.1", false, false), "1.0.1").is_none(), "the same version");
+        assert!(
+            update_from(release("v9.9.9", true, false), "1.0.1").is_none(),
+            "a draft"
+        );
+        assert!(
+            update_from(release("v9.9.9", false, true), "1.0.1").is_none(),
+            "a pre-release"
+        );
+        assert!(
+            update_from(release("v1.0.1", false, false), "1.0.1").is_none(),
+            "the same version"
+        );
         let u = update_from(release("v9.9.9", false, false), "1.0.1").unwrap();
-        assert_eq!((u.version.as_str(), u.summary.as_slice()), ("9.9.9", &["Something new.".to_string()][..]));
+        assert_eq!(
+            (u.version.as_str(), u.summary.as_slice()),
+            ("9.9.9", &["Something new.".to_string()][..])
+        );
         assert_eq!(u.page, "https://example.test/r");
         assert!(u.sums.is_some());
     }
@@ -584,17 +697,27 @@ mod tests {
             "MangaPoint-1.1.0-linux-x86_64.rpm",
             "MangaPoint-1.1.0-linux-x86_64",
         ]);
-        let (name, _) = choose_asset(&all, "1.1.0").expect("a file for the system the tests run on");
+        let (name, _) =
+            choose_asset(&all, "1.1.0").expect("a file for the system the tests run on");
         assert!(name.starts_with("MangaPoint-1.1.0-"));
         assert!(choose_asset(&names(&["MangaPoint-1.1.0-plan9.zip"]), "1.1.0").is_none());
-        assert!(choose_asset(&all, "9.9.9").is_none(), "another version's files are not this one's");
+        assert!(
+            choose_asset(&all, "9.9.9").is_none(),
+            "another version's files are not this one's"
+        );
     }
 
     #[test]
     fn a_package_comes_with_the_command_to_install_it() {
         let deb = PathBuf::from("/tmp/u/MangaPoint-1.1.0-linux-x86_64.deb");
-        assert_eq!(install_command(&deb).unwrap(), "sudo apt install \"/tmp/u/MangaPoint-1.1.0-linux-x86_64.deb\"");
-        assert!(install_command(std::path::Path::new("/tmp/u/MangaPoint-1.1.0-macos-arm64.dmg")).is_none());
+        assert_eq!(
+            install_command(&deb).unwrap(),
+            "sudo apt install \"/tmp/u/MangaPoint-1.1.0-linux-x86_64.deb\""
+        );
+        assert!(install_command(std::path::Path::new(
+            "/tmp/u/MangaPoint-1.1.0-macos-arm64.dmg"
+        ))
+        .is_none());
     }
 
     /// A one-connection server: sends `head`, then `first`, then holds the
@@ -602,7 +725,10 @@ mod tests {
     fn serve(head: &'static str, first: Vec<u8>, rest: Option<Vec<u8>>) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://127.0.0.1:{}/file", listener.local_addr().unwrap().port());
+        let url = format!(
+            "http://127.0.0.1:{}/file",
+            listener.local_addr().unwrap().port()
+        );
         std::thread::spawn(move || {
             if let Ok((mut s, _)) = listener.accept() {
                 let mut buf = [0u8; 2048];
@@ -623,19 +749,83 @@ mod tests {
 
     async fn save(url: &str, stall: Duration) -> (Result<(), String>, Vec<f32>, usize) {
         let resp = download_client().unwrap().get(url).send().await.unwrap();
-        let path = std::env::temp_dir().join(format!("mangapoint-upd-{}-{}", std::process::id(), url.len() + url.bytes().map(|b| b as usize).sum::<usize>()));
+        let path = std::env::temp_dir().join(format!(
+            "mangapoint-upd-{}-{}",
+            std::process::id(),
+            url.len() + url.bytes().map(|b| b as usize).sum::<usize>()
+        ));
         let mut file = std::fs::File::create(&path).unwrap();
         let mut hasher = Sha256::new();
         let mut seen = Vec::new();
         let r = save_stream(resp, &mut file, &mut hasher, stall, |p| seen.push(p)).await;
-        let len = std::fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0);
+        let len = std::fs::metadata(&path)
+            .map(|m| m.len() as usize)
+            .unwrap_or(0);
         let _ = std::fs::remove_file(&path);
         (r, seen, len)
     }
 
     #[tokio::test]
+    async fn downloads_are_checked_and_cleaned_inside_the_selected_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = AppPaths::new(tmp.path().join("test-profile"));
+        let untouched = tmp.path().join("update");
+        std::fs::create_dir(&untouched).unwrap();
+        let contents = b"Fixture only".to_vec();
+        for valid in [false, true] {
+            let expected = if valid {
+                contents.as_slice()
+            } else {
+                b"Different fixture"
+            };
+            let digest = Sha256::digest(expected)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            let list = format!("{digest}  fixture.bin\n");
+            let release = Update {
+                version: "123.0.0".into(),
+                summary: vec![],
+                page: String::new(),
+                apply: Apply::Reveal,
+                sums: Some(Asset {
+                    name: "SHA256SUMS.txt".into(),
+                    url: serve(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+                        list.into_bytes(),
+                        Some(Vec::new()),
+                    ),
+                }),
+                asset: Some(Asset {
+                    name: "fixture.bin".into(),
+                    url: serve(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n",
+                        contents.clone(),
+                        Some(Vec::new()),
+                    ),
+                }),
+            };
+            let saved = download(&profile, &release, |_| {}).await;
+            if valid {
+                let path = saved.unwrap();
+                assert_eq!(path, profile.root().join("update/fixture.bin"));
+                assert_eq!(std::fs::read(path).unwrap(), contents);
+                clear_leftovers(&profile);
+            } else {
+                assert!(saved.unwrap_err().contains("checksum"));
+            }
+            assert!(!profile.root().join("update").exists());
+            assert!(untouched.exists());
+        }
+    }
+
+    #[tokio::test]
     async fn a_stalled_download_is_reported_not_left_hanging() {
-        let url = serve("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n", vec![1; 1000], None);
+        let url = serve(
+            "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n",
+            vec![1; 1000],
+            None,
+        );
         let started = std::time::Instant::now();
         let (r, _, len) = save(&url, Duration::from_millis(400)).await;
         let err = r.unwrap_err();
@@ -649,7 +839,10 @@ mod tests {
         // Total time (about 0.9 s) is well past the stall limit (0.4 s) but data never stops.
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://127.0.0.1:{}/f", listener.local_addr().unwrap().port());
+        let url = format!(
+            "http://127.0.0.1:{}/f",
+            listener.local_addr().unwrap().port()
+        );
         std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let mut buf = [0u8; 2048];

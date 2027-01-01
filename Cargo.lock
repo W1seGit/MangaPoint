@@ -5515,7 +5515,6 @@ dependencies = [
  "mangapoint-ui",
  "notify-rust",
  "pipeline",
- "reqwest",
  "rfd",
  "search",
  "serde",
@@ -5533,11 +5532,15 @@ name = "mangapoint-desktop-core"
 version = "2.0.0"
 dependencies = [
  "catalog",
+ "futures-util",
  "library",
  "pipeline",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "sysinfo 0.39.6",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
