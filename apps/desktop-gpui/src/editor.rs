@@ -11,6 +11,8 @@ use send_panel::{LINE, MUTED};
 
 #[path = "editor_chrome.rs"]
 mod chrome;
+#[path = "original_preview.rs"]
+mod original;
 
 // Dimensions in logical pixels. The toolbar and rail are outside the
 // scrollable canvas. Inside, the comparison headings stay pinned.
@@ -40,6 +42,7 @@ struct PageImages {
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) sheet: Option<Arc<preview::Sheet>>,
+    original: Option<original::Strip>,
     chapter: String,
     pages: BTreeMap<usize, PageImages>,
     artwork: BTreeMap<Art, (Arc<Image>, f32)>,
@@ -65,7 +68,7 @@ pub(super) struct Editor {
     pub(super) zoom: Zoom,
     jump: Option<Entity<InputState>>,
     displayed: Option<usize>,
-    pub(super) follow: bool,
+    follow: bool,
     last_top: f32,
 }
 fn visible(start: f32, height: f32, stride: f32, n: usize) -> Range<usize> {
@@ -79,10 +82,13 @@ impl Editor {
     }
 
     pub(super) fn ready(&self) -> bool {
-        self.sheet.is_some()
+        self.sheet.is_some() || self.original.is_some()
     }
     pub(super) fn clear(&mut self) {
         self.sheet = None;
+        if let Some(strip) = self.original.take() {
+            self.retired.extend(strip.full.into_values());
+        }
         self.redraw_crop = false;
         self.work = None;
         self.overview = false;
@@ -181,9 +187,9 @@ impl Point {
             ImageSource::from(im).remove_asset(cx);
         }
     }
-    pub(super) fn start_editor(&mut self, mut frame: preview::Frame, key: String) {
+    pub(super) fn start_editor(&mut self, frame: preview::Frame, key: String) {
         let ed = &mut self.ui.editor;
-        ed.sheet = frame.sheet.take();
+        ed.sheet = Some(frame.sheet.clone());
         ed.strip = ed.sheet.as_ref().is_some_and(|sheet| sheet.is_strip());
         ed.chapter = key;
         ed.accept(frame);
@@ -192,6 +198,10 @@ impl Point {
     }
     fn current_images(&mut self) {
         let ed = &self.ui.editor;
+        if let Some(strip) = &ed.original {
+            self.preview = strip.full.get(&self.ui.page).cloned();
+            return;
+        }
         let Some(p) = ed.pages.get(&self.ui.page) else {
             self.preview = None;
             self.ui.crop_key = None;
@@ -332,9 +342,6 @@ impl Point {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if device_profiles::is_original(&self.settings.device) {
-            return;
-        }
         let narrow = w < 1080.;
         let (_, canvas, _) = self.ui.split.layout.widths(w);
         let content = canvas - 2. - RAIL;
@@ -369,56 +376,64 @@ impl Point {
             .detach();
             ed.jump = Some(field);
         }
-        let Some((width, height)) = self.ui.dimensions else {
-            return;
-        };
         if narrow && self.ui.tab != 0 {
             return;
         }
-        let ratio = width as f32 / height.max(1) as f32;
-        let header = if self.ui.compare { 36. } else { 62. };
-        let (page_width, page_height) = match ed.zoom {
-            Zoom::Fit => {
-                let height = (area - TAIL - 95.).max(120.).min(pane / ratio);
-                (height * ratio, height)
-            }
-            Zoom::Width => (pane, pane / ratio),
-            Zoom::Custom(p) => (
-                ((width * u32::from(p)) / 100) as f32,
-                ((height * u32::from(p)) / 100) as f32,
-            ),
-        };
-        // In a strip every row except the last carries a short seam note.
-        // Index the rows arithmetically even for a chapter with thousands of pages.
-        let stride = page_height + ROW_TOP + ROW_BOTTOM + if ed.strip { SEAM } else { 0. };
-        let changed = ed.row_height != stride || ed.header != header || ed.area != area;
-        ed.row_height = stride;
-        ed.page_height = page_height;
-        ed.page_width = page_width.min(pane);
-        ed.header = header;
-        ed.area = area;
-        let max = (ed.canvas_height(n) - area).max(0.);
-        let mut y = (-f32::from(ed.rows.offset().y)).clamp(0., max);
-        if ed.follow {
-            y = if self.ui.page == 0 {
-                0.
-            } else {
-                (header + self.ui.page as f32 * stride - 44.).clamp(0., max)
+        if self.ui.editor.original.is_some() {
+            self.layout_originals(content, area);
+        } else if let Some((width, height)) = self.ui.dimensions {
+            let ed = &mut self.ui.editor;
+            let ratio = width as f32 / height.max(1) as f32;
+            let header = if self.ui.compare { 36. } else { 62. };
+            let (page_width, page_height) = match ed.zoom {
+                Zoom::Fit => {
+                    let height = (area - TAIL - 95.).max(120.).min(pane / ratio);
+                    (height * ratio, height)
+                }
+                Zoom::Width => (pane, pane / ratio),
+                Zoom::Custom(p) => (
+                    ((width * u32::from(p)) / 100) as f32,
+                    ((height * u32::from(p)) / 100) as f32,
+                ),
             };
-            ed.rows.set_offset(point(px(0.), px(-y)));
-            ed.follow = false;
-        } else if (ed.last_top != y || changed) && self.drag.is_none() && !self.ui.controls.manual {
-            // The reference selects the first row crossing a point 30%
-            // below the top of the viewport. This also works with short pages.
-            let current = ((y + area * 0.3 - header).max(0.) / stride) as usize;
-            if current != self.ui.page && current < n {
-                self.ui.page = current;
-                self.current_images();
+            // In a strip every row except the last carries a short seam note.
+            // Index the rows arithmetically even for a chapter with thousands of pages.
+            let stride = page_height + ROW_TOP + ROW_BOTTOM + if ed.strip { SEAM } else { 0. };
+            let changed = ed.row_height != stride || ed.header != header || ed.area != area;
+            ed.row_height = stride;
+            ed.page_height = page_height;
+            ed.page_width = page_width.min(pane);
+            ed.header = header;
+            ed.area = area;
+            let max = (ed.canvas_height(n) - area).max(0.);
+            let mut y = (-f32::from(ed.rows.offset().y)).clamp(0., max);
+            if ed.follow {
+                y = if self.ui.page == 0 {
+                    0.
+                } else {
+                    (header + self.ui.page as f32 * stride - 44.).clamp(0., max)
+                };
+                ed.rows.set_offset(point(px(0.), px(-y)));
+                ed.follow = false;
+            } else if (ed.last_top != y || changed)
+                && self.drag.is_none()
+                && !self.ui.controls.manual
+            {
+                // The reference selects the first row crossing a point 30%
+                // below the top of the viewport. This also works with short pages.
+                let current = ((y + area * 0.3 - header).max(0.) / stride) as usize;
+                if current != self.ui.page && current < n {
+                    self.ui.page = current;
+                    self.current_images();
+                }
             }
+            let ed = &mut self.ui.editor;
+            ed.last_top = y;
+            ed.visible = visible((y - header).max(0.), area, stride, n);
+        } else {
+            return;
         }
         let ed = &mut self.ui.editor;
-        ed.last_top = y;
-        ed.visible = visible((y - header).max(0.), area, stride, n);
         if ed.displayed != Some(self.ui.page) {
             ed.displayed = Some(self.ui.page);
             if let Some(jump) = &ed.jump {
@@ -428,10 +443,11 @@ impl Point {
             }
             let t = 8. + self.ui.page as f32 * THUMB;
             let top = -f32::from(ed.rail.offset().y);
+            let bottom_reserve = if ed.original.is_some() { 0. } else { 46. };
             let nearest = if t < top {
                 t
             } else {
-                (t + 128. + 46. - area).max(top)
+                (t + 128. + bottom_reserve - area).max(top)
             };
             if nearest != top {
                 ed.rail.set_offset(point(px(0.), px(-nearest)));
@@ -452,7 +468,11 @@ impl Point {
             ed.rail_items.clone()
         };
         ed.keep_visible(self.ui.page);
-        self.page_job(cx);
+        if ed.original.is_some() {
+            self.original_job(cx);
+        } else {
+            self.page_job(cx);
+        }
     }
 }
 impl Point {
@@ -664,34 +684,39 @@ impl Point {
         let ed = &self.ui.editor;
         let count = self.ui.count;
         let content = middle - 2. - RAIL;
-        let mut pages = div()
-            .relative()
-            .w(px(content))
-            .h(px(ed.canvas_height(count)));
-        for i in ed.visible.clone() {
-            pages = pages.child(self.preview_row(i, content, cx));
-            if self.ui.compare {
-                pages = pages.children(self.source_cell(i, content, cx));
-            }
-        }
+        let original = device_profiles::is_original(&self.settings.device);
         let mut main = col().relative().flex_1().min_w_0().gap_0();
         if let Some(error) = &self.ui.preview_error {
             main = main
                 .child(error.clone())
                 .child(button(cx, "Retry preview", false, |s, _| s.reset_preview()));
+        } else if let Some(strip) = &ed.original {
+            main = main.bg(black()).child(strip.pages(ed, content));
         } else if count == 0 {
             main = main.child(
                 div()
                     .mt(px(48.))
                     .text_center()
                     .text_color(rgb(MUTED))
-                    .child(if self.export_keys.is_empty() {
+                    .child(if original {
+                        "Opening the pages…"
+                    } else if self.export_keys.is_empty() {
                         "Select chapters to preview"
                     } else {
                         "Rendering preview…"
                     }),
             );
         } else {
+            let mut pages = div()
+                .relative()
+                .w(px(content))
+                .h(px(ed.canvas_height(count)));
+            for i in ed.visible.clone() {
+                pages = pages.child(self.preview_row(i, content, cx));
+                if self.ui.compare {
+                    pages = pages.children(self.source_cell(i, content, cx));
+                }
+            }
             main = main
                 .child(
                     div()
@@ -708,9 +733,11 @@ impl Point {
                     Scrollbar::vertical(&ed.rows).id("pages-scroll"),
                 )));
         }
-        main = main
-            .child(self.comparison_header())
-            .child(self.compare_toggle(cx));
+        if !original {
+            main = main
+                .child(self.comparison_header())
+                .child(self.compare_toggle(cx));
+        }
         col()
             .gap_0()
             .min_w_0()

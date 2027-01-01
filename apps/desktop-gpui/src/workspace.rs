@@ -63,9 +63,6 @@ impl Ui {
         }
     }
 }
-fn wrap() -> Div {
-    row().flex_wrap().gap_2()
-}
 #[path = "export_panels.rs"]
 mod panels;
 #[path = "send_panel.rs"]
@@ -139,34 +136,6 @@ impl Point {
         self.ui.preview_error = None;
         self.preview = None;
     }
-    fn move_preview(&mut self, forward: bool) {
-        if self.ui.count == 0 {
-            return;
-        }
-        if forward {
-            if self.ui.page + 1 < self.ui.count {
-                self.jump_preview(self.ui.page + 1);
-                return;
-            } else if self
-                .export_book()
-                .is_some_and(|b| self.ui.chapter + 1 < b.chapters.len())
-            {
-                self.ui.chapter += 1;
-                self.ui.page = 0
-            } else {
-                return;
-            }
-        } else if self.ui.page > 0 {
-            self.jump_preview(self.ui.page - 1);
-            return;
-        } else if self.ui.chapter > 0 {
-            self.ui.chapter -= 1;
-            self.ui.page = usize::MAX
-        } else {
-            return;
-        }
-        self.reset_preview();
-    }
     fn apply_crop(&mut self, crop: Option<library::CropRect>) {
         let Some((chapter, key)) = &self.ui.crop_key else {
             return;
@@ -192,19 +161,25 @@ impl Point {
         let (id, key) = (book.id.clone(), chapter.key.clone());
         let files = service::files(&service::paths(), &self.settings);
         let generation = self.ui.generation;
-        let request = preview::Request {
-            generation,
-            sample: self.book.is_empty(),
-            original: device_profiles::is_original(&self.settings.device),
-            opts: pipeline::process_options_for(
-                &self.settings.device_profile(),
-                &self.edits.conversion,
-            ),
-            chapter: key.clone(),
-            page: self.ui.page,
-            crops: self.edits.crops.clone(),
-            draft: self.ui.crop_key.is_some().then_some(self.crop),
-        };
+        enum First {
+            Converted(preview::Frame),
+            Original(preview::Originals),
+        }
+        let sample = self.book.is_empty();
+        let request =
+            (!device_profiles::is_original(&self.settings.device)).then(|| preview::Request {
+                generation,
+                sample,
+                opts: pipeline::process_options_for(
+                    &self.settings.device_profile(),
+                    &self.edits.conversion,
+                ),
+                chapter: key.clone(),
+                page: self.ui.page,
+                crops: self.edits.crops.clone(),
+                draft: self.ui.crop_key.is_some().then_some(self.crop),
+            });
+        let chapter = key.clone();
         let cache = self.ui.cache.clone();
         let delay = if self.ui.crop_key.is_some() { 35 } else { 0 };
         self.ui.preview_job = Some(cx.spawn(async move |this, cx| {
@@ -214,12 +189,17 @@ impl Point {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let paths = if request.sample {
+                    let paths = if sample {
                         vec![]
                     } else {
-                        files.page_files(&id, &request.chapter)
+                        files.page_files(&id, &chapter)
                     };
-                    cache.render(&paths, request)
+                    match request {
+                        Some(request) => cache.render(&paths, request).map(First::Converted),
+                        None => cache
+                            .originals(paths, sample, generation)
+                            .map(First::Original),
+                    }
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -227,27 +207,13 @@ impl Point {
                     return;
                 }
                 match result {
-                    Ok(frame) if frame.sheet.is_some() => {
+                    Ok(First::Converted(frame)) => {
                         s.ui.count = frame.count;
                         s.ui.page = frame.index;
                         s.ui.dimensions = Some((frame.output.width, frame.output.height));
                         s.start_editor(frame, key);
                     }
-                    Ok(frame) => {
-                        s.ui.count = frame.count;
-                        s.ui.page = frame.index;
-                        s.crop = frame.crop;
-                        if !frame.key.is_empty() && s.ui.crop_key.is_none() {
-                            s.ui.crop_scope = s
-                                .edits
-                                .crops
-                                .scope_for(&key, &frame.key)
-                                .unwrap_or_default();
-                            s.ui.crop_key = Some((key, frame.key));
-                        }
-                        s.ui.dimensions = Some((frame.output.width, frame.output.height));
-                        s.preview = Some(image_from_preview(frame.output));
-                    }
+                    Ok(First::Original(listing)) => s.start_originals(listing),
                     Err(error) => s.ui.preview_error = Some(error.to_string()),
                 }
                 cx.notify();
@@ -348,8 +314,6 @@ impl Point {
         let (left, middle, right) = self.ui.split.layout.widths(w);
         let heights = self.ui.split.heights;
         let original = device_profiles::is_original(&self.settings.device);
-        let available = middle - 48.;
-        let reader = self.settings.device_profile();
         let mut frame = col().relative().gap_0().size_full().text_size(px(14.5));
         if narrow {
             frame = frame.child(
@@ -390,68 +354,8 @@ impl Point {
                     }),
             );
         }
-        if (!narrow || self.ui.tab == 0) && !original {
+        if !narrow || self.ui.tab == 0 {
             panes = panes.child(self.editor_pane(middle, narrow, cx));
-        } else if !narrow || self.ui.tab == 0 {
-            let title = book
-                .chapters
-                .get(self.ui.chapter)
-                .map(|c| c.name.clone())
-                .unwrap_or_default();
-            let tools = wrap()
-                .p_3()
-                .justify_center()
-                .child(div().max_w(px(240.)).truncate().child(title))
-                .child(
-                    button(cx, "‹", false, |s, _| s.move_preview(false))
-                        .debug_selector(|| "preview-previous".into()),
-                )
-                .child(if self.ui.count == 0 {
-                    "…".into()
-                } else {
-                    format!("Page {} / {}", self.ui.page + 1, self.ui.count)
-                })
-                .child(
-                    button(cx, "›", false, |s, _| s.move_preview(true))
-                        .debug_selector(|| "preview-next".into()),
-                );
-            let images = col().items_center().w_full();
-            let (width, height) = self.ui.dimensions.unwrap_or((reader.width, reader.height));
-            let mut output = col()
-                .items_center()
-                .w(px(available))
-                .child(format!("{} · {} × {}", reader.name, width, height));
-            if let Some(image) = self.preview.clone() {
-                output = output.child(
-                    img(image)
-                        .w_full()
-                        .h(px((h - 260.).max(235.)))
-                        .object_fit(ObjectFit::Contain),
-                );
-            } else if let Some(error) = &self.ui.preview_error {
-                output = output.child(error.clone()).child(button(
-                    cx,
-                    "Retry preview",
-                    false,
-                    |s, _| s.reset_preview(),
-                ));
-            } else if self.drag.is_none() {
-                output = output.child(if self.export_keys.is_empty() {
-                    "Select chapters to preview"
-                } else {
-                    "Rendering preview…"
-                });
-            }
-            panes = panes.child(
-                col().flex_1().min_w_0().child(tools).child(
-                    div()
-                        .id("preview")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(images.child(output)),
-                ),
-            );
         }
         if !narrow || self.ui.tab == 2 {
             let destination = self.send_panel(right, original, cx);

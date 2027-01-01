@@ -173,15 +173,15 @@ pub enum Event {
 }
 #[cfg(test)]
 pub fn page_edges(pages: &[PathBuf]) -> Vec<f32> {
-    edges_until_cancelled(pages, &CancelFlag::new())
+    measure_pages(pages, || false)
 }
-fn edges_until_cancelled(pages: &[PathBuf], cancel: &CancelFlag) -> Vec<f32> {
+pub fn measure_pages(pages: &[PathBuf], cancelled: impl Fn() -> bool) -> Vec<f32> {
     // Measure on the worker. Layout can then find the visible pages with
     // two binary searches even for a book with thousands of pages.
     let mut edges = Vec::with_capacity(pages.len() + 1);
     edges.push(0.);
     for path in pages {
-        if cancel.is_cancelled() {
+        if cancelled() {
             break;
         }
         let (w, h) = pipeline::preview::saved_dimensions(path).unwrap_or((2, 3));
@@ -794,7 +794,7 @@ impl Service {
                 let events = self.events.clone();
                 tokio::task::spawn_blocking(move || {
                     let pages = files.page_files(&id, &key);
-                    let edges = edges_until_cancelled(&pages, &flag);
+                    let edges = measure_pages(&pages, || flag.is_cancelled());
                     if !flag.is_cancelled() {
                         let _ = events.try_send(Event::Pages(flag, pages, edges));
                     }

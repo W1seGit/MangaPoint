@@ -67,6 +67,7 @@ python3 apps/desktop-gpui/headless.py --planner
 python3 apps/desktop-gpui/headless.py --imported
 python3 apps/desktop-gpui/headless.py --export
 python3 apps/desktop-gpui/headless.py --editor
+python3 apps/desktop-gpui/headless.py --original
 ```
 
 This needs the [original desktop build dependencies](../../README.md) as well as the tools above. The original binary links to libxdo. If you already have a local copy, the runner also checks `~/.cache/mangapoint-gpui/headless/libxdo/` for the linker name and its versioned library. The GPUI executable does not use libxdo.
@@ -78,6 +79,8 @@ The runner uses `swaymsg` on the private compositor socket to give both apps the
 Use `--workflow` to also select a chapter, download the five fixture pages, open them in the reader, upgrade to original quality and return with Escape. It checks both profiles for the same chapter key across the replacement and verifies that the last page was saved. The fixture and the downloaded files stay inside the temporary profiles.
 
 Use `--imported` to edit chapter names and numbers, cancel a deletion, rename a local book and make the first page its cover. The runner compares the JPEGs written by both apps byte for byte, then reopens each profile and checks the displayed art. The native details form has the same fields in a wider column so the title and tags stay legible.
+
+Use `--original` to scroll through the color preview, jump to a page with the thumbnail rail, and send the same book as CBZ and PDF. The runner verifies the page colors, selection, history and output files. It compares every image in the CBZ with the saved source file and compares the two apps’ complete archives and PDFs. Only the validated PDF creation date is excluded.
 
 Use `--editor` to apply a series crop, type a conversion zoom, choose how to crop the zoomed page, reset contrast, and select a shading style. The runner checks the saved crop scope and settings, then compares the exported XTC files from both apps, ignoring only the creation timestamp.
 

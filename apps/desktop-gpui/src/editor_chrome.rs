@@ -131,13 +131,21 @@ impl Point {
                     .bg(rgb(THIRD))
                     .when(!large, |e| e.rounded(px(3.)))
                     .overflow_hidden()
-                    .when_some(self.ui.editor.thumbs.get(&i), |a, thumb| {
-                        a.bg(white()).child(
-                            img(thumb.clone())
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
-                        )
-                    }),
+                    .when_some(
+                        self.ui
+                            .editor
+                            .original
+                            .as_ref()
+                            .and_then(|strip| strip.full.get(&i))
+                            .or_else(|| self.ui.editor.thumbs.get(&i)),
+                        |a, thumb| {
+                            a.bg(white()).child(
+                                img(thumb.clone())
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                        },
+                    ),
             )
             .child(if large {
                 format!("Page {}", i + 1)
@@ -153,7 +161,9 @@ impl Point {
     pub(super) fn thumbnail_rail(&self, cx: &Context<Self>) -> Div {
         let ed = &self.ui.editor;
         let rows = self.ui.count as f32 * THUMB;
-        let mut rail = div().relative().w_full().h(px(8. + rows + 6. + 34. + 8.));
+        let has_overview = !device_profiles::is_original(&self.settings.device);
+        let footer = if has_overview { 40. } else { 0. };
+        let mut rail = div().relative().w_full().h(px(8. + rows + footer + 8.));
         for i in ed.rail_items.clone() {
             rail = rail.child(
                 div()
@@ -196,14 +206,16 @@ impl Point {
             .child(div().absolute().inset_0().child(styled_scrollbar(
                 Scrollbar::vertical(&ed.rail).id("rail-scroll"),
             )))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(6.))
-                    .right(px(6.))
-                    .top(px((8. + rows + 6.).min(ed.area - 42.)))
-                    .child(overview),
-            )
+            .when(has_overview, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(6.))
+                        .right(px(6.))
+                        .top(px((8. + rows + 6.).min(ed.area - 42.)))
+                        .child(overview),
+                )
+            })
     }
     pub fn editor_overview(&self, cx: &Context<Self>) -> Option<Div> {
         let ed = &self.ui.editor;

@@ -349,7 +349,9 @@ impl Point {
                     })),
             );
         }
-        let actions = wrap()
+        let actions = row()
+            .flex_wrap()
+            .gap_2()
             .gap(px(6.))
             .mt(px(5.))
             .child(

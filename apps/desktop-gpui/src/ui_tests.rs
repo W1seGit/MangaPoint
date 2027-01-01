@@ -4186,3 +4186,104 @@ fn editing_whole_source_retains_a_zoomed_reader_region(cx: &mut TestAppContext) 
     assert!(cx.debug_bounds("crop-move").is_some());
     assert_eq!(cx.debug_bounds("source-mark-1"), Some(mark));
 }
+
+#[gpui::test]
+fn original_export_preview_keeps_page_shapes_and_virtualizes_the_color_strip(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    let wait = |cx: &mut VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(240));
+        cx.run_until_parked();
+    };
+    wait(cx);
+    reveal(cx, "destination", "original-quality");
+    click(cx, "original-quality");
+    wait(cx);
+    let first = cx
+        .debug_bounds("original-page-1")
+        .expect("continuous original preview");
+    assert_eq!(first.origin, gpui::point(px(375.), px(57.)));
+    assert_eq!(first.size.width, px(714.));
+    assert_eq!(
+        cx.debug_bounds("original-page-2").unwrap().top(),
+        first.bottom()
+    );
+    assert!(cx.debug_bounds("original-page-4").is_none());
+    assert!(cx.debug_bounds("preview-compare").is_none());
+    assert!(cx.debug_bounds("preview-overview").is_none());
+    assert!(cx.debug_bounds("thumb-4").is_some());
+    click(cx, "thumb-3");
+    wait(cx);
+    let wide = cx.debug_bounds("original-page-3").unwrap();
+    assert!(wide.size.width > wide.size.height);
+    assert_eq!(wide.origin.y, first.origin.y);
+    assert_eq!(cx.update(|_, cx| view.read(cx).ui.page), 2);
+    click(cx, "preview-zoom-toggle");
+    click(cx, "preview-125%");
+    wait(cx);
+    assert_eq!(
+        cx.debug_bounds("original-page-2").unwrap().size.width,
+        px(1000.)
+    );
+    click(cx, "page-jump");
+    cx.simulate_keystrokes("ctrl-a 1 enter");
+    wait(cx);
+    assert_eq!(cx.update(|_, cx| view.read(cx).ui.page), 0);
+    assert_eq!(
+        cx.debug_bounds("original-page-1").unwrap().origin,
+        first.origin
+    );
+}
+
+#[gpui::test]
+fn original_preview_recovers_after_a_bad_page_and_evicts_distant_assets(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            let files = library::LibraryFiles::new(dir.path().to_owned());
+            for n in 2..500 {
+                let path = files.page_path(&s.book, &s.chapter, n);
+                if n == 125 {
+                    std::fs::write(path, b"unreadable page").unwrap();
+                } else {
+                    std::fs::hard_link(&s.pages[0], path).unwrap();
+                }
+            }
+            s.db.series[0].chapters[0].pages = 500;
+            s.settings.device = device_profiles::PHONE_ORIGINAL_ID.into();
+            s.export_only(s.book.clone());
+            cx.notify();
+        })
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    for (keys, i) in [
+        ("ctrl-a 1 2 6 enter", 126),
+        ("ctrl-a 2 9 1 enter", 291),
+        ("ctrl-a 3 enter", 3),
+    ] {
+        click(cx, "page-jump");
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let state = view.read(cx);
+            assert_eq!(state.ui.page + 1, i);
+            assert_eq!(state.preview.is_none(), i == 126);
+            let (full, thumbs) = state.preview_cache_counts();
+            assert!(
+                full <= 6 && thumbs <= 9,
+                "retained {full} full pages and {thumbs} thumbnails"
+            );
+        });
+    }
+    assert!(cx.debug_bounds("original-page-291").is_none());
+    assert!(cx.debug_bounds("thumb-291").is_none());
+}

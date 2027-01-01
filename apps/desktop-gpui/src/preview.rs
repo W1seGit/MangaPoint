@@ -107,7 +107,7 @@ pub struct Sheet {
 }
 
 pub struct Frame {
-    pub sheet: Option<Arc<Sheet>>,
+    pub sheet: Arc<Sheet>,
     pub thumb: Option<PreviewImage>,
     pub index: usize,
     pub count: usize,
@@ -124,7 +124,6 @@ pub struct Request {
     pub crops: CropOverrides,
     pub draft: Option<CropRect>,
     pub sample: bool,
-    pub original: bool,
 }
 static SAMPLE: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
 pub fn sample_bytes() -> Option<u64> {
@@ -133,7 +132,68 @@ pub fn sample_bytes() -> Option<u64> {
         .map(|pages| pages.iter().map(|p| p.len() as u64).sum())
 }
 
+/// Original-quality pages bypass conversion. Only their file names and
+/// aspect ratios are needed to lay out an entire chapter.
+pub struct Originals {
+    files: Vec<PathBuf>,
+    pub edges: Vec<f32>,
+}
+
+impl Originals {
+    pub fn page(&self, i: usize) -> Result<PreviewImage> {
+        let bytes = if self.files.is_empty() {
+            SAMPLE
+                .get()
+                .and_then(|v| v.get(i))
+                .context("No sample page")?
+                .clone()
+        } else {
+            std::fs::read(self.files.get(i).context("No saved page")?)?
+        };
+        Ok(pipeline::preview::saved_image(bytes)?)
+    }
+
+    /// Rail-only pages get small textures. A visible page is decoded just
+    /// once by GPUI and shared with its thumbnail.
+    pub fn thumbnail(&self, i: usize) -> Result<PreviewImage> {
+        let image = self.page(i)?;
+        let tiny = image::load_from_memory(&image.bytes)?.thumbnail(112, 182);
+        let mut buf = std::io::Cursor::new(Vec::new());
+        tiny.write_to(&mut buf, image::ImageFormat::Png)?;
+        Ok(PreviewImage {
+            mime: "image/png",
+            width: tiny.width(),
+            height: tiny.height(),
+            bytes: buf.into_inner(),
+        })
+    }
+}
+
 impl Cache {
+    pub fn originals(
+        &self,
+        files: Vec<PathBuf>,
+        sample: bool,
+        generation: u64,
+    ) -> Result<Originals> {
+        let cancelled = || generation != self.revision.load(Ordering::Relaxed);
+        let edges = if sample {
+            let mut edges = vec![0.];
+            for bytes in SAMPLE.get_or_init(pipeline::sample::sample_pages) {
+                let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
+                    .with_guessed_format()?
+                    .into_dimensions()?;
+                edges.push(*edges.last().unwrap() + h as f32 / w.max(1) as f32);
+            }
+            edges
+        } else {
+            crate::service::measure_pages(&files, cancelled)
+        };
+        ensure!(!cancelled(), "Preview cancelled");
+        ensure!(edges.len() > 1, "No saved pages in this chapter.");
+        Ok(Originals { files, edges })
+    }
+
     pub fn invalidate(&self) -> u64 {
         self.revision
             .fetch_add(1, Ordering::Relaxed)
@@ -148,30 +208,8 @@ impl Cache {
             crops,
             draft,
             sample,
-            original,
         } = request;
         let cancelled = || generation != self.revision.load(Ordering::Relaxed);
-        if original {
-            ensure!(!cancelled(), "Preview cancelled");
-            let count = if sample { 4 } else { files.len() };
-            ensure!(count > 0, "No saved pages in this chapter.");
-            let index = page.min(count - 1);
-            let bytes = if sample {
-                SAMPLE.get_or_init(pipeline::sample::sample_pages)[index].clone()
-            } else {
-                std::fs::read(&files[index])?
-            };
-            return Ok(Frame {
-                sheet: None,
-                thumb: None,
-                index,
-                count,
-                key: String::new(),
-                crop: Default::default(),
-                region: None,
-                output: pipeline::preview::saved_image(bytes)?,
-            });
-        }
         let fingerprint = if sample {
             "sample".into()
         } else {
@@ -323,7 +361,7 @@ impl Sheet {
             (output, pipeline::preview::levels_to_thumbnail(&pixels))
         };
         Ok(Frame {
-            sheet: Some(self.clone()),
+            sheet: self.clone(),
             thumb: Some(thumb),
             index,
             count,
@@ -359,17 +397,15 @@ mod tests {
             crops: Default::default(),
             draft: None,
             sample: false,
-            original: false,
         };
-        let mut original = request(0, opts.clone());
-        original.original = true;
-        let unchanged = cache.render(&files, original)?;
-        assert_eq!(unchanged.count, 1);
-        assert_eq!(unchanged.output.bytes, std::fs::read(&files[0])?);
+        let original = cache.originals(files.to_vec(), false, 0)?;
+        assert_eq!(original.edges.len(), 2);
+        assert_eq!(original.page(0)?.bytes, std::fs::read(&files[0])?);
+        assert!(original.thumbnail(0)?.width <= 112);
         assert!(cache.prepared.lock().unwrap().is_none());
         let first = cache.render(&files, request(0, opts.clone()))?;
         assert_eq!(first.count, 2);
-        let sheet = first.sheet.as_ref().unwrap();
+        let sheet = &first.sheet;
         assert_eq!(sheet.thumbnail(0)?, first.thumb.clone().unwrap());
         let shading = sheet.shading_samples(0);
         assert_eq!(shading.len(), 4);
@@ -419,7 +455,7 @@ mod tests {
         opts.color = true;
         let color = cache.render(&files, request(0, opts.clone()))?;
         assert_eq!(color.output.mime, "image/jpeg");
-        let sheet = color.sheet.unwrap();
+        let sheet = color.sheet;
         assert!(sheet.shading_samples(0).is_empty());
         for art in [Art::Original(0), Art::Piece(0)] {
             assert_eq!(sheet.artwork(art)?.mime, "image/jpeg");

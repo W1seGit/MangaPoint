@@ -402,7 +402,86 @@ def edit_pages(name, profile, click, type_keys, capture):
     raise RuntimeError(f"{name} saved different conversion choices: {crops} {settings}")
 
 
-def export_book(name, profile, click, type_keys, capture, env, editor=False):
+def check_colors(env, points):
+    for x, y, color in points:
+        block = pixels_in(env, x, y, 4, 4)
+        if block.count(bytes.fromhex(color)) < 12:
+            raise RuntimeError(f"Unexpected original page or selection at {x},{y}")
+
+
+def original_exports(name, profile, click, capture, env):
+    """Preview multiple source files in color and compare the actual CBZ and PDF."""
+    from datetime import datetime, timezone
+    from zipfile import ZipFile
+
+    click(1225, 258)
+    time.sleep(1.2)
+    capture("phone")
+    check_colors(env, [(435, 111, "815a32"), (654, 300, "815a32"),
+                       (312, 129, "815a32"), (312, 257, "46446b")])
+    click(656, 402, "scroll", 5)
+    time.sleep(0.95)
+    capture("scrolled")
+    check_colors(env, [(435, 111, "815a32"), (435, 733, "46446b")])
+    click(340, 617)
+    time.sleep(0.85)
+    capture("fifth")
+    check_colors(env, [(308, 594, "3b2f2a"), (654, 300, "faf2e0")])
+    click(1220, 475, "scroll", 8)
+    time.sleep(0.75)
+    capture("original-options")
+
+    result = {}
+    history = profile / "exports.json"
+    for fmt in ("cbz", "pdf"):
+        if fmt == "pdf":
+            click(1394, 774)  # Dismiss completion.
+            time.sleep(0.55)
+            click(1316, 456)
+            time.sleep(0.75)
+            capture("pdf-option")
+        click(1252, 785)
+        for _ in range(160):
+            if history.is_file():
+                records = json.loads(history.read_text())["records"]
+                found = [r for r in records if r["format"] == fmt]
+                if found:
+                    break
+            time.sleep(0.1)
+        else:
+            capture("failed-" + fmt)
+            raise RuntimeError(f"{name} did not finish the {fmt} export")
+        time.sleep(0.8)
+        capture(fmt)
+        record, = found
+        entry, = record["files"]
+        target = profile / "local-export" / f"A Train in the Mountains - Ch 1-4.{fmt}"
+        data = target.read_bytes()
+        if (record["series_id"], record["chapters"], record["pages"], Path(entry["path"]),
+                entry["bytes"]) != ("my-import", 4, 20, target, len(data)):
+            raise RuntimeError(f"{name} recorded the wrong {fmt} file or selection")
+        print(f"{name} wrote {target.name}, {len(data)} bytes", flush=True)
+        if fmt == "cbz":
+            with ZipFile(target) as book:
+                paths = sorted((profile / "offline/my-import").glob("chapter-*/*.img"))
+                if len(paths) != 20 or len(book.namelist()) != 21 or "ComicInfo.xml" not in book.namelist():
+                    raise RuntimeError(f"{name} produced an incomplete CBZ")
+                for i, source in enumerate(paths, 1):
+                    if book.read(f"{i:05}.png") != source.read_bytes():
+                        raise RuntimeError(f"{name} changed the pixels or encoding on page {i}")
+        else:
+            if b"/Type /Pages /Count 20 " not in data or b"/Outlines" not in data:
+                raise RuntimeError(f"{name} produced an incomplete PDF")
+            date, = re.findall(rb"/CreationDate \(D:(\d{14})Z\)", data)
+            created = datetime.strptime(date.decode(), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+            if abs(time.time() - created.timestamp()) > 300:
+                raise RuntimeError(f"{name} wrote an invalid PDF creation date")
+            data = data.replace(b"/CreationDate (D:" + date + b"Z)", b"/CreationDate", 1)
+        result[target.name] = data
+    return result
+
+
+def export_book(name, profile, click, type_keys, capture, env, editor=False, original=False):
     """Use displayed controls and the real writer on a disposable local folder."""
     click(790, 863)
     time.sleep(1.5)
@@ -414,6 +493,8 @@ def export_book(name, profile, click, type_keys, capture, env, editor=False):
     click(635, 438)
     time.sleep(1.5)
     capture("ready")
+    if original:
+        return original_exports(name, profile, click, capture, env), coverage
     if editor:
         edit_pages(name, profile, click, type_keys, capture)
     click(1250, 782)
@@ -504,8 +585,8 @@ def xtc_contents(name, target):
     return data[:created] + data[created + 4:]
 
 
-def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False, export=False, editor=False):
-    export = export or editor
+def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False, export=False, editor=False, original=False):
+    export = export or editor or original
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -567,9 +648,9 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                 print(f"Captured {name} {page}", flush=True)
 
             if export:
-                result, coverage = export_book(name, profile, click, type_keys, capture, isolated, editor)
+                result, coverage = export_book(name, profile, click, type_keys, capture, isolated, editor, original)
                 if reference_export is not None and reference_export != result:
-                    raise RuntimeError("XTC bytes differ outside the creation timestamp")
+                    raise RuntimeError("Output bytes differ outside the creation timestamp")
                 reference_export = result
                 if reference_coverage is not None:
                     ratio = coverage / reference_coverage
@@ -657,6 +738,8 @@ def main():
     parser.add_argument("--catalog", action="store_true",
                         help="Include offline catalog search and chapters in the comparison")
     paths = parser.add_mutually_exclusive_group()
+    paths.add_argument("--original", action="store_true",
+                       help="Compare color previews and original-quality CBZ and PDF exports")
     paths.add_argument("--editor", action="store_true",
                        help="Apply crop, zoom and shading edits and compare the exported pages")
     paths.add_argument("--export", action="store_true",
@@ -668,7 +751,7 @@ def main():
     paths.add_argument("--workflow", action="store_true",
                         help="Also download, read and upgrade a chapter in both temporary profiles")
     args = parser.parse_args()
-    if args.workflow or args.planner or args.imported or args.export or args.editor:
+    if args.workflow or args.planner or args.imported or args.export or args.editor or args.original:
         args.catalog = True
     if args.catalog:
         args.compare = True
@@ -691,7 +774,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
         with private_display(Path(runtime), output, args.size) as env:
             if args.compare:
-                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported, args.export, args.editor)
+                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported, args.export, args.editor, args.original)
             else:
                 walkthrough(binary, Path(runtime), output, env)
 
