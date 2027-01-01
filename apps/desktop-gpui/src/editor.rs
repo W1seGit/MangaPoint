@@ -29,15 +29,15 @@ const LOWER_GAP: f32 = 7.;
 
 enum Tile {
     Full(preview::Frame),
-    Thumbnail(pipeline::PreviewImage),
-    Artwork(Art, pipeline::PreviewImage),
+    Thumbnail(Arc<RenderImage>),
+    Artwork(Art, Arc<RenderImage>),
 }
 
 struct PageImages {
     fresh: bool,
     key: String,
     crop: library::CropRect,
-    reader: Arc<Image>,
+    reader: Arc<RenderImage>,
     region: Option<converter::plan::SourceRegion>,
 }
 #[derive(Default)]
@@ -50,9 +50,9 @@ pub(super) struct Editor {
     retry_page: Option<usize>,
     chapter: String,
     pages: BTreeMap<usize, PageImages>,
-    artwork: BTreeMap<Art, (Arc<Image>, f32)>,
-    thumbs: BTreeMap<usize, Arc<Image>>,
-    pub(super) retired: Vec<Arc<Image>>,
+    artwork: BTreeMap<Art, (Arc<RenderImage>, f32)>,
+    thumbs: BTreeMap<usize, Arc<RenderImage>>,
+    pub(super) retired: Vec<Arc<RenderImage>>,
     work: Option<Task<()>>,
     rows: ScrollHandle,
     rail: ScrollHandle,
@@ -152,16 +152,14 @@ impl Editor {
     fn accept(&mut self, frame: preview::Frame) {
         let index = frame.index;
         self.stale_thumbs.remove(&index);
-        if let Some(thumb) = frame.thumb
-            && let Some(old) = self.thumbs.insert(index, image_from_preview(thumb))
-        {
+        if let Some(old) = self.thumbs.insert(index, frame.thumb) {
             self.retired.push(old);
         }
         let images = PageImages {
             fresh: true,
             key: frame.key,
             crop: frame.crop,
-            reader: image_from_preview(frame.output),
+            reader: frame.output,
             region: frame.region,
         };
         if let Some(old) = self.pages.insert(index, images) {
@@ -210,9 +208,9 @@ impl Editor {
     }
 }
 impl Point {
-    pub fn free_editor_images(&mut self, cx: &mut App) {
+    pub fn free_editor_images(&mut self, window: &mut Window, cx: &mut App) {
         for im in self.ui.editor.retired.drain(..) {
-            ImageSource::from(im).remove_asset(cx);
+            cx.drop_image(im, Some(window));
         }
     }
     pub(super) fn start_editor(&mut self, sheet: Arc<preview::Sheet>, key: String) {
@@ -392,15 +390,14 @@ impl Point {
                         }
                     }
                     Ok(Tile::Artwork(key, image)) => {
-                        let ratio = image.width as f32 / image.height.max(1) as f32;
-                        s.ui.editor
-                            .artwork
-                            .insert(key, (image_from_preview(image), ratio));
+                        let size = image.size(0);
+                        let ratio = size.width.0 as f32 / size.height.0.max(1) as f32;
+                        s.ui.editor.artwork.insert(key, (image, ratio));
                     }
                     Ok(Tile::Thumbnail(thumb)) => {
                         let ed = &mut s.ui.editor;
                         ed.stale_thumbs.remove(&index);
-                        if let Some(old) = ed.thumbs.insert(index, image_from_preview(thumb)) {
+                        if let Some(old) = ed.thumbs.insert(index, thumb) {
                             ed.retired.push(old);
                         }
                     }

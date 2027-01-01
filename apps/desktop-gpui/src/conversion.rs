@@ -43,7 +43,7 @@ pub(super) struct Controls {
     heights: [Rc<Cell<f32>>; 4],
     tuning: [bool; 4],
     sample_key: Option<(std::sync::Weak<preview::Sheet>, usize)>,
-    samples: Vec<Arc<Image>>,
+    samples: Vec<Arc<RenderImage>>,
     sampling: Option<Task<()>>,
 }
 
@@ -161,7 +161,7 @@ impl Point {
                 .await;
             let _ = this.update(cx, |s, cx| {
                 s.ui.editor.retired.append(&mut s.ui.controls.samples);
-                s.ui.controls.samples = images.into_iter().map(image_from_preview).collect();
+                s.ui.controls.samples = images;
                 cx.notify();
             });
         }));
@@ -269,7 +269,7 @@ impl Point {
     fn choice(
         &self,
         tile: Tile,
-        sample: Option<&Arc<Image>>,
+        sample: Option<&Arc<RenderImage>>,
         action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> Stateful<Div> {

@@ -82,10 +82,6 @@ fn export_range(
     }
     Ok(found.into_iter().map(|i| chapters[i].key.clone()).collect())
 }
-fn image_from_preview(image: pipeline::PreviewImage) -> Arc<Image> {
-    let format = ImageFormat::from_mime_type(image.mime).unwrap_or(ImageFormat::Png);
-    Arc::new(Image::from_bytes(format, image.bytes))
-}
 impl Point {
     pub fn apply_export_range(&mut self, cx: &App) {
         let Some(book) = self.export_book() else {

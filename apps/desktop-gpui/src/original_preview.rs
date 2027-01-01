@@ -5,7 +5,7 @@ use super::*;
 
 pub(super) struct Strip {
     listing: Arc<preview::Originals>,
-    pub(super) full: BTreeMap<usize, Arc<Image>>,
+    pub(super) full: BTreeMap<usize, Arc<RenderImage>>,
     failed: BTreeSet<usize>,
     failed_thumbs: BTreeSet<usize>,
 }
@@ -163,12 +163,16 @@ impl Point {
             return;
         };
         let listing = strip.listing.clone();
+        let renderer = cx.svg_renderer();
         ed.work = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     if full.is_some() {
-                        listing.page(i)
+                        let page = listing.page(i)?;
+                        let format =
+                            ImageFormat::from_mime_type(page.mime).unwrap_or(ImageFormat::Png);
+                        Image::from_bytes(format, page.bytes).to_image_data(renderer)
                     } else {
                         listing.thumbnail(i)
                     }
@@ -182,10 +186,10 @@ impl Point {
                 };
                 match result {
                     Ok(picture) if full.is_some() => {
-                        strip.full.insert(i, image_from_preview(picture));
+                        strip.full.insert(i, picture);
                     }
                     Ok(picture) => {
-                        ed.thumbs.insert(i, image_from_preview(picture));
+                        ed.thumbs.insert(i, picture);
                     }
                     Err(_) if full.is_some() => {
                         strip.failed.insert(i);

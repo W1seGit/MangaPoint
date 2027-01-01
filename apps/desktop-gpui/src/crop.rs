@@ -84,7 +84,7 @@ impl Point {
     }
     pub fn crop_editor(
         &self,
-        image: Arc<Image>,
+        image: Arc<RenderImage>,
         ratio: f32,
         width: f32,
         cx: &Context<Self>,

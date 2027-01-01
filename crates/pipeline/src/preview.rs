@@ -31,6 +31,11 @@ pub struct PreviewImage {
 /// Small shading comparisons from the selected piece, in the same order as
 /// the Edit panel. Keep these independent of screen size and automatic trim.
 pub fn shading_samples(prepared: &Prepared, page: &PlannedPage, opts: &ProcessOptions) -> Vec<PreviewImage> {
+    levels_to_previews(&shading_levels(prepared, page, opts))
+}
+
+/// The same samples before encoding, for renderers that accept pixels directly.
+pub fn shading_levels(prepared: &Prepared, page: &PlannedPage, opts: &ProcessOptions) -> Vec<LevelImage> {
     use converter::process::{CropMode, Layout, Margins, SpreadMode};
     use converter::Dither;
     let source = converter::plan::page_source(prepared, page, opts);
@@ -45,8 +50,7 @@ pub fn shading_samples(prepared: &Prepared, page: &PlannedPage, opts: &ProcessOp
         .into_iter()
         .filter_map(|dither| {
             sample.dither = dither;
-            let levels = process_page(&source, &sample);
-            levels.first().and_then(|first| levels_to_previews(std::slice::from_ref(first)).pop())
+            process_page(&source, &sample).into_iter().next()
         })
         .collect()
 }
@@ -89,38 +93,35 @@ pub fn levels_to_previews(levels: &[LevelImage]) -> Vec<PreviewImage> {
 
 /// A small navigator image derived from the exact rendered levels.
 pub fn levels_to_thumbnail(img: &LevelImage) -> PreviewImage {
-    let max = img.depth.max_level() as u32;
-    let gray = GrayImage {
+    gray_png(&thumbnail_gray(&preview_gray(img)))
+}
+
+/// Expand the exact device levels to the shades used in a desktop preview.
+pub fn preview_gray(img: &LevelImage) -> GrayImage {
+    let step = 255 / img.depth.max_level();
+    GrayImage {
         width: img.width,
         height: img.height,
-        pixels: img
-            .levels
-            .iter()
-            .map(|&l| (l as u32 * 255 / max) as u8)
-            .collect(),
-    };
-    let height = 160;
-    let width = (img.width as f64 * height as f64 / img.height as f64)
-        .round()
-        .max(1.0) as u32;
-    let small = resize(&gray, width, height);
-    PreviewImage {
-        bytes: encode_png(&small.pixels, width, height),
-        mime: "image/png",
-        width,
-        height,
+        pixels: img.levels.iter().map(|&l| l * step).collect(),
     }
 }
 
+/// A renderer displaying both the page and the thumbnail can reuse the gray image.
+pub fn thumbnail_gray(gray: &GrayImage) -> GrayImage {
+    let height = 160;
+    let width = (gray.width as f64 * height as f64 / gray.height as f64)
+        .round()
+        .max(1.0) as u32;
+    resize(gray, width, height)
+}
+
 fn level_png(img: &LevelImage) -> PreviewImage {
-    let max = img.depth.max_level() as u32;
-    let pixels: Vec<u8> = img
-        .levels
-        .iter()
-        .map(|&l| (l as u32 * 255 / max) as u8)
-        .collect();
+    gray_png(&preview_gray(img))
+}
+
+fn gray_png(img: &GrayImage) -> PreviewImage {
     PreviewImage {
-        bytes: encode_png(&pixels, img.width, img.height),
+        bytes: encode_png(&img.pixels, img.width, img.height),
         mime: "image/png",
         width: img.width,
         height: img.height,
@@ -677,10 +678,15 @@ pub fn render_source_whole(
 }
 
 fn shrunk_png(raw: GrayImage) -> PreviewImage {
+    gray_png(&shrink_source(raw))
+}
+
+/// Limit a source drawing to the comparison pane's maximum resolution.
+pub fn shrink_source(raw: GrayImage) -> GrayImage {
     let scale = (ORIGINAL_MAX_WIDTH as f64 / raw.width as f64)
         .min(ORIGINAL_MAX_HEIGHT as f64 / raw.height as f64)
         .min(1.0);
-    let shown = if scale < 1.0 {
+    if scale < 1.0 {
         resize(
             &raw,
             (raw.width as f64 * scale).round().max(1.0) as u32,
@@ -688,12 +694,6 @@ fn shrunk_png(raw: GrayImage) -> PreviewImage {
         )
     } else {
         raw
-    };
-    PreviewImage {
-        bytes: encode_png(&shown.pixels, shown.width, shown.height),
-        mime: "image/png",
-        width: shown.width,
-        height: shown.height,
     }
 }
 

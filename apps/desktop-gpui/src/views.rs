@@ -508,7 +508,7 @@ impl Point {
             self.shelf.advance(window);
         }
         self.tick(window);
-        self.free_editor_images(cx);
+        self.free_editor_images(window, cx);
         self.schedule_sprite(cx);
         self.sync_editor(window, cx);
         let idle = self.page == Search && self.finder.submitted.is_empty();

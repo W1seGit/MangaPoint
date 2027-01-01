@@ -2,7 +2,9 @@
 //! decoding, planning and rasterization happen on background workers.
 use anyhow::{Context, Result, ensure};
 use converter::ProcessOptions;
+use gpui::RenderImage;
 use library::{CropOverrides, CropRect};
+use pipeline::preview::{preview_gray, shrink_source, thumbnail_gray};
 use pipeline::{
     PreviewImage,
     preview_cache::{fingerprint_of, shape_options, stamp_files},
@@ -115,13 +117,39 @@ pub struct Sheet {
     crops: CropOverrides,
 }
 
+/// Supply display-ready pixels to GPUI. Replacing a visible page with an
+/// encoded image would force another decode before it could be painted.
+fn gray(image: converter::GrayImage) -> Arc<RenderImage> {
+    let mut bgra = Vec::with_capacity(image.pixels.len() * 4);
+    for shade in image.pixels {
+        bgra.extend_from_slice(&[shade, shade, shade, 255]);
+    }
+    let pixels = image::RgbaImage::from_raw(image.width, image.height, bgra)
+        .expect("converter image has one shade per pixel");
+    Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+}
+
+fn rgba(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+}
+
+/// The color preview intentionally includes JPEG quantization. Preserve
+/// the same preview quality as the rest of the pipeline.
+fn color(image: PreviewImage) -> Result<Arc<RenderImage>> {
+    let decoded = image::load_from_memory_with_format(&image.bytes, image::ImageFormat::Jpeg)?;
+    Ok(rgba(decoded.into_rgba8()))
+}
+
 pub struct Frame {
-    pub thumb: Option<PreviewImage>,
+    pub thumb: Arc<RenderImage>,
     pub index: usize,
     pub key: String,
     pub crop: CropRect,
     pub region: Option<SourceRegion>,
-    pub output: PreviewImage,
+    pub output: Arc<RenderImage>,
 }
 pub struct Request {
     pub generation: u64,
@@ -160,17 +188,10 @@ impl Originals {
 
     /// Rail-only pages get small textures. A visible page is decoded just
     /// once by GPUI and shared with its thumbnail.
-    pub fn thumbnail(&self, i: usize) -> Result<PreviewImage> {
+    pub fn thumbnail(&self, i: usize) -> Result<Arc<RenderImage>> {
         let image = self.page(i)?;
         let tiny = image::load_from_memory(&image.bytes)?.thumbnail(112, 182);
-        let mut buf = std::io::Cursor::new(Vec::new());
-        tiny.write_to(&mut buf, image::ImageFormat::Png)?;
-        Ok(PreviewImage {
-            mime: "image/png",
-            width: tiny.width(),
-            height: tiny.height(),
-            bytes: buf.into_inner(),
-        })
+        Ok(rgba(tiny.into_rgba8()))
     }
 }
 
@@ -306,16 +327,19 @@ impl Sheet {
             .is_some_and(|page| matches!(page.source, Source::Strip { .. }))
     }
 
-    pub fn shading_samples(&self, index: usize) -> Vec<PreviewImage> {
+    pub fn shading_samples(&self, index: usize) -> Vec<Arc<RenderImage>> {
         if self.color {
             return Vec::new();
         }
         self.plan.pages.get(index).map_or_else(Vec::new, |page| {
-            pipeline::preview::shading_samples(&self.prepared, page, &self.opts)
+            pipeline::preview::shading_levels(&self.prepared, page, &self.opts)
+                .iter()
+                .map(|levels| gray(preview_gray(levels)))
+                .collect()
         })
     }
 
-    pub fn thumbnail(&self, index: usize) -> Result<PreviewImage> {
+    pub fn thumbnail(&self, index: usize) -> Result<Arc<RenderImage>> {
         let planned = self.plan.pages.get(index).context("No page to preview")?;
         let key = pipeline::crop_page_key(planned);
         let crop = self
@@ -326,30 +350,35 @@ impl Sheet {
         Ok(if self.color {
             let pixels =
                 converter::plan::render_page_color(&self.prepared, planned, &self.opts, crop);
-            pipeline::preview::color_to_thumbnail(&pixels)
+            color(pipeline::preview::color_to_thumbnail(&pixels))?
         } else {
             let pixels =
                 converter::plan::render_page_cropped(&self.prepared, planned, &self.opts, crop);
-            pipeline::preview::levels_to_thumbnail(&pixels)
+            gray(thumbnail_gray(&preview_gray(&pixels)))
         })
     }
-    pub fn artwork(&self, art: Art) -> Result<PreviewImage> {
+    pub fn artwork(&self, art: Art) -> Result<Arc<RenderImage>> {
         let (index, piece) = match art {
             Art::Original(i) => (i, false),
             Art::Piece(i) => (i, true),
         };
         let page = self.plan.pages.get(index).context("No source to preview")?;
         let prepared = &self.prepared;
-        Ok(match (self.color, piece) {
-            (true, true) => {
-                pipeline::preview::shrunk_color(converter::plan::page_source_color(prepared, page))
-            }
-            (true, false) => {
-                pipeline::preview::shrunk_color(converter::plan::whole_source_color(prepared, page))
-            }
-            (false, true) => pipeline::render_source_preview(prepared, page, &self.opts),
-            (false, false) => pipeline::preview::render_source_whole(prepared, page, &self.opts).0,
-        })
+        if self.color {
+            let raw = if piece {
+                converter::plan::page_source_color(prepared, page)
+            } else {
+                converter::plan::whole_source_color(prepared, page)
+            };
+            color(pipeline::preview::shrunk_color(raw))
+        } else {
+            let raw = if piece {
+                converter::plan::page_source(prepared, page, &self.opts)
+            } else {
+                converter::plan::whole_source(prepared, page, &self.opts)
+            };
+            Ok(gray(shrink_source(raw)))
+        }
     }
     pub fn draw(&self, page: usize, draft: Option<CropRect>) -> Result<Frame> {
         let count = self.plan.pages.len();
@@ -370,8 +399,8 @@ impl Sheet {
                 false,
             );
             (
-                draw.converted.context("Missing color preview")?,
-                draw.thumbnail,
+                color(draw.converted.context("Missing color preview")?)?,
+                color(draw.thumbnail)?,
             )
         } else {
             let pixels = converter::plan::render_page_cropped(
@@ -380,13 +409,12 @@ impl Sheet {
                 &self.opts,
                 crop.as_array(),
             );
-            let output = pipeline::preview::levels_to_previews(std::slice::from_ref(&pixels))
-                .pop()
-                .context("Missing reader preview")?;
-            (output, pipeline::preview::levels_to_thumbnail(&pixels))
+            let image = preview_gray(&pixels);
+            let thumb = thumbnail_gray(&image);
+            (gray(image), gray(thumb))
         };
         Ok(Frame {
-            thumb: Some(thumb),
+            thumb,
             index,
             key,
             crop,
@@ -399,6 +427,90 @@ impl Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn assert_pixels(bitmap: &gpui::RenderImage, reference: &PreviewImage) {
+        let size = bitmap.size(0);
+        assert_eq!(
+            (size.width.0 as u32, size.height.0 as u32),
+            (reference.width, reference.height)
+        );
+        let mut rgba = image::load_from_memory(&reference.bytes)
+            .unwrap()
+            .into_rgba8();
+        for rgb in rgba.as_chunks_mut::<4>().0 {
+            rgb.swap(0, 2);
+        }
+        assert!(
+            bitmap.as_bytes(0).unwrap() == rgba.as_raw(),
+            "native texture differs from encoded {}",
+            reference.mime
+        );
+    }
+
+    #[test]
+    fn editor_textures_match_the_encoded_desktop_preview() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("spread.jpg");
+        std::fs::write(
+            &path,
+            include_bytes!("../../../docs/screenshots/library.jpg"),
+        )?;
+        let files = [path];
+        let cache = Cache::default();
+        for color in [false, true] {
+            let mut opts = pipeline::process_options(&library::Settings::default());
+            opts.layout = converter::Layout::Manga;
+            opts.spread = converter::SpreadMode::Split;
+            opts.color = color;
+            let sheet = cache.prepare(
+                &files,
+                Request {
+                    generation: 0,
+                    opts: opts.clone(),
+                    sample: false,
+                    chapter: "c1".into(),
+                    crops: Default::default(),
+                },
+            )?;
+            let page = &sheet.plan.pages[0];
+            let prepared = &sheet.prepared;
+            let frame = sheet.draw(0, None)?;
+            let (output, thumb, source, piece) = if color {
+                let draw =
+                    pipeline::draw_color_page(prepared, page, &opts, [0.; 4], true, true, true);
+                (
+                    draw.converted.unwrap(),
+                    draw.thumbnail,
+                    draw.original.unwrap().0,
+                    draw.piece.unwrap(),
+                )
+            } else {
+                let pixels = converter::plan::render_page_cropped(prepared, page, &opts, [0.; 4]);
+                (
+                    pipeline::preview::levels_to_previews(std::slice::from_ref(&pixels))
+                        .pop()
+                        .unwrap(),
+                    pipeline::preview::levels_to_thumbnail(&pixels),
+                    pipeline::preview::render_source_whole(prepared, page, &opts).0,
+                    pipeline::render_source_preview(prepared, page, &opts),
+                )
+            };
+            assert_pixels(&frame.output, &output);
+            assert_pixels(&frame.thumb, &thumb);
+            assert_pixels(sheet.thumbnail(0)?.as_ref(), &thumb);
+            assert_pixels(sheet.artwork(Art::Original(0))?.as_ref(), &source);
+            assert_pixels(sheet.artwork(Art::Piece(0))?.as_ref(), &piece);
+            if !color {
+                let refs = pipeline::preview::shading_samples(prepared, page, &opts);
+                let shading = sheet.shading_samples(0);
+                assert_eq!(shading.len(), refs.len());
+                for (bitmap, expected) in shading.iter().zip(refs) {
+                    assert_pixels(bitmap, &expected);
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn navigation_reuses_prepared_pages_and_detects_replacements() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -422,30 +534,33 @@ mod tests {
         let original = cache.originals(files.to_vec(), false, 0)?;
         assert_eq!(original.edges.len(), 2);
         assert_eq!(original.page(0)?.bytes, std::fs::read(&files[0])?);
-        assert!(original.thumbnail(0)?.width <= 112);
+        assert!(original.thumbnail(0)?.size(0).width.0 <= 112);
         assert!(cache.prepared.lock().unwrap().is_none());
         let sheet = cache.prepare(&files, request(opts.clone()))?;
         let first = sheet.draw(0, None)?;
         assert_eq!(sheet.rows.len(), 2);
-        assert_eq!(sheet.thumbnail(0)?, first.thumb.clone().unwrap());
+        assert!(sheet.thumbnail(0)?.as_bytes(0) == first.thumb.as_bytes(0));
         let shading = sheet.shading_samples(0);
         assert_eq!(shading.len(), 4);
         assert!(
             shading
                 .iter()
-                .all(|img| img.width == 96 && img.height == 160 && img.mime == "image/png")
+                .all(|img| img.size(0).width.0 == 96 && img.size(0).height.0 == 160)
         );
         assert!(sheet.shading_samples(sheet.rows.len()).is_empty());
         let neighbor = sheet.draw(1, None)?;
-        assert_eq!(neighbor.thumb.unwrap(), sheet.thumbnail(1)?);
+        assert!(neighbor.thumb.as_bytes(0) == sheet.thumbnail(1)?.as_bytes(0));
         assert_ne!(neighbor.key, first.key);
         assert_eq!(sheet.rows[0].group, 0..2);
         assert_eq!(sheet.rows[1].art(1, false), Art::Original(0));
         assert_eq!(sheet.rows[1].art(1, true), Art::Piece(1));
         assert_ne!(sheet.rows[0].note, sheet.rows[1].note);
         assert_ne!(first.region.unwrap().page, neighbor.region.unwrap().page);
-        assert!(sheet.artwork(Art::Original(0))?.width > sheet.artwork(Art::Piece(1))?.width);
-        assert!(first.output.bytes.starts_with(b"\x89PNG"));
+        assert!(
+            sheet.artwork(Art::Original(0))?.size(0).width
+                > sheet.artwork(Art::Piece(1))?.size(0).width
+        );
+        assert_eq!(first.output.frame_count(), 1);
         let cached = || {
             cache
                 .prepared
@@ -475,10 +590,10 @@ mod tests {
         assert!(!Arc::ptr_eq(&pages, &cached()));
         opts.color = true;
         let sheet = cache.prepare(&files, request(opts.clone()))?;
-        assert_eq!(sheet.draw(0, None)?.output.mime, "image/jpeg");
+        assert!(sheet.draw(0, None)?.output.as_bytes(0).is_some());
         assert!(sheet.shading_samples(0).is_empty());
         for art in [Art::Original(0), Art::Piece(0)] {
-            assert_eq!(sheet.artwork(art)?.mime, "image/jpeg");
+            assert!(sheet.artwork(art)?.as_bytes(0).is_some());
         }
         cache.invalidate();
         assert!(cache.prepare(&files, request(opts)).is_err());

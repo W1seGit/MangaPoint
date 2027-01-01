@@ -162,7 +162,7 @@ struct Point {
     exports: library::ExportsDb,
     every_n: Entity<InputState>,
     export_range: Entity<InputState>,
-    preview: Option<Arc<Image>>,
+    preview: Option<Arc<RenderImage>>,
     crop: library::CropRect,
 
     export_keys: BTreeSet<String>,
