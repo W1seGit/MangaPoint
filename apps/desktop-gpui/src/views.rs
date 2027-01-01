@@ -337,6 +337,7 @@ impl Point {
         self.sync_editor(window, cx);
         let idle = self.page == Search && self.finder.submitted.is_empty();
         if self.page == Search {
+            self.sync_query_focus(window, cx);
             self.finder.focus(
                 self.query.read(cx).focus_handle(cx).is_focused(window),
                 window,
@@ -371,7 +372,9 @@ impl Point {
                 gaps[gaps.len() * 95 / 100]
             );
         }
-        if std::mem::take(&mut self.focus_page) || window.focused(cx).is_none() {
+        let page_changed = std::mem::take(&mut self.focus_page);
+        let keep_dock = self.page != Reader && self.dock_focus.iter().any(|f| f.is_focused(window));
+        if (page_changed && !keep_dock) || window.focused(cx).is_none() {
             window.focus(&self.page_focus, cx);
         }
         let mut root = div()
@@ -503,10 +506,13 @@ impl Point {
                 {
                     cx.stop_propagation();
                 }
-                if s.page != Reader {
-                    return;
+                if s.page == Reader {
+                    s.reader_key(e, window, cx);
+                } else if s.search_shortcut(&e.keystroke, window) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
                 }
-                s.reader_key(e, window, cx);
             }));
         if self.page == Reader {
             return root.child(self.reader(w, h, window, cx));
@@ -553,7 +559,7 @@ impl Point {
                         .pb(px(workspace::DOCK))
                         .child(self.export_view(w, h, cx)),
                 )
-                .child(self.dock(w, cx))
+                .child(self.dock(w, window, cx))
                 .children(self.editor_overview(cx))
                 .children(self.preset_prompt(cx))
                 .children(self.export_picker(h, window, cx));
@@ -652,7 +658,7 @@ impl Point {
             .when(self.page == Search && self.results_scroll(w, h), |r| {
                 r.child(self.results_scrollbar(window.viewport_size()))
             })
-            .child(self.dock(w, cx))
+            .child(self.dock(w, window, cx))
             .when(self.page == Search, |r| {
                 r.children(self.search_panel(window, cx))
             })

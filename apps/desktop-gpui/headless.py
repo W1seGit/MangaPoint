@@ -123,6 +123,67 @@ def check_option(env, x, y, rows, selected_row):
         raise RuntimeError(f"Expected row {selected_row + 1} at {x},{y}, highlighted pixels {counts}")
 
 
+def keyboard_walk(profile, type_keys, capture, env):
+    """Use a real key-down and key-up for every activation, including Space."""
+    trace = profile / "server-data/fixture-searches"
+    trace.touch()
+
+    def snap(label, delay=0.55):
+        time.sleep(delay)
+        capture(label)
+
+    def require_query():
+        seen = sorted(trace.read_text().splitlines())
+        if seen != ["1 True", "2 True"]:
+            raise RuntimeError(f"{profile.name} expected Sky Garden on both sources, saw {seen}")
+        trace.write_text("")
+
+    def outline(x, y, w):
+        area = pixels_in(env, x, y, w, 40)
+        if sum(b > 150 and r < 125 for r, b in zip(area[0::3], area[2::3])) < 130:
+            raise RuntimeError(f"{profile.name} missing keyboard outline at {x},{y}")
+
+    time.sleep(0.9)
+    type_keys("Sky Garden")
+    snap("typed")
+    type_keys("-k", "Tab", "-s", "240", "-k", "Tab")
+    snap("filter-focus")
+    outline(440, 498, 94)
+    type_keys("-k", "Return")
+    snap("menu")
+    check_colors(env, [(303, 603, "aa8d7e")])
+    type_keys("-k", "Escape")
+    snap("after-escape")
+    type_keys("-k", "Tab", "-s", "240", "-k", "Tab")
+    snap("submit-focus")
+    outline(1122, 497, 46)
+    type_keys("-k", "Return")
+    snap("entered", 2)
+    require_query()
+    type_keys("-M", "ctrl", "-k", "k", "-m", "ctrl")
+    snap("title")
+    for label, x in [("settings", 1385), ("tasks", 1317), ("export", 788), ("library", 720)]:
+        type_keys("-M", "shift", "-k", "Tab", "-m", "shift")
+        snap(label + "-focus", 0.4)
+        if pixels_in(env, x - 10, 831, 20, 6).count(bytes.fromhex("aa8d7e")) < 8:
+            raise RuntimeError(f"{profile.name} failed to focus {label} on Shift+Tab")
+    type_keys("-k", "space")
+    snap("library", 1.35)
+    if not selected(env, 720):
+        raise RuntimeError(f"{profile.name} failed to open Library on Space")
+    type_keys("-k", "slash")
+    snap("shortcut", 1.25)
+    if not selected(env, 652):
+        raise RuntimeError(f"{profile.name} failed to return to Search on /")
+    type_keys("Other")
+    snap("changed")
+    type_keys("-M", "ctrl", "-k", "k", "-m", "ctrl", "-s", "350", "Sky Garden")
+    snap("selected")
+    type_keys("-k", "Return")
+    snap("results", 2)
+    require_query()
+
+
 def filter_walk(profile, click, type_keys, capture, env):
     """Exercise the two panel heights, dismissal and a change of sources."""
     trace = profile / "server-data/fixture-searches"
@@ -1129,6 +1190,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     workflow = scenario == "workflow"
     planner = scenario == "planner"
     imported = scenario == "imported"
+    keyboard = scenario == "keyboard"
     filters = scenario == "filters"
     review = scenario == "review"
     export = scenario in ("export", "editor", "original")
@@ -1138,7 +1200,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     sources = scenario == "sources"
     onboarding = scenario == "onboarding"
     dock = scenario == "dock"
-    start_in_app = filters or review or imported or export or updates or settings or devices or sources or dock
+    start_in_app = keyboard or filters or review or imported or export or updates or settings or devices or sources or dock
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -1265,6 +1327,8 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                     if not 0.88 <= ratio <= 1.12:
                         raise RuntimeError("Text weight or placement differs from the original")
                 reference_coverage = coverage
+            elif keyboard:
+                keyboard_walk(profile, type_keys, capture, isolated)
             elif filters:
                 filter_walk(profile, click, type_keys, capture, isolated)
             elif review:
@@ -1398,6 +1462,7 @@ def main():
         "original": "Compare color previews and original-quality CBZ and PDF exports",
         "editor": "Apply crop, zoom and shading edits and compare the exported pages",
         "export": "Compare local XTC exports from the two real editors",
+        "keyboard": "Check typing, keyboard activation and the dock with both binaries",
         "filters": "Check filter panels, source persistence and actual search requests",
         "review": "Review, combine and resolve duplicate imports, comparing saved bytes on disk",
         "imported": "Edit an imported book, compare cover bytes and verify a restart",

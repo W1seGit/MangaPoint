@@ -103,6 +103,7 @@ struct Point {
     page_focus: FocusHandle,
     focus_page: bool,
     motion: dock::Motion,
+    dock_focus: [FocusHandle; 5],
     ui: workspace::Ui,
     drag: Option<crop::Drag>,
     editor: Option<devices::Editor>,
@@ -253,7 +254,9 @@ impl Point {
             InputState::new(window, cx).placeholder("Type a Manga, Manhua, or Manwha here...")
         });
         cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+            if matches!(event, InputEvent::Focus | InputEvent::Blur)
+                || matches!(event, InputEvent::Change) && this.finder.engage()
+            {
                 cx.notify();
             }
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -372,6 +375,7 @@ impl Point {
             page_focus: cx.focus_handle(),
             focus_page: true,
             motion: Default::default(),
+            dock_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             drag: None,
             ui: workspace::Ui::new(),
             editor: None,

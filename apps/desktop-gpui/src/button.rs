@@ -103,6 +103,18 @@ impl Button {
     }
 }
 
+/// The standard two-pixel keyboard outline. It must not change the
+/// box model or show during pointer navigation.
+pub fn focus_outline(style: StyleRefinement) -> StyleRefinement {
+    style.shadow(vec![BoxShadow {
+        color: rgb(0x3584e4).into(),
+        spread_radius: px(2.),
+        inset: false,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+    }])
+}
+
 pub fn button(
     cx: &Context<Point>,
     text: impl Into<SharedString>,
@@ -121,6 +133,7 @@ pub fn button_base(
 ) -> Button {
     let inner = div()
         .id(id.into())
+        .role(Role::Button)
         .cursor_pointer()
         .flex_none()
         .flex()
@@ -368,6 +381,8 @@ impl RenderOnce for Button {
             return element;
         };
         element
+            .tab_index(0)
+            .focus_visible(focus_outline)
             .on_click(activate)
             .on_hover(move |v, window, _| {
                 over.set(Pointer {

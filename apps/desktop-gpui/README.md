@@ -63,6 +63,7 @@ It checks the screen sequence, scans a sample, accepts the import review, opens 
 python3 apps/desktop-gpui/headless.py --compare
 python3 apps/desktop-gpui/headless.py --dock
 python3 apps/desktop-gpui/headless.py --catalog
+python3 apps/desktop-gpui/headless.py --keyboard
 python3 apps/desktop-gpui/headless.py --filters
 python3 apps/desktop-gpui/headless.py --workflow
 python3 apps/desktop-gpui/headless.py --planner
@@ -85,6 +86,8 @@ The comparison starts each real binary on the private 1440 × 900 output. Each g
 The runner uses `swaymsg` on the private compositor socket to give both apps the full content area. Compare the `dioxus-*.png` and `native-*.png` files in the printed directory. The active-tab check does not assert pixel equality or animation timing.
 
 Use `--dock` to compare both apps at 100% and 150% display scale. It captures all five buttons at rest, on hover and after selection, holds Library down to check the pressed state, then measures the icon movement, selected circles, label bounds and letter coverage. All input stays on the private compositor.
+
+Use `--keyboard` to search by typing after launch, open and close Filters, traverse the dock with Shift+Tab, open Library with Space and return with `/`. It checks the visible focus outlines and verifies that Ctrl+K selects the existing query before typing a replacement.
 
 Use `--filters` to scroll the filters before searching, narrow and clear the results, dismiss the source panel over a poster, then change and save the enabled sources. The fixture checks the query and the source IDs it receives, including a rerun while the search box holds an unsubmitted draft.
 

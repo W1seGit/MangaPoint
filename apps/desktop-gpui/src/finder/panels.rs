@@ -9,7 +9,6 @@ const EDGE: u32 = 0x5a4739;
 #[derive(IntoElement)]
 struct Chevron {
     up: bool,
-    color: u32,
 }
 
 impl RenderOnce for Chevron {
@@ -22,7 +21,11 @@ impl RenderOnce for Chevron {
             window,
             cx,
         );
-        icon("chevron-down", self.color, 12.)
+        svg()
+            .data(include_bytes!("../../../../crates/ui/assets/svg/chevron.svg").as_slice())
+            .w(px(9.5))
+            .h(px(5.5))
+            .text_color(rgb(MUTED))
             .flex_none()
             .with_transformation(Transformation::rotate(radians(t * std::f32::consts::PI)))
     }
@@ -44,13 +47,7 @@ fn pill(
 }
 
 impl Point {
-    fn open_search_menu(
-        &mut self,
-        menu: Menu,
-        keyboard: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_search_menu(&mut self, menu: Menu, w: &mut Window, cx: &mut Context<Self>) {
         let prev = self.finder.menu;
         if prev.is_some() {
             self.close_search_menu(cx);
@@ -68,7 +65,6 @@ impl Point {
                 Menu::Filters => {}
             }
             self.finder.panel_scroll = ScrollHandle::new();
-            self.finder.focus_ring = keyboard.then_some(menu);
             w.focus(&self.finder.menu_focus[menu as usize], cx);
             self.finder.set(|f| f.menu = Some(menu));
         }
@@ -98,7 +94,7 @@ impl Point {
             .flex_none()
             .rounded(px(13.))
             .h(px(29.))
-            .gap(px(7.))
+            .gap(px(if menu == Menu::Sort { 9.5 } else { 7. }))
             .bg(rgb(if source { 0x2a211d } else { THIRD }))
             .text_color(rgb(color))
             .text_size(px(14.))
@@ -108,14 +104,11 @@ impl Point {
             .when(menu == Menu::Sort && active, |b| {
                 b.bg(rgb(0x52413a)).text_color(rgb(INK))
             })
-            .when(self.finder.focus_ring == Some(menu), |v| {
-                v.shadow(vec![BoxShadow {
-                    color: rgb(0x3584e4).into(),
-                    spread_radius: px(2.),
-                    inset: false,
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                }])
+            .role(Role::Button)
+            .aria_label(title)
+            .aria_expanded(active)
+            .when(!active && menu != Menu::Sort, |v| {
+                v.focus_visible(button::focus_outline)
             })
             .opacity(reveal * if enabled { 1. } else { 0.45 })
             .max_w(px(240. * reveal))
@@ -124,7 +117,6 @@ impl Point {
             .child(text)
             .child(Chevron {
                 up: active && menu != Menu::Sort,
-                color,
             })
             .when(enabled, |el| {
                 el.cursor_pointer()
@@ -137,12 +129,10 @@ impl Point {
                             v.bg(rgb(0x52413a)).text_color(rgb(INK))
                         }
                     })
-                    .on_click(
-                        cx.listener(move |s, _, w, cx| s.open_search_menu(menu, false, w, cx)),
-                    )
+                    .on_click(cx.listener(move |s, _, w, cx| s.open_search_menu(menu, w, cx)))
                     .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
-                        if matches!(e.keystroke.key.as_str(), "space" | "enter" | "down") {
-                            s.open_search_menu(menu, true, w, cx);
+                        if e.keystroke.key == "down" {
+                            s.open_search_menu(menu, w, cx);
                             cx.stop_propagation();
                         }
                     }))
@@ -151,7 +141,6 @@ impl Point {
 
     fn panel_done(&mut self, cx: &mut Context<Self>) {
         self.focus_page = true;
-        self.finder.focus_ring = None;
         self.close_search_menu(cx);
     }
 

@@ -169,7 +169,8 @@ impl Point {
             self.ui.section = 0;
             self.ui.add_device = false;
         }
-        if !matches!(self.page, Book | Chapters | Planner)
+        if !self.finder.select_query
+            && !matches!(self.page, Book | Chapters | Planner)
             && target == self.series.origin
             && let Some((page, _)) = self.series.workspace.as_ref()
         {
@@ -523,6 +524,9 @@ impl Point {
         Some(
             row()
                 .id("running")
+                .tab_index(0)
+                .role(Role::Button)
+                .focus_visible(button::focus_outline)
                 .debug_selector(|| "task-chip".into())
                 .cursor_pointer()
                 .w(px(width))
@@ -568,7 +572,7 @@ impl Point {
                 })),
         )
     }
-    pub fn dock(&self, w: f32, cx: &Context<Self>) -> Div {
+    pub fn dock(&self, w: f32, window: &Window, cx: &Context<Self>) -> Div {
         let full = self.settings.animations == library::Animations::Clean;
         let age = if full {
             self.motion
@@ -641,6 +645,24 @@ impl Point {
                 };
                 let mut item = div()
                     .id(("dock", i))
+                    .role(Role::Button)
+                    .aria_label(name)
+                    .aria_selected(on)
+                    .track_focus(&self.dock_focus[i])
+                    .when(
+                        self.dock_focus[i].is_focused(window) && window.last_input_was_keyboard(),
+                        |el| {
+                            el.child(
+                                div()
+                                    .debug_selector(|| "dock-outline".into())
+                                    .absolute()
+                                    .inset(px(-6.))
+                                    .border_2()
+                                    .border_color(rgb(INK))
+                                    .rounded_full(),
+                            )
+                        },
+                    )
                     .debug_selector(|| format!("dock-{name}"))
                     .relative()
                     .size(px(50.))

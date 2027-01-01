@@ -605,6 +605,10 @@ impl Point {
             .interactive(
                 div()
                     .id("submit")
+                    .role(Role::Button)
+                    .aria_label("Search")
+                    .track_focus(&self.finder.submit_focus)
+                    .focus_visible(button::focus_outline)
                     .cursor_pointer()
                     .rounded_full()
                     .size(px(31.))
@@ -646,6 +650,7 @@ impl Point {
                             .top(px(-4.))
                             .child(
                                 Input::new(&self.query)
+                                    .aria_label("Search")
                                     .text_color(rgb(INK))
                                     .text_size(px(20.))
                                     .line_height(px(24.))

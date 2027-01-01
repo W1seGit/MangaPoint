@@ -5603,3 +5603,112 @@ fn search_clears_results_only_on_submit_and_blocks_clicks_through_the_menu(
     cx.run_until_parked();
     assert!(cx.update(|_, cx| view.read(cx).finder.submitted.is_empty()));
 }
+
+// GPUI synthesizes a focused button's click on key release.
+// simulate_keystrokes provides the key-down half only.
+fn press_keys(cx: &mut VisualTestContext, keys: &str) {
+    for key in keys.split_ascii_whitespace() {
+        cx.simulate_keystrokes(key);
+        let keystroke =
+            cx.update(|_, cx| gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap());
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn keyboard_search_starts_ready_and_shortcuts_select_the_existing_query(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    let (view, cx) = app(cx);
+    let focused_query = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let state = view.read(cx).query.read(cx);
+            assert!(
+                state.focus_handle(cx).is_focused(window),
+                "expected query focus"
+            );
+            state.selected_value().to_string()
+        })
+    };
+    assert_eq!(focused_query(cx), "");
+    cx.simulate_input("Sky Garden");
+    press_keys(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).finder.submitted.clone()),
+        "Sky Garden"
+    );
+    click(cx, "dock-Library");
+    press_keys(cx, "/");
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Search);
+    assert_eq!(focused_query(cx), "Sky Garden");
+    cx.simulate_input("Shelf");
+    press_keys(cx, "/");
+    press_keys(cx, "ctrl-k");
+    cx.run_until_parked();
+    assert_eq!(focused_query(cx), "Shelf/");
+    click(cx, "dock-Tasks");
+    press_keys(cx, "cmd-k");
+    cx.run_until_parked();
+    assert_eq!(focused_query(cx), "Shelf/");
+}
+
+#[gpui::test]
+fn keyboard_search_tabs_between_the_query_menus_and_submit(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| view.update(cx, search_fixture));
+    cx.run_until_parked();
+    click(cx, "query");
+    cx.simulate_input("Find this");
+    press_keys(cx, "tab tab enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("filter-Manga").is_some());
+    press_keys(cx, "escape tab enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("source-1").is_some());
+    press_keys(cx, "escape tab enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).finder.submitted.clone()),
+        "Find this"
+    );
+}
+
+#[gpui::test]
+fn keyboard_dock_wraps_before_the_query_and_keeps_focus_after_navigation(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    click(cx, "query");
+    for page in [
+        Page::Settings,
+        Page::Tasks,
+        Page::Export,
+        Page::Library,
+        Page::Search,
+    ] {
+        press_keys(cx, "shift-tab enter");
+        assert_eq!(cx.update(|_, cx| view.read(cx).page), page);
+    }
+}
+
+#[gpui::test]
+fn keyboard_search_obeys_unsaved_reader_changes(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| view.update(cx, |s, _| add_readers(s)));
+    click(cx, "dock-Settings");
+    click(cx, "Color");
+    press_keys(cx, "ctrl-k");
+    assert!(cx.debug_bounds("reader-keep").is_some());
+    press_keys(cx, "escape");
+    assert!(cx.debug_bounds("reader-keep").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Settings);
+    press_keys(cx, "ctrl-k");
+    click(cx, "reader-discard");
+    cx.update(|w, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Search);
+        assert!(s.query.read(cx).focus_handle(cx).is_focused(w));
+        assert!(!s.settings.device_profile().color);
+    });
+}

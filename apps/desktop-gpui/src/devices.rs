@@ -13,6 +13,7 @@ const MUTED: u32 = 0x817f7f;
 
 #[derive(Clone)]
 pub(super) enum Leave {
+    SearchBox,
     Tab(Page),
     Page(Page),
     Section(usize),
@@ -282,6 +283,7 @@ impl Point {
         self.editor = None;
         self.ui.add_device = false;
         match to {
+            Leave::SearchBox => self.focus_search_box(),
             Leave::Tab(page) => self.pick(page),
             Leave::Page(page) => self.go(page),
             Leave::Section(i) => {

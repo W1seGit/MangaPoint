@@ -40,9 +40,12 @@ pub struct Finder {
     menu: Option<Menu>,
     sort_cursor: select::Cursor,
     menu_focus: [FocusHandle; 3],
+    pub(super) submit_focus: FocusHandle,
+    pub(super) select_query: bool,
+    autofocus: bool,
+    pristine: bool,
     menu_anchor: Rc<Cell<gpui::Point<Pixels>>>,
     panel_scroll: ScrollHandle,
-    focus_ring: Option<Menu>,
     changed: bool,
     over: bool,
     focus: bool,
@@ -79,10 +82,13 @@ impl Finder {
             find,
             menu: None,
             sort_cursor: select::Cursor::new(0),
+            submit_focus: cx.focus_handle().tab_stop(true),
+            autofocus: true,
+            pristine: true,
+            select_query: false,
             menu_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             menu_anchor: Rc::default(),
             panel_scroll: ScrollHandle::new(),
-            focus_ring: None,
             changed: false,
             over: false,
             focus: false,
@@ -128,13 +134,18 @@ impl Finder {
             self.transition = Some((Instant::now(), from))
         }
     }
+    pub fn engage(&mut self) -> bool {
+        std::mem::take(&mut self.pristine)
+    }
+
     pub fn focus(&mut self, query: bool, window: &Window, cx: &App) {
-        let on = query
+        // WebKit accepts typing on launch but leaves the source chips
+        // visible until the window or query is first interacted with.
+        self.pristine &= query && !window.is_window_active();
+        let on = (query && !self.pristine)
             || self.menu_focus.iter().any(|f| f.is_focused(window))
+            || self.submit_focus.is_focused(window)
             || self.find.read(cx).focus_handle(cx).is_focused(window);
-        if !on {
-            self.focus_ring = None;
-        }
         if on != self.focus {
             self.set(|s| s.focus = on)
         }
@@ -142,7 +153,9 @@ impl Finder {
     pub fn dismiss(&mut self) {
         self.menu = None;
         self.transition = None;
-        self.focus_ring = None;
+        self.select_query = false;
+        self.autofocus = false;
+        self.pristine = false;
         self.over = false;
         self.focus = false;
     }
@@ -174,6 +187,52 @@ fn toggle(list: &mut Vec<String>, value: &str) {
 }
 
 impl Point {
+    pub fn focus_search_box(&mut self) {
+        if self.guard_editor(devices::Leave::SearchBox) {
+            return;
+        }
+        self.finder.engage();
+        self.finder.select_query = true;
+        self.pick(Search);
+    }
+
+    /// Apply after the exit transition, once the input is mounted again.
+    pub fn sync_query_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let select = std::mem::take(&mut self.finder.select_query);
+        if std::mem::take(&mut self.finder.autofocus) || select {
+            self.focus_page = false;
+            self.query.update(cx, |field, cx| {
+                field.focus(window, cx);
+                if select {
+                    field.select_all(window, cx);
+                }
+            });
+        }
+    }
+
+    pub fn search_shortcut(&mut self, key: &Keystroke, window: &Window) -> bool {
+        if self.page == Reader
+            || self.pending.is_some()
+            || self.download_prompt.is_some()
+            || self.finder.menu.is_some()
+            || self.close_prompt.is_some()
+            || self.delivery.changed.is_some()
+            || key.modifiers.alt
+        {
+            return false;
+        }
+        let command = key.modifiers.control || key.modifiers.platform;
+        let shortcut = if command {
+            key.key.eq_ignore_ascii_case("k")
+        } else {
+            key.key == "/" && !window.context_stack().iter().any(|c| c.contains("Input"))
+        };
+        if shortcut {
+            self.focus_search_box();
+        }
+        shortcut
+    }
+
     pub fn refresh_search_sources(&self) {
         let _ = self.tx.try_send((Command::Discover, CancelFlag::new()));
     }
@@ -259,7 +318,6 @@ impl Point {
             }
             return false;
         };
-        self.finder.focus_ring = Some(menu);
         window.focus(&self.finder.menu_focus[menu as usize], cx);
         self.close_search_menu(cx);
         true
@@ -376,6 +434,11 @@ impl Point {
         let shade = animate("query-shadow", active, window);
 
         form.id("search-container")
+            .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
+                if s.finder.engage() {
+                    cx.notify();
+                }
+            }))
             .flex_none()
             .on_hover(cx.listener(|s, over, _, cx| {
                 s.finder.set(|f| f.over = *over);
