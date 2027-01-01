@@ -1225,7 +1225,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     chapters = scenario == "chapters"
     filters = scenario == "filters"
     review = scenario == "review"
-    export = scenario in ("export", "editor", "original")
+    export = scenario in ("export", "editor", "original", "preview")
     updates = scenario == "updates"
     settings = scenario == "settings"
     devices = scenario == "devices"
@@ -1378,6 +1378,10 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                 settings_walk(name, profile, click, type_keys, capture, isolated)
             elif updates:
                 update_dialog(name, profile, click, capture, release)
+            elif scenario == "preview":
+                from runpy import run_path
+                canvas = run_path(str(Path(__file__).parent / "tests/fixtures/preview.py"))
+                canvas["walk"](profile, click, type_keys, capture, lambda *box: pixels_in(isolated, *box))
             elif export:
                 result, coverage = export_book(name, profile, click, type_keys, capture, isolated, scenario == "editor", scenario == "original")
                 if reference_export is not None and reference_export != result:
@@ -1574,6 +1578,7 @@ def main():
         "settings": "Change downloads, files and animation settings and check on restart",
         "updates": "Test skipped updates, failed verification and retry on loopback",
         "original": "Compare color previews and original-quality CBZ and PDF exports",
+        "preview": "Test zoom, page selection, damaged previews and recovery",
         "editor": "Apply crop, zoom and shading edits and compare the exported pages",
         "export": "Compare local XTC exports from the two real editors",
         "reader": "Read, zoom and resume local chapters across restarts",
