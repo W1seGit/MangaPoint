@@ -51,6 +51,32 @@ def walk(profile, click, type_keys, capture, pixels):
     time.sleep(0.4)
     step(990, 74, "fit")
     expect_zoom(True, True, True)
+    # Page 4 is the second half of the third source. Fitting the whole
+    # spread moves it to page 3. Splitting it again while looking at
+    # the following picture should move that picture to page 5.
+    click(95, 514)
+    time.sleep(0.65)
+    step(91, 385, "spreads")
+    step(331, 498, "fourth")
+    expect(303, 513, "3b2f2a")
+    click(226, 460)
+    capture("merging")
+    snap("merged", 1.25)
+    expect(303, 385, "3b2f2a")
+    expect(585, 400, "969696")
+    step(331, 498, "following")
+    expect(585, 400, "888888")
+    click(57, 488)
+    capture("splitting")
+    snap("split", 1.25)
+    expect(303, 648, "3b2f2a")
+    expect(585, 400, "888888")
+    click(331, 114)
+    time.sleep(0.65)
+    click(91, 385)
+    time.sleep(0.65)
+    click(95, 514)
+    time.sleep(0.65)
     step(250, 682, "add")
 
     root = profile / "offline/my-import"

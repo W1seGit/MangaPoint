@@ -122,7 +122,7 @@ Use `--updates` to run About against a temporary loopback server. This skips a r
 
 Use `--original` to scroll through the color preview, jump to a page with the thumbnail rail, and send the same book as CBZ and PDF. The runner verifies the page colors, selection, history and output files. It compares every image in the CBZ with the saved source file and compares the two apps’ complete archives and PDFs. Only the validated PDF creation date is excluded.
 
-Use `--preview` to choose, drag and type preview zoom values, dismiss the menu over another thumbnail, switch between original and e-reader output, jump from Overview and scroll while Compare is off. The test also takes a chapter offline and damages a page in a second chapter, then checks the visible error states and restores both. The native preview must reload both the thumbnail and the main image. WebKit can retain its cached error for the main image.
+Use `--preview` to choose, drag and type preview zoom values, dismiss the menu over another thumbnail, keep the same artwork in view when merging and splitting a spread, switch between original and e-reader output, jump from Overview and scroll while Compare is off. The test also takes a chapter offline and damages a page in a second chapter, then checks the visible error states and restores both. The native preview must reload both the thumbnail and the main image. WebKit can retain its cached error for the main image.
 
 Use `--editor` to apply a series crop, type a conversion zoom, choose how to crop the zoomed page, reset contrast, and select a shading style. The runner checks the saved crop scope and settings, then compares the exported XTC files from both apps, ignoring only the creation timestamp.
 
