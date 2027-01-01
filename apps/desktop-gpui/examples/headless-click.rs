@@ -40,6 +40,7 @@ fn main() -> anyhow::Result<()> {
         Scroll(i32),
         Drag(u32, u32),
         Hover,
+        Hold,
     }
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let [x, y, action @ ..] = args.as_slice() else {
@@ -53,6 +54,7 @@ fn main() -> anyhow::Result<()> {
     let (x, y) = xy(x, y)?;
     let action = match action {
         [] => Gesture::Click,
+        [op] if op == "hold" => Gesture::Hold,
         [op] if op == "hover" => Gesture::Hover,
         [op, lines] if op == "scroll" => {
             let n: i32 = lines.parse()?;
@@ -66,7 +68,7 @@ fn main() -> anyhow::Result<()> {
             let (x2, y2) = xy(a, b)?;
             Gesture::Drag(x2, y2)
         }
-        _ => anyhow::bail!("Expected X Y [hover | scroll STEPS | drag X Y]"),
+        _ => anyhow::bail!("Expected X Y [hover | hold | scroll STEPS | drag X Y]"),
     };
     let socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     socket.peer_addr()?;
@@ -100,10 +102,17 @@ fn main() -> anyhow::Result<()> {
                 frame(20)?;
             }
         }
-        Gesture::Click | Gesture::Drag(..) => {
+        Gesture::Click | Gesture::Hold | Gesture::Drag(..) => {
             const BTN_LEFT: u32 = 0x110;
             pointer.button(now(), BTN_LEFT, ButtonState::Pressed);
             frame(90)?;
+            if matches!(action, Gesture::Hold) {
+                // Let the animation settle, then give the runner a bounded
+                // interval to capture this exact state before the release.
+                frame(240)?;
+                println!("pressed");
+                frame(1150)?;
+            }
             if let Gesture::Drag(to_x, to_y) = action {
                 for i in 1..=18 {
                     let at = |a, b| (a * (18 - i) + b * i) / 18;

@@ -684,7 +684,9 @@ impl Point {
                                     .debug_selector(|| "dock-label".into())
                                     .whitespace_nowrap()
                                     .rounded_full()
-                                    .px(px(4. * scale))
+                                    // GPUI rounds the shaped line out to a whole pixel.
+                                    // Split that extra pixel between the two insets.
+                                    .px(px(3.5 * scale))
                                     .h(px(height))
                                     .line_height(px(height))
                                     .text_color(rgb(DARK))

@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import select
 import socket
 import subprocess as sp
 import tempfile
@@ -33,7 +34,7 @@ def running(command, **kwargs):
 
 
 @contextlib.contextmanager
-def private_display(runtime, output, size):
+def private_display(runtime, output, size, scale=1):
     env = os.environ.copy()
     # Never let the compositor, app or screenshot tool inherit a live display.
     for key in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SWAYSOCK",
@@ -56,7 +57,7 @@ def private_display(runtime, output, size):
     if devices:
         compositor.setdefault("WLR_RENDER_DRM_DEVICE", str(devices[0]))
     config = runtime / "config"
-    config.write_text(f"output * mode {size}\nxwayland disable\ndefault_border none\n")
+    config.write_text(f"output * mode {size} scale {scale}\nxwayland disable\ndefault_border none\n")
     with (output / "sway.log").open("w") as log, running(
         [sway, "-c", config], env=compositor, stdout=log, stderr=sp.STDOUT
     ) as server:
@@ -770,6 +771,108 @@ def devices_walk(name, profile, click, type_keys, capture, env):
     return before
 
 
+def dock_walk(name, click, capture, env, address, tool, scale):
+    """Exercise real pointer states, including the pressed frame before release."""
+    def strip():
+        # Even logical dimensions also give integral bounds at 150%.
+        w, h = round(850 * scale), round(80 * scale)
+        shot = sp.check_output(["grim", "-g", "590,820 850x80", "-s", str(scale),
+                                "-t", "ppm", "-"], env=env, timeout=4)
+        header, data = shot.split(b"255\n", 1)
+        if not header.startswith(b"P6") or len(data) != w * h * 3:
+            raise RuntimeError("Unexpected dock capture geometry")
+        return [data[row * 3:(row + w) * 3:3] for row in range(0, w * h, w)]
+
+    def center(x):
+        return round((x - 590) * scale)
+
+    def icon(x):
+        image = strip()
+        left = center(x - 20)
+        points = [(i, j) for j in range(round(21 * scale), round(62 * scale))
+                  for i in range(left, center(x + 20)) if image[j][i] > 95]
+        if not points:
+            raise RuntimeError(f"{name} did not draw the icon at {x}")
+        xs, ys = zip(*points)
+        return (max(xs) + 1 - min(xs), max(ys) + 1 - min(ys),
+                sum(xs) / len(xs) - center(x), sum(ys) / len(ys), len(points))
+
+    def label(x):
+        image = strip()
+        # On rows that cross the pill, the dark pixels between its two
+        # colored edges are letters. Check both the tag and its contents.
+        rows, letters = [], []
+        for j in range(round(58 * scale), len(image)):
+            lit = [i for i in range(center(x - 34), center(x + 34)) if image[j][i] >= 110]
+            if lit:
+                rows.append((j, max(lit) - min(lit) + 1))
+                if j >= round(61 * scale):
+                    # Never classify an antialiased edge of the tag as ink.
+                    letters.extend((i, j) for i in range(min(lit) + 1, max(lit))
+                                   if image[j][i] < 110)
+        if not letters or rows[-1][0] >= len(image) - 2:
+            raise RuntimeError(f"{name} clipped or omitted the label at {x}")
+        xs, ys = zip(*letters)
+        return (max(xs) + 1 - min(xs), max(ys) + 1 - min(ys),
+                max(r[1] for r in rows), rows[-1][0],
+                # Weight partial glyph coverage between #aa8d7e and #161210.
+                sum((170 - image[j][i]) / 148 for i, j in letters))
+
+    time.sleep(0.6)
+    capture("dock-search")
+    measurements = {"Search": label(652)}
+    for page, x in [("Library", 720), ("Export", 788), ("Tasks", 1317),
+                    ("Settings", 1385), ("Search", 652)]:
+        idle = icon(x)
+        click(x, 863, "hover")
+        time.sleep(0.24)
+        hovered = icon(x)
+        capture("hover-" + page)
+        if max(hovered[:2]) <= max(idle[:2]) or hovered[3] >= idle[3] - scale:
+            raise RuntimeError(f"{name} {page} did not grow and lift on hover")
+        measurements[page + "-idle"] = idle
+        measurements[page + "-hover"] = hovered
+        if page == "Library":
+            with socket.socket(socket.AF_UNIX) as client:
+                client.connect(str(address))
+                with running([tool, str(x), "863", "hold"], stdin=client, env=env,
+                             stdout=sp.PIPE) as press:
+                    if not select.select([press.stdout], [], [], 4)[0] or press.stdout.readline() != b"pressed\n":
+                        raise RuntimeError("No press from the private pointer")
+                    pressed = icon(x)
+                    capture("dock-pressed")
+                    if max(pressed[:2]) >= max(hovered[:2]) or pressed[3] <= hovered[3]:
+                        raise RuntimeError(f"{name} did not contract the pressed icon")
+                    measurements["Library-pressed"] = pressed
+                    if press.wait(timeout=4) != 0:
+                        raise RuntimeError("Private press failed")
+        else:
+            click(x, 863)
+        time.sleep(1.35)
+        capture("active-" + page)
+        # Check the selected circle independently of the label. Tasks
+        # and Settings only have circles.
+        image = strip()
+        disk = sum(image[j][i] > 120 for j in range(round(23 * scale), round(61 * scale))
+                   for i in range(center(x - 20), center(x + 20)))
+        if disk < 900 * scale ** 2:
+            raise RuntimeError(f"{name} did not select {page}")
+        if x < 900:
+            measurements[page] = label(x)
+    return measurements
+
+
+def compare_dock(reference, native, scale):
+    for key, value in reference.items():
+        observed = native[key]
+        # Compare edges, centroid and filled area separately. A blank
+        # circle with a misaligned or truncated word must fail.
+        if (any(abs(a - b) > max(2, 1.5 * scale) for a, b in zip(value[:4], observed[:4]))
+                or not 0.8 <= observed[-1] / value[-1] <= 1.2):
+            raise RuntimeError(f"{key} at {scale}x differs: {value} vs {observed}")
+    print(f"Checked {len(reference)} dock measurements at {scale}x", flush=True)
+
+
 def onboarding_walk(name, profile, click, type_keys, capture, env):
     """Choose a source, install the rest, add a real reader profile and revisit each page."""
     def snap(label, delay=0.85):
@@ -892,7 +995,7 @@ def sources_walk(name, profile, click, type_keys, capture, env):
     return state, health
 
 
-def compare(binary, runtime, output, env, catalog=False, scenario=None):
+def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1):
     workflow = scenario == "workflow"
     planner = scenario == "planner"
     imported = scenario == "imported"
@@ -902,13 +1005,15 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
     devices = scenario == "devices"
     sources = scenario == "sources"
     onboarding = scenario == "onboarding"
-    start_in_app = imported or export or updates or settings or devices or sources
+    dock = scenario == "dock"
+    start_in_app = imported or export or updates or settings or devices or sources or dock
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
     if address.parent != runtime or not address.is_socket() or address.is_symlink():
         raise RuntimeError("No private compositor socket")
     tool = binary.parent / "examples/headless-click"
+    reference_dock = None
     reference_onboarding = None
     reference_sources = None
     reference_readers = None
@@ -988,7 +1093,12 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
                        check=True, timeout=5)
                 print(f"Captured {name} {page}", flush=True)
 
-            if onboarding:
+            if dock:
+                measurements = dock_walk(name, click, capture, isolated, address, tool, scale)
+                if reference_dock is not None:
+                    compare_dock(reference_dock, measurements, scale)
+                reference_dock = measurements
+            elif onboarding:
                 first_run = onboarding_walk(name, profile, click, type_keys, capture, isolated)
                 if reference_onboarding is not None and reference_onboarding != first_run:
                     raise RuntimeError("First-run profiles differ between apps")
@@ -1102,6 +1212,15 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
                 (profile / "server-data/fixture.stop").touch()
 
 
+def dock_scales(binary, output):
+    for size, scale in [("1440x900", 1), ("2160x1350", 1.5)]:
+        folder = output / f"{scale}x"
+        folder.mkdir()
+        with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
+            with private_display(Path(runtime), folder, size, scale) as env:
+                compare(binary, Path(runtime), folder, env, True, "dock", scale)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("size", nargs="?", default="1440x900", choices=["1440x900", "840x900"])
@@ -1111,6 +1230,7 @@ def main():
                         help="Include offline catalog search and chapters in the comparison")
     paths = parser.add_mutually_exclusive_group()
     scenarios = {
+        "dock": "Check dock hover, press, selection and label bounds at 100% and 150%",
         "onboarding": "Check engine consent, source selection, reader and saved setup progress",
         "sources": "Retest, install, filter and remove sources in an offline catalog",
         "devices": "Edit and add readers and compare the complete saved profiles",
@@ -1147,6 +1267,9 @@ def main():
     binary = Path(json.loads(metadata)["target_directory"]) / "debug/mangapoint-gpui"
     output = Path(tempfile.mkdtemp(prefix="mangapoint-screens-"))
     print(f"Captures in {output}", flush=True)
+    if args.scenario == "dock":
+        dock_scales(binary, output)
+        return
     with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
         with private_display(Path(runtime), output, args.size) as env:
             if args.compare:
