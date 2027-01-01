@@ -1,7 +1,28 @@
 //! Navigation and the chapter overview share the editor's bounded thumbnail
 //! cache. The overview scrolls independently of the narrow thumbnail rail.
 use super::*;
+use gpui_component::FocusTrapElement;
 use std::time::Duration;
+
+fn missing_thumb(i: usize) -> Div {
+    col()
+        .debug_selector(move || format!("failed-thumbnail-{}", i + 1))
+        .relative()
+        .size_full()
+        .bg(white())
+        .text_color(rgb(INK))
+        .text_size(px(11.31))
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .child(format!("Page {}", i + 1)),
+        )
+        .child(icon("image", 0x207ebe, 16.))
+}
 
 impl Point {
     fn go_by(&mut self, delta: f32) {
@@ -21,6 +42,7 @@ impl Point {
         let count = self.ui.count;
         let field = row()
             .id("jump-field")
+            .aria_label("Go to page")
             .gap_0()
             .debug_selector(|| "page-jump".into())
             .bg(rgb(SUB))
@@ -29,7 +51,17 @@ impl Point {
             .h(px(35.))
             .w(px(72.))
             .rounded(px(13.))
-            .when_some(ed.jump.as_ref(), |el, f| {
+            .when(count == 0, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "page-jump-zero".into())
+                        .flex_1()
+                        .text_center()
+                        .text_color(rgb(INK))
+                        .child("0"),
+                )
+            })
+            .when_some(ed.jump.as_ref().filter(|_| count != 0), |el, f| {
                 el.child(
                     div().flex_1().min_w_0().h(px(30.)).child(
                         Input::new(f)
@@ -88,8 +120,25 @@ impl Point {
         let (w, h) = if large { (88., 146.) } else { (56., 91.) };
         let active = self.ui.page == i;
         let hidden = self.ui.editor.overview && !large;
+        let ed = &self.ui.editor;
+        let missing = ed.original.as_ref().is_some_and(|strip| strip.failed(i));
+        let image = ed
+            .original
+            .as_ref()
+            .and_then(|strip| strip.full.get(&i))
+            .or_else(|| ed.thumbs.get(&i));
         col()
             .id((if large { "grid-thumb" } else { "preview-thumb" }, i))
+            .role(Role::Button)
+            .aria_label(if missing {
+                format!("Retry page {}", i + 1)
+            } else {
+                format!("Open page {}", i + 1)
+            })
+            .when(missing, |el| el.tooltip(tip("Retry preview")))
+            .aria_selected(active)
+            .tab_index(0)
+            .focus_visible(button::focus_outline)
             .debug_selector(move || {
                 if hidden {
                     format!("rail-thumb-{}", i + 1)
@@ -131,21 +180,15 @@ impl Point {
                     .bg(rgb(THIRD))
                     .when(!large, |e| e.rounded(px(3.)))
                     .overflow_hidden()
-                    .when_some(
-                        self.ui
-                            .editor
-                            .original
-                            .as_ref()
-                            .and_then(|strip| strip.full.get(&i))
-                            .or_else(|| self.ui.editor.thumbs.get(&i)),
-                        |a, thumb| {
-                            a.bg(white()).child(
-                                img(thumb.clone())
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                        },
-                    ),
+                    .when(missing, |el| el.child(missing_thumb(i)))
+                    .when_some(image.filter(|_| !missing), |a, thumb| {
+                        a.bg(white()).child(
+                            img(thumb.clone())
+                                .size_full()
+                                .object_fit(ObjectFit::Contain)
+                                .with_fallback(move || missing_thumb(i).into_any_element()),
+                        )
+                    }),
             )
             .child(if large {
                 format!("Page {}", i + 1)
@@ -153,7 +196,14 @@ impl Point {
                 (i + 1).to_string()
             })
             .on_click(cx.listener(move |s, _, _, cx| {
-                s.jump_preview(i);
+                if missing {
+                    // A replacement may have a different aspect ratio.
+                    // Relist off-thread and return to this page.
+                    s.reset_preview();
+                    s.ui.editor.retry_page = Some(i);
+                } else {
+                    s.jump_preview(i);
+                }
                 cx.notify()
             }))
     }
@@ -179,6 +229,7 @@ impl Point {
             s.ui.editor.overview = true;
         })
         .debug_selector(|| "preview-overview".into())
+        .tooltip(tip("See every page of the chapter at once"))
         .w_full()
         .px(px(4.))
         .h(px(34.))
@@ -217,7 +268,7 @@ impl Point {
                 )
             })
     }
-    pub fn editor_overview(&self, cx: &Context<Self>) -> Option<Div> {
+    pub fn editor_overview(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let ed = &self.ui.editor;
         if !ed.overview {
             return None;
@@ -244,6 +295,8 @@ impl Point {
             s.close_overview();
         })
         .debug_selector(|| "overview-close".into())
+        .aria_label("Close")
+        .tooltip(tip("Close"))
         .child(icon("x", INK, 16.));
         let grid = div()
             .relative()
@@ -300,12 +353,17 @@ impl Point {
                 s.close_overview();
                 cx.notify()
             }));
+        let (index, scope) = self.dialogs.mount(cx);
         let host = div()
             .absolute()
             .inset_0()
             .flex()
             .items_center()
-            .justify_center();
+            .justify_center()
+            .tab_group()
+            .focus_trap(("overview", index), &scope)
+            .role(Role::Dialog)
+            .aria_label("Chapter page overview");
         if self.settings.animations == library::Animations::Snappy {
             return Some(host.child(backdrop).child(panel));
         }
@@ -335,7 +393,10 @@ impl Point {
 
     pub(super) fn comparison_header(&self) -> Div {
         let ed = &self.ui.editor;
-        let (w, h) = self.ui.dimensions.unwrap_or_default();
+        let (w, h) = self.ui.dimensions.unwrap_or_else(|| {
+            let device = self.settings.device_profile();
+            (device.width, device.height)
+        });
         let caption = || {
             div()
                 .flex_1()
@@ -362,7 +423,7 @@ impl Point {
             .top_0()
             .w_full()
             .items_start()
-            .gap(px(2. * PAD + PAD))
+            .gap(px(PAD))
             .h(px(if compare { 36. } else { 62. }))
             .pt(px(if compare { 12. } else { 38. }))
             .px(px(PAD))
@@ -371,8 +432,18 @@ impl Point {
                 linear_color_stop(rgb(BG), 0.78),
                 linear_color_stop(rgba(BG << 8), 1.),
             ))
-            .when(compare, |el| el.child(caption().child(note)))
-            .child(caption().child(format!("Reader result · {w} × {h}")))
+            .when(compare, |el| {
+                el.child(
+                    caption()
+                        .debug_selector(|| "source-title".into())
+                        .child(note),
+                )
+            })
+            .child(
+                caption()
+                    .debug_selector(|| "reader-title".into())
+                    .child(format!("Reader result · {w} × {h}")),
+            )
     }
     pub(super) fn compare_toggle(&self, cx: &Context<Self>) -> Div {
         let on = self.ui.compare;
@@ -381,6 +452,8 @@ impl Point {
             s.ui.editor.work = None;
         })
         .debug_selector(|| "preview-compare".into())
+        .aria_selected(on)
+        .tooltip(tip("Show the downloaded artwork beside each reader page"))
         .w(px(84.))
         .px_0()
         .h(px(24.))

@@ -43,6 +43,7 @@ struct PageImages {
 pub(super) struct Editor {
     pub(super) sheet: Option<Arc<preview::Sheet>>,
     original: Option<original::Strip>,
+    retry_page: Option<usize>,
     chapter: String,
     pages: BTreeMap<usize, PageImages>,
     artwork: BTreeMap<Art, (Arc<Image>, f32)>,
@@ -86,6 +87,7 @@ impl Editor {
     }
     pub(super) fn clear(&mut self) {
         self.sheet = None;
+        self.retry_page = None;
         if let Some(strip) = self.original.take() {
             self.retired.extend(strip.full.into_values());
         }
@@ -379,6 +381,18 @@ impl Point {
         if narrow && self.ui.tab != 0 {
             return;
         }
+        ed.grid_width = (w - 64.).min(1100.);
+        ed.columns = ((ed.grid_width - 38. + 12.) / 124.).floor().max(1.) as usize;
+        if n == 0 {
+            if ed.original.is_none()
+                && self.ui.preview_error.is_none()
+                && device_profiles::is_original(&self.settings.device)
+                && self.settings.animations == library::Animations::Clean
+            {
+                window.request_animation_frame();
+            }
+            return;
+        }
         if self.ui.editor.original.is_some() {
             self.layout_originals(content, area);
         } else if let Some((width, height)) = self.ui.dimensions {
@@ -454,8 +468,6 @@ impl Point {
             }
         }
         ed.rail_items = visible(-f32::from(ed.rail.offset().y), area, THUMB, n);
-        ed.grid_width = (w - 64.).min(1100.);
-        ed.columns = ((ed.grid_width - 38. + 12.) / 124.).floor().max(1.) as usize;
         ed.small = if ed.overview {
             let range = visible(
                 -f32::from(ed.grid.offset().y),
@@ -686,26 +698,37 @@ impl Point {
         let content = middle - 2. - RAIL;
         let original = device_profiles::is_original(&self.settings.device);
         let mut main = col().relative().flex_1().min_w_0().gap_0();
-        if let Some(error) = &self.ui.preview_error {
-            main = main
-                .child(error.clone())
-                .child(button(cx, "Retry preview", false, |s, _| s.reset_preview()));
-        } else if let Some(strip) = &ed.original {
+        if let Some(strip) = &ed.original {
             main = main.bg(black()).child(strip.pages(ed, content));
         } else if count == 0 {
-            main = main.child(
-                div()
-                    .mt(px(48.))
-                    .text_center()
-                    .text_color(rgb(MUTED))
-                    .child(if original {
-                        "Opening the pages…"
-                    } else if self.export_keys.is_empty() {
-                        "Select chapters to preview"
-                    } else {
-                        "Rendering preview…"
-                    }),
-            );
+            if self.ui.preview_error.is_none() {
+                if original {
+                    main = main.bg(black()).child(
+                        col()
+                            .w_full()
+                            .items_center()
+                            .py(px(24.))
+                            .gap_1()
+                            .text_color(rgb(MUTED))
+                            .child(illustrations::loader(self.sprite_time(), 120.))
+                            .child("Opening the pages…"),
+                    );
+                } else {
+                    main = main.child(
+                        row()
+                            .mx(px(PAD))
+                            .mt(px(if self.ui.compare { 36. } else { 62. }))
+                            .justify_center()
+                            .min_h(px(120.))
+                            .border_1()
+                            .border_color(rgb(THIRD))
+                            .bg(rgb(DARK))
+                            .text_color(rgb(MUTED))
+                            .text_size(px(12.325))
+                            .child("Preparing the chapter…"),
+                    );
+                }
+            }
         } else {
             let mut pages = div()
                 .relative()
@@ -748,6 +771,38 @@ impl Point {
             .rounded(px(12.))
             .overflow_hidden()
             .child(self.editor_toolbar(narrow, cx))
+            .when_some(self.ui.preview_error.as_ref(), |el, error| {
+                // Keep the warning above the entire editor body. In the
+                // scrolling pane the fixed comparison controls cover it.
+                el.child(
+                    div()
+                        .id("editor-warning")
+                        .debug_selector(|| "editor-warning".into())
+                        .role(Role::Button)
+                        .aria_label(format!("{error} Retry preview"))
+                        .tooltip(tip("Retry preview"))
+                        .tab_index(0)
+                        .focus_visible(button::focus_outline)
+                        .flex_none()
+                        .w_full()
+                        .my(px(10.))
+                        .rounded(px(13.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .border_1()
+                        .border_color(rgba(0xf0787866))
+                        .bg(rgba(0xf078781a))
+                        .text_color(rgb(0xf07878))
+                        .text_size(px(12.47))
+                        .line_height(px(15.))
+                        .cursor_pointer()
+                        .child(error.clone())
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.reset_preview();
+                            cx.notify()
+                        })),
+                )
+            })
             .child(
                 row()
                     .min_h_0()

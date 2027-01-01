@@ -11,12 +11,16 @@ pub(super) struct Strip {
 }
 
 impl Strip {
+    pub(super) fn failed(&self, i: usize) -> bool {
+        self.failed.contains(&i) || (!self.full.contains_key(&i) && self.failed_thumbs.contains(&i))
+    }
+
     fn page(&self, y: f32, width: f32) -> usize {
         self.listing
             .edges
             .partition_point(|&e| e * width <= y)
             .saturating_sub(1)
-            .min(self.listing.edges.len() - 2)
+            .min(self.listing.edges.len().saturating_sub(2))
     }
 
     pub(super) fn pages(&self, ed: &Editor, available: f32) -> Div {
@@ -82,7 +86,13 @@ impl Strip {
 impl Point {
     pub(in crate::workspace) fn start_originals(&mut self, listing: preview::Originals) {
         self.ui.count = listing.edges.len() - 1;
-        self.ui.page = 0;
+        self.ui.page = self
+            .ui
+            .editor
+            .retry_page
+            .take()
+            .unwrap_or_default()
+            .min(self.ui.count.saturating_sub(1));
         self.ui.editor.follow = true;
         self.ui.editor.rows.set_offset(point(px(0.), px(0.)));
         self.ui.editor.rail.set_offset(point(px(0.), px(0.)));

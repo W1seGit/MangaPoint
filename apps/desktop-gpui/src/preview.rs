@@ -190,7 +190,6 @@ impl Cache {
             crate::service::measure_pages(&files, cancelled)
         };
         ensure!(!cancelled(), "Preview cancelled");
-        ensure!(edges.len() > 1, "No saved pages in this chapter.");
         Ok(Originals { files, edges })
     }
 
@@ -213,7 +212,10 @@ impl Cache {
         let fingerprint = if sample {
             "sample".into()
         } else {
-            ensure!(!files.is_empty(), "No saved pages in this chapter.");
+            ensure!(
+                !files.is_empty(),
+                "This chapter has no saved pages. Download it again."
+            );
             fingerprint_of(&stamp_files(files).map_err(anyhow::Error::msg)?)
         };
         let shape = shape_options(&opts);

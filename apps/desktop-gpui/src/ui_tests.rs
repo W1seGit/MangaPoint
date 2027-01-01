@@ -2940,6 +2940,88 @@ fn conversion_groups_change_the_output_and_survive_a_panel_switch(cx: &mut TestA
 }
 
 #[gpui::test]
+fn editor_missing_files_keep_the_error_visible_and_zero_the_page_number(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let hidden = dir.path().join("hold");
+    let path = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            let path = s.pages[0].parent().unwrap().to_path_buf();
+            std::fs::rename(&path, &hidden).unwrap();
+            s.export_only(s.book.clone());
+            cx.notify();
+            path
+        })
+    });
+    cx.run_until_parked();
+    advance_frame(cx, 160);
+    let message = cx
+        .debug_bounds("editor-warning")
+        .expect("missing files banner");
+    let jump = cx.debug_bounds("page-jump-zero").expect("no current page");
+    let rail = cx.debug_bounds("thumbnail-rail").unwrap();
+    assert_eq!(message.size.height, px(37.));
+    assert!(message.top() > jump.bottom() && message.bottom() < rail.top());
+    std::fs::rename(&hidden, &path).unwrap();
+    click(cx, "editor-warning");
+    advance_frame(cx, 160);
+    assert!(cx.debug_bounds("editor-warning").is_none());
+    assert!(cx.debug_bounds("page-jump-zero").is_none());
+    assert!(cx.update(|_, cx| view.read(cx).preview.is_some()));
+    std::fs::rename(&path, &hidden).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.settings.device = device_profiles::PHONE_ORIGINAL_ID.into();
+            s.reset_preview();
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    advance_frame(cx, 160);
+    assert!(cx.debug_bounds("editor-warning").is_none());
+    assert!(cx.debug_bounds("page-jump-zero").is_some());
+    assert!(cx.debug_bounds("editor-pages").is_some());
+    assert!(cx.debug_bounds("thumb-1").is_none());
+}
+
+#[gpui::test]
+fn export_overview_traps_focus_and_accepts_a_page_without_leaving_the_editor(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.export_only(s.book.clone());
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    advance_frame(cx, 220);
+    for (pane, page) in [
+        ("source-title", "source-art-1"),
+        ("reader-title", "result-page-1"),
+    ] {
+        let x = cx.debug_bounds(pane).expect("comparison title").center().x;
+        let content = cx.debug_bounds(page).unwrap();
+        assert!((x - content.center().x).abs() <= px(1.));
+    }
+    click(cx, "preview-overview");
+    press_keys(cx, "ctrl-k");
+    assert!(cx.debug_bounds("overview-panel").is_some());
+    press_keys(cx, "tab tab tab enter");
+    assert!(cx.debug_bounds("overview-panel").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).ui.page), 1);
+    click(cx, "preview-overview");
+    press_keys(cx, "escape");
+    assert!(cx.debug_bounds("overview-panel").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Export);
+}
+
+#[gpui::test]
 fn export_preview_navigation_and_comparison(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = app(cx);
@@ -4692,6 +4774,24 @@ fn original_preview_recovers_after_a_bad_page_and_evicts_distant_assets(cx: &mut
                 "retained {full} full pages and {thumbs} thumbnails"
             );
         });
+        if i == 126 {
+            assert!(cx.debug_bounds("failed-thumbnail-126").is_some());
+            cx.update(|_, cx| {
+                let state = view.read(cx);
+                let files = library::LibraryFiles::new(dir.path().to_owned());
+                let restored = files.page_path(&state.book, &state.chapter, 125);
+                std::fs::copy(files.page_path(&state.book, &state.chapter, 0), restored).unwrap();
+            });
+            click(cx, "thumb-126");
+            advance_frame(cx, 250);
+            assert!(cx.debug_bounds("failed-thumbnail-126").is_none());
+            assert!(cx.debug_bounds("original-page-126").is_some());
+            cx.update(|_, cx| {
+                let state = view.read(cx);
+                assert_eq!(state.ui.page, 125);
+                assert!(state.preview.is_some());
+            });
+        }
     }
     assert!(cx.debug_bounds("original-page-291").is_none());
     assert!(cx.debug_bounds("thumb-291").is_none());
