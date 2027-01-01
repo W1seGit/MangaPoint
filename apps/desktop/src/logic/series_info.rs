@@ -80,6 +80,17 @@ pub fn series_info_from(
 /// list at once, so a long one takes a while.
 pub const LONG_SERIES: usize = 500;
 
+/// The hint below the chapter table lists up to twelve gaps.
+pub fn missing_chapter_hint(merged: &[search::MergedChapter]) -> String {
+    let missing = search::merge::first_missing_numbers(merged, 13);
+    if missing.is_empty() {
+        return String::new();
+    }
+    let first: Vec<_> = missing.iter().take(12).map(u32::to_string).collect();
+    let more = if missing.len() > 12 { " …" } else { "" };
+    format!(" Not available from any source: {}{more}.", first.join(", "))
+}
+
 /// What to say while the chapters of a long series load, when how many it has
 /// is known; nothing for a short series or when the count is not known.
 pub fn long_series_note(chapters: Option<usize>) -> Option<String> {

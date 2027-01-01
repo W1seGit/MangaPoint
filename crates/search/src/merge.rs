@@ -35,6 +35,10 @@ pub struct MergedChapter {
 pub fn merge_chapters(members: &[Vec<Chapter>]) -> Vec<MergedChapter> {
     let mut numbered: Vec<MergedChapter> = Vec::new();
     let mut unnumbered: Vec<MergedChapter> = Vec::new();
+    // A long series can have tens of thousands of records. Search only
+    // nearby numbers. Nonnegative finite floats have the same order as
+    // their unsigned bits, with -0 normalized to +0 for the index.
+    let mut index = std::collections::BTreeMap::<u64, usize>::new();
 
     for (member, chapters) in members.iter().enumerate() {
         for ch in chapters {
@@ -53,30 +57,37 @@ pub fn merge_chapters(members: &[Vec<Chapter>]) -> Vec<MergedChapter> {
                 });
                 continue;
             }
-            match numbered.iter_mut().find(|m| {
-                m.number
-                    .is_some_and(|n| (n - ch.chapter_number).abs() < SAME_NUMBER)
-            }) {
-                Some(existing) => {
-                    // A source lists a number once; ignore a repeat from the same source.
-                    if !existing.options.iter().any(|o| o.member == member) {
-                        existing.options.push(option);
+            let n = ch.chapter_number;
+            if n.is_finite() {
+                let low = (n - SAME_NUMBER).max(0.).to_bits();
+                let high = (n + SAME_NUMBER).to_bits();
+                // A number can be close to two distinct chapters. Preserve
+                // the first match in source order and the original strict
+                // tolerance at the edges.
+                let found = index
+                    .range(low..=high)
+                    .filter(|(&bits, _)| (f64::from_bits(bits) - n).abs() < SAME_NUMBER)
+                    .map(|(_, &i)| i)
+                    .min();
+                if let Some(i) = found {
+                    let existing = &mut numbered[i].options;
+                    // Members arrive in priority order. A repeat from this
+                    // source, if any, is always the last option.
+                    if existing.last().is_none_or(|o| o.member != member) {
+                        existing.push(option);
                     }
+                    continue;
                 }
-                None => numbered.push(MergedChapter {
-                    number: Some(ch.chapter_number),
-                    name: ch.name.clone(),
-                    options: vec![option],
-                }),
+                index.insert(n.abs().to_bits(), numbered.len());
             }
+            numbered.push(MergedChapter {
+                number: Some(n),
+                name: ch.name.clone(),
+                options: vec![option],
+            });
         }
     }
     numbered.sort_by(|a, b| a.number.unwrap_or(0.0).total_cmp(&b.number.unwrap_or(0.0)));
-    for m in &mut numbered {
-        m.options.sort_by_key(|o| o.member);
-        // The best source's name is the display name.
-        m.name = m.options[0].name.clone();
-    }
     numbered.extend(unnumbered);
     numbered
 }
@@ -85,6 +96,12 @@ pub fn merge_chapters(members: &[Vec<Chapter>]) -> Vec<MergedChapter> {
 /// 56 and 58 exist. Fractional chapters (56.5) are ignored, since they are
 /// extras rather than gaps.
 pub fn missing_numbers(merged: &[MergedChapter]) -> Vec<u32> {
+    first_missing_numbers(merged, usize::MAX)
+}
+
+/// Stop as soon as the preview is full. A special chapter with a very large
+/// number must not allocate every intervening integer just to show a hint.
+pub fn first_missing_numbers(merged: &[MergedChapter], limit: usize) -> Vec<u32> {
     let mut have: Vec<u32> = merged
         .iter()
         .filter_map(|m| m.number)
@@ -93,11 +110,9 @@ pub fn missing_numbers(merged: &[MergedChapter]) -> Vec<u32> {
         .collect();
     have.sort_unstable();
     have.dedup();
-    let (Some(&first), Some(&last)) = (have.first(), have.last()) else {
-        return Vec::new();
-    };
-    (first..=last)
-        .filter(|n| have.binary_search(n).is_err())
+    have.windows(2)
+        .flat_map(|pair| pair[0] + 1..pair[1])
+        .take(limit)
         .collect()
 }
 
@@ -197,6 +212,47 @@ mod tests {
         assert!(missing_numbers(&[]).is_empty());
         // Starting at chapter 10 is not "chapters 1-9 missing".
         assert!(missing_numbers(&merge_chapters(&[vec![ch(1, 10.0), ch(2, 11.0)]])).is_empty());
+    }
+
+    #[test]
+    fn nearby_numbers_use_the_first_seen_match_including_boundary_cases() {
+        // 1.0004 is within tolerance of both. The first source listed
+        // 1.0008 first, even though sorting will put it second.
+        let merged = merge_chapters(&[
+            vec![ch(1, 1.0008), ch(2, 1.), ch(3, -0.0), ch(4, SAME_NUMBER)],
+            vec![ch(5, 1.0004), ch(6, 0.0), ch(7, 1.0006)],
+        ]);
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0].options[1].chapter_id, 6);
+        assert_eq!(merged[1].number, Some(SAME_NUMBER));
+        assert_eq!(merged[2].options.len(), 1);
+        assert_eq!(merged[3].options[1].chapter_id, 5);
+        assert_eq!(merged[3].options.len(), 2);
+    }
+
+    #[test]
+    fn merging_a_long_series_preserves_sorted_order_and_alternatives() {
+        let chapters = (1..=12_000).rev().map(|n| ch(n, n as f64)).collect();
+        let also = (1..=12_000)
+            .step_by(2)
+            .map(|n| ch(n + 20_000, n as f64))
+            .collect();
+        let sources = [chapters, also];
+        let now = std::time::Instant::now();
+        let merged = merge_chapters(&sources);
+        eprintln!("Merging 18,000 records took {:?}", now.elapsed());
+        assert_eq!(merged.len(), 12_000);
+        for (i, chapter) in merged.iter().enumerate() {
+            assert_eq!(chapter.options[0].chapter_id, i as i64 + 1);
+            assert_eq!(chapter.options.len(), if i % 2 == 0 { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn gap_preview_stops_after_the_requested_count_even_for_a_huge_number() {
+        let merged = merge_chapters(&[vec![ch(1, 2.), ch(2, 4.), ch(3, 400_000_001.)]]);
+        assert_eq!(first_missing_numbers(&merged, 4), [3, 5, 6, 7]);
+        assert!(first_missing_numbers(&merged, 0).is_empty());
     }
 
     #[test]

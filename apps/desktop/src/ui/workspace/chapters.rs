@@ -10,7 +10,6 @@ use crate::ui::widgets::{Chip, EmptyState, Icon, Loading, ProgressBar};
 use crate::ui::work::{ask_download, downloaded_keys, merged_key, open_export, retry_batch};
 use dioxus::prelude::*;
 use pipeline::SourceChoice;
-use search::missing_numbers;
 
 /// How far the download of this series has got. It is a part of its own, so
 /// the progress coming in redraws only this, not the list of chapters.
@@ -164,7 +163,7 @@ pub fn ChaptersTab() -> Element {
     let queued = |key: &str| !have.contains(key) && view.states.contains_key(key);
     let total = loaded.merged.len();
     let numbers: Vec<Option<f64>> = loaded.merged.iter().map(|m| m.number).collect();
-    let missing = missing_numbers(&loaded.merged);
+    let missing_text = logic::missing_chapter_hint(&loaded.merged);
     let (filter, (sort_key, sort_desc)) = {
         let t = state.table.read();
         (t.filter.clone(), t.sort)
@@ -262,15 +261,6 @@ pub fn ChaptersTab() -> Element {
     };
     let current_sort = (sort_key, sort_desc);
     let numbers_range = numbers.clone();
-    let missing_text = {
-        let first: Vec<String> = missing.iter().take(12).map(|n| n.to_string()).collect();
-        format!(
-            "{}{}",
-            first.join(", "),
-            if missing.len() > 12 { " …" } else { "" }
-        )
-    };
-
     // The chapters the reader has read to the end.
     let read_keys: std::collections::HashSet<String> = state
         .library
@@ -432,7 +422,7 @@ pub fn ChaptersTab() -> Element {
         }
         p { class: "muted small", style: "margin: 8px 0 0",
             "Showing {order.len()} of {total} chapters. Click a heading to sort, a row to tick it. Hover a source count to see which sources have the chapter."
-            if !missing.is_empty() { " Not available from any source: {missing_text}." }
+            "{missing_text}"
         }
 
         if picked > 0 {
