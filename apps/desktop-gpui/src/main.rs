@@ -64,6 +64,8 @@ mod transfers;
 mod ui_tests;
 mod updates;
 mod views;
+#[cfg(target_os = "linux")]
+mod wheel;
 mod workspace;
 use async_channel::{Receiver, Sender};
 use gpui::{prelude::*, *};
@@ -96,6 +98,8 @@ fn quantity(n: usize, name: &str) -> String {
 }
 
 struct Point {
+    #[cfg(target_os = "linux")]
+    wheel: wheel::Wheel,
     updates: updates::State,
     preferences: preferences::Panel,
     setup: setup::Setup,
@@ -370,6 +374,8 @@ impl Point {
             .detach();
         }
         Self {
+            #[cfg(target_os = "linux")]
+            wheel: Default::default(),
             updates: Default::default(),
             preferences: Default::default(),
             setup: setup::Setup::new(settings.setup_step),

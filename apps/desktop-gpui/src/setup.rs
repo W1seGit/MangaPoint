@@ -370,7 +370,6 @@ impl Point {
             } else {
                 4.
             }))
-            .when(cfg!(target_os = "linux"), |e| e.line_height(px(46.3)))
             .children(self.offers.iter().map(|offer| self.setup_offer(offer, cx)));
         let bar = gpui_component::scroll::Scrollbar::vertical(scroll).id("setup-scrollbar");
         body.child(

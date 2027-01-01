@@ -251,7 +251,7 @@ impl Point {
                     .size_full()
                     .track_scroll(&ed.rail)
                     .overflow_y_scroll()
-                    .line_height(px(46.3))
+                    .when(!cfg!(target_os = "linux"), |e| e.line_height(px(46.3)))
                     .child(rail),
             )
             .child(div().absolute().inset_0().child(styled_scrollbar(

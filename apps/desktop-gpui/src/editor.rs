@@ -851,7 +851,6 @@ impl Point {
                         .overflow_y_scroll()
                         .flex_1()
                         .min_h_0()
-                        .when(cfg!(target_os = "linux"), |e| e.line_height(px(46.3)))
                         .child(pages.line_height(relative(1.5))),
                 )
                 .child(div().absolute().inset_0().child(styled_scrollbar(

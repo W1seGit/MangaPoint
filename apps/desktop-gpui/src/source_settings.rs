@@ -586,7 +586,6 @@ impl Point {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&scroll)
-                            .when(cfg!(target_os = "linux"), |el| el.line_height(px(46.3)))
                             .pr(px(if scroll.max_offset().y > px(0.) {
                                 16.
                             } else {

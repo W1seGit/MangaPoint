@@ -3327,6 +3327,58 @@ fn reader_refreshes_changed_pages_and_handles_removed_chapters(cx: &mut TestAppC
     assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Book);
 }
 
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn linux_wheel_matches_the_reader_and_preview_without_rescaling_trackpads(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(720.)));
+    let test_scroll = |cx: &mut VisualTestContext, id: &'static str, first: f32, both: f32| {
+        let position = gpui::point(px(791.), px(560.));
+        let origin = cx.debug_bounds(id).unwrap().top();
+        let mut scroll = |delta| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            origin - cx.debug_bounds(id).unwrap().top()
+        };
+        let notch = gpui::ScrollDelta::Lines(gpui::point(0., -3.));
+        assert_eq!(scroll(notch), px(first), "{id} single notch");
+        assert_eq!(scroll(notch), px(both), "{id} consecutive notches");
+        let pixels = gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(21.)));
+        assert_eq!(scroll(pixels), px(both - 21.), "{id} trackpad");
+    };
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            for n in 0..120 {
+                s.db.add_saved(&format!("Book {n}"), vec![], &s.settings.conversion, n);
+            }
+            s.go(Page::Library);
+            cx.notify();
+        })
+    });
+    advance_frame(cx, 220);
+    test_scroll(cx, "poster-119", 120., 240.);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    advance_frame(cx, 220);
+    test_scroll(cx, "result-page-1", 139., 279.);
+    cx.simulate_resize(gpui::size(px(1440.), px(1080.)));
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.pages = s.pages.iter().cycle().take(30).cloned().collect();
+            open_sample(s);
+            cx.notify();
+        })
+    });
+    advance_frame(cx, 220);
+    test_scroll(cx, "reader-page-1", 157., 315.);
+}
+
 #[gpui::test]
 fn reader_scrollbar_seeks_in_the_virtual_strip(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

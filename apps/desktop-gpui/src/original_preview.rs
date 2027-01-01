@@ -74,7 +74,6 @@ impl Strip {
                     .size_full()
                     .track_scroll(&ed.rows)
                     .overflow_scroll()
-                    .when(cfg!(target_os = "linux"), |e| e.line_height(px(46.3)))
                     .child(pages),
             )
             .child(div().absolute().inset_0().child(styled_scrollbar(

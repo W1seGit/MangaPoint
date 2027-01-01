@@ -1508,7 +1508,10 @@ impl Point {
             .w(px(l.width))
             .h(px(l.height))
             .overflow_hidden()
-            .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|s, e: &ScrollEvent, _window, cx| {
+                #[cfg(target_os = "linux")]
+                let delta = s.wheel.pixels(e, _window, cx);
+                #[cfg(not(target_os = "linux"))]
                 let delta = e.delta.pixel_delta(px(60.));
                 let y = f32::from(delta.y);
                 if e.modifiers.control {
@@ -1541,6 +1544,7 @@ impl Point {
             let entity = cx.weak_entity();
             stage = stage.child(
                 img(path.clone())
+                    .debug_selector(move || format!("reader-page-{}", i + 1))
                     .absolute()
                     .top(px(top))
                     .left(px(((l.width - l.column) / 2. + l.pan).round()))

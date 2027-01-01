@@ -330,6 +330,13 @@ impl Render for Point {
             content
         };
         self.dialogs.sync(window, cx);
+        // The reading stage handles wheel notches itself so it can interpolate
+        // them while preserving one-to-one touch and trackpad motion.
+        #[cfg(target_os = "linux")]
+        let content = content.when(
+            self.page != Reader || self.ui.reader_options || self.ui.reader_chapters,
+            |el| el.child(self.wheel.listener()),
+        );
         content.capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
             let escape = e.keystroke.key == "escape";
             if s.close_prompt.is_some() {
