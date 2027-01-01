@@ -37,6 +37,7 @@ pub(crate) fn segment(
 ) -> Button {
     button_base(cx, id, active, action)
         .effect(Effect::Segment(active))
+        .aria_toggled(active.into())
         .debug_selector(move || id.into())
         .h(px(29.))
         .gap(px(6.))

@@ -289,18 +289,167 @@ impl Point {
 }
 impl Render for Point {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.dialogs.begin();
         let content = self
             .render_page(window, cx)
             .children(self.toast_host(window, cx))
             .children(self.import_dialog(window, cx));
-        if let Some(dialog) = self
+        let content = if let Some(dialog) = self
             .close_dialog(cx)
             .or_else(|| self.drive_confirmation(cx))
             .or_else(|| self.update_dialog(window, cx))
         {
-            return div().relative().size_full().child(content).child(dialog);
-        }
-        content
+            div().relative().size_full().child(content).child(dialog)
+        } else {
+            content
+        };
+        self.dialogs.sync(window, cx);
+        content.capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+            let escape = e.keystroke.key == "escape";
+            if s.close_prompt.is_some() {
+                if escape {
+                    s.close_prompt = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                return;
+            }
+            if s.delivery.changed.is_some() {
+                if escape {
+                    s.delivery.changed = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                return;
+            }
+            if s.update_open() {
+                if escape {
+                    s.dismiss_update();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                return;
+            }
+            if s.setup.active() || matches!(s.boot, BootState::Failed(_)) {
+                return;
+            }
+            if s.page == Export && s.picking_series() {
+                if escape {
+                    s.close_picker();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                return;
+            }
+            if s.page == Export
+                && e.keystroke.key == "escape"
+                && (s.close_zoom(window, cx)
+                    || s.close_drive_menu()
+                    || s.close_preset_prompt()
+                    || s.close_overview())
+            {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if s.page == Settings
+                && (s.firmware_key(&e.keystroke.key, cx.background_executor().now())
+                    || e.keystroke.key == "escape" && s.close_reader_dialog(window, cx))
+            {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if s.manager.showing() {
+                if s.source_key(&e.keystroke.key, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                return;
+            }
+            if s.review.active() {
+                if s.review
+                    .choice_key(&e.keystroke.key, cx.background_executor().now())
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if e.keystroke.key == "escape" {
+                    if !s.review.dismiss_picker(cx) {
+                        s.close_import();
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                return;
+            }
+            if s.table_key(&e.keystroke, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if s.page == Planner && e.keystroke.key == "escape" {
+                if s.download_prompt.take().is_none() {
+                    s.go(Library);
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if s.page == Tasks && e.keystroke.key == "escape" && s.close_task_dialog() {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if matches!(s.page, Book | Chapters)
+                && s.chapter_source_key(&e.keystroke.key, cx.background_executor().now())
+            {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if matches!(s.page, Book | Chapters) && e.keystroke.key == "escape" && s.shelf.dismiss()
+            {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if matches!(s.page, Book | Chapters) && e.keystroke.key == "escape" {
+                if s.download_prompt.take().is_none() {
+                    s.back_from_series(cx);
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if s.page == Library
+                && s.shelf
+                    .sort_key(&e.keystroke.key, cx.background_executor().now())
+            {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if s.page == Library && e.keystroke.key == "escape" && s.shelf.dismiss() {
+                cx.stop_propagation();
+                cx.notify()
+            }
+            if s.page == Search
+                && (s.search_sort_key(&e.keystroke.key, cx)
+                    || e.keystroke.key == "escape" && s.escape_search(window, cx))
+            {
+                cx.stop_propagation();
+            }
+            if s.page == Reader {
+                s.reader_key(e, window, cx);
+            } else if s.search_shortcut(&e.keystroke, window) {
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
     }
 }
 
@@ -385,141 +534,7 @@ impl Point {
             .bg(rgb(BG))
             .font_family("Inter")
             .text_color(rgb(INK))
-            .text_size(px(14.5))
-            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
-                if s.update_open() && s.close_prompt.is_none() && s.delivery.changed.is_none() {
-                    if e.keystroke.key == "escape" {
-                        s.dismiss_update();
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                if s.delivery.changed.is_some() && e.keystroke.key == "escape" {
-                    s.delivery.changed = None;
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if s.page == Export && s.picking_series() {
-                    if e.keystroke.key == "escape" {
-                        s.close_picker();
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                if s.page == Export
-                    && e.keystroke.key == "escape"
-                    && (s.close_zoom(window, cx)
-                        || s.close_drive_menu()
-                        || s.close_preset_prompt()
-                        || s.close_overview())
-                {
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if s.page == Settings
-                    && (s.firmware_key(&e.keystroke.key, cx.background_executor().now())
-                        || e.keystroke.key == "escape" && s.close_reader_dialog(window, cx))
-                {
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if s.manager.showing() {
-                    if s.source_key(&e.keystroke.key, cx) {
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                    return;
-                }
-                if s.review.active() {
-                    if s.review
-                        .choice_key(&e.keystroke.key, cx.background_executor().now())
-                    {
-                        cx.stop_propagation();
-                        cx.notify();
-                        return;
-                    }
-                    if e.keystroke.key == "escape" {
-                        if !s.review.dismiss_picker(cx) {
-                            s.close_import();
-                        }
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                    return;
-                }
-                if s.table_key(&e.keystroke, window, cx) {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if s.page == Planner && e.keystroke.key == "escape" {
-                    if s.download_prompt.take().is_none() {
-                        s.go(Library);
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if s.page == Tasks && e.keystroke.key == "escape" && s.close_task_dialog() {
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if matches!(s.page, Book | Chapters)
-                    && s.chapter_source_key(&e.keystroke.key, cx.background_executor().now())
-                {
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if matches!(s.page, Book | Chapters)
-                    && e.keystroke.key == "escape"
-                    && s.shelf.dismiss()
-                {
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if matches!(s.page, Book | Chapters) && e.keystroke.key == "escape" {
-                    if s.download_prompt.take().is_none() {
-                        s.back_from_series(cx);
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if s.page == Library
-                    && s.shelf
-                        .sort_key(&e.keystroke.key, cx.background_executor().now())
-                {
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if s.page == Library && e.keystroke.key == "escape" && s.shelf.dismiss() {
-                    cx.stop_propagation();
-                    cx.notify()
-                }
-                if s.page == Search
-                    && (s.search_sort_key(&e.keystroke.key, cx)
-                        || e.keystroke.key == "escape" && s.escape_search(window, cx))
-                {
-                    cx.stop_propagation();
-                }
-                if s.page == Reader {
-                    s.reader_key(e, window, cx);
-                } else if s.search_shortcut(&e.keystroke, window) {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }));
+            .text_size(px(14.5));
         if self.page == Reader {
             return root.child(self.reader(w, h, window, cx));
         }

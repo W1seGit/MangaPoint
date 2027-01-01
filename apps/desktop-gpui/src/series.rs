@@ -659,6 +659,7 @@ impl Point {
         };
         Some(
             self.confirmation(
+                cx,
                 title,
                 message,
                 modal_actions()

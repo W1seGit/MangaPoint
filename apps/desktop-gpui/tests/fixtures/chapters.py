@@ -92,6 +92,17 @@ def exercise(profile, click, type_keys, capture, check, pixels):
     snap("offline-delete")
     type_keys("-k", "Escape")
     snap("offline-keep")
+    if profile.name == "native":
+        # Cross the dialog boundary backwards, then forwards back onto
+        # Keep. Neither global search nor Tab may reach the page behind it.
+        click(1371, 414)
+        time.sleep(0.45)
+        type_keys("-M", "ctrl", "-k", "k", "-m", "ctrl", "-k", "Tab",
+                  "-M", "shift", "-k", "Tab", "-m", "shift", "-k", "Tab")
+        snap("keep-focus", 0.3)
+        type_keys("-k", "Return")
+        snap("keep-keyboard")
+        check([(400, 375, "3b2f2a"), (402, 411, "161210")])
     back()
     visit("empty", count=0)
     check([(291, 370, "3b2f2a"), (636, 428, "3b2f2a")])

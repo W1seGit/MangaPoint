@@ -99,6 +99,7 @@ struct Point {
     preferences: preferences::Panel,
     setup: setup::Setup,
     close_prompt: Option<lifecycle::ClosePrompt>,
+    dialogs: dialogs::FocusLayers,
     review: imports::Review,
     page_focus: FocusHandle,
     focus_page: bool,
@@ -383,6 +384,7 @@ impl Point {
             preset_name,
             presets: Default::default(),
             close_prompt: None,
+            dialogs: Default::default(),
             installed: false,
             boot: BootState::Starting {
                 message: "Preparing…".into(),

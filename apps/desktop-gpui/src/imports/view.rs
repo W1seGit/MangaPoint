@@ -815,6 +815,6 @@ impl Point {
                     cx.notify();
                 }
             }));
-        Some(self.modal_surface(860., panel, None, scrim))
+        Some(self.modal_surface(cx, 860., panel, None, scrim))
     }
 }

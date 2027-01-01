@@ -1765,9 +1765,21 @@ fn download_dialog_applies_the_override_only_to_the_confirmed_batch(cx: &mut Tes
     assert!(cx.update(|_, cx| view.read(cx).settings.ask_download_folder));
     assert_eq!(cx.update(|_, cx| view.read(cx).queue.batches.len()), 1);
     click(cx, "download-picked");
-    click(cx, "download-quality-original");
-    click(cx, "download-dont-ask");
-    click(cx, "confirm-download");
+    // Choose folder, both quality choices, the switch and two actions.
+    let mut stops = Vec::new();
+    for _ in 0..6 {
+        press_keys(cx, "tab");
+        let focus = cx.update(|w, cx| w.focused(cx).unwrap());
+        assert!(
+            in_modal(cx) && !stops.contains(&focus),
+            "missing dialog stop {}",
+            stops.len() + 1
+        );
+        stops.push(focus);
+    }
+    press_keys(cx, "tab tab tab");
+    assert_eq!(cx.update(|w, cx| w.focused(cx).unwrap()), stops[2]);
+    press_keys(cx, "space tab space tab tab enter");
     cx.update(|_, cx| {
         let s = view.read(cx);
         assert!(!s.settings.ask_download_folder);
@@ -5966,4 +5978,70 @@ fn series_toolbar_exports_all_saved_chapters_even_when_one_is_selected(cx: &mut 
         assert_eq!(s.page, Page::Export);
         assert_eq!(s.export_keys.len(), 2);
     });
+}
+
+fn in_modal(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| window.context_stack().iter().any(|c| c.contains("Modal")))
+}
+
+#[gpui::test]
+fn confirmation_keeps_tab_and_shortcuts_inside_and_returns_focus(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            online_series(s, cx);
+            s.tx = tx;
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "delete-picked");
+    assert!(in_modal(cx));
+    press_keys(cx, "/ ctrl-k");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Chapters);
+    assert!(cx.debug_bounds("keep-picked").is_some());
+    press_keys(cx, "tab");
+    let keep = cx.update(|w, cx| w.focused(cx).unwrap());
+    assert!(in_modal(cx));
+    press_keys(cx, "shift-tab");
+    let delete = cx.update(|w, cx| w.focused(cx).unwrap());
+    assert_ne!(keep, delete);
+    assert!(in_modal(cx));
+    press_keys(cx, "tab tab tab");
+    assert_eq!(cx.update(|w, cx| w.focused(cx).unwrap()), keep);
+    press_keys(cx, "enter");
+    assert!(!in_modal(cx));
+    assert!(cx.debug_bounds("keep-picked").is_none());
+    assert!(rx.is_empty());
+    press_keys(cx, "down");
+    assert!(cx.debug_bounds("chapter-cursor").is_some());
+    click(cx, "delete-picked");
+    press_keys(cx, "tab tab escape");
+    assert!(!in_modal(cx));
+    assert!(rx.is_empty());
+}
+
+#[gpui::test]
+fn quit_prompt_is_keyboard_accessible_over_another_confirmation(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            online_series(s, cx);
+            s.downloading = true;
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "delete-picked");
+    press_keys(cx, "tab");
+    let keep = cx.update(|w, cx| w.focused(cx).unwrap());
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("quit-anyway").is_some());
+    press_keys(cx, "tab enter");
+    assert!(cx.debug_bounds("quit-anyway").is_none());
+    assert!(cx.debug_bounds("keep-picked").is_some());
+    assert_eq!(cx.update(|w, cx| w.focused(cx).unwrap()), keep);
+    press_keys(cx, "space");
+    assert!(cx.debug_bounds("keep-picked").is_none());
+    assert!(!cx.update(|_, cx| view.read(cx).flag.is_cancelled()));
 }

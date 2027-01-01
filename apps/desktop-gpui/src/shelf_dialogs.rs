@@ -149,7 +149,7 @@ impl Point {
         } else {
             content.child(files)
         };
-        self.modal(460., content)
+        self.modal(cx, 460., content)
     }
 
     pub fn shelf_dialog(&self, cx: &Context<Self>) -> Option<Div> {
@@ -209,6 +209,7 @@ impl Point {
         };
         Some(
             self.confirmation(
+                cx,
                 heading,
                 detail,
                 modal_actions()

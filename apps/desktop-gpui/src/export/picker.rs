@@ -163,6 +163,6 @@ impl Point {
                     |s, _| s.close_picker(),
                 )),
         );
-        Some(self.modal_with_exit(460., body, exit))
+        Some(self.modal_with_exit(cx, 460., body, exit))
     }
 }

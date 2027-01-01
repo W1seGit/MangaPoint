@@ -335,7 +335,7 @@ impl Point {
                 "Check when MangaPoint starts",
                 Some(tip),
                 None,
-                auto,
+                auto.aria_label("Check automatically"),
             ))
             .child(settings_row("Catalog engine", None, Some(engine), div()))
             .child(settings_row("Your data", None, Some(path), data))
@@ -409,16 +409,14 @@ impl Point {
         match &offer.phase {
             Phase::Idle => row()
                 .gap(px(8.))
-                .child(preferences::switch(
-                    cx,
-                    "update-skip",
-                    offer.skip,
-                    |s, skip| {
+                .child(
+                    preferences::switch(cx, "update-skip", offer.skip, |s, skip| {
                         if let Some(offer) = s.updates.offer.as_mut() {
                             offer.skip = skip;
                         }
-                    },
-                ))
+                    })
+                    .aria_label("Skip this version"),
+                )
                 .child("Skip this version"),
             Phase::Downloading(fraction) => {
                 let percent = (fraction * 100.) as u32;
@@ -524,6 +522,6 @@ impl Point {
         body = body
             .child(self.update_status(offer, cx))
             .child(self.update_actions(offer, cx));
-        Some(self.modal(500., body))
+        Some(self.modal(cx, 500., body))
     }
 }

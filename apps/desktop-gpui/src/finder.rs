@@ -212,6 +212,7 @@ impl Point {
 
     pub fn search_shortcut(&mut self, key: &Keystroke, window: &Window) -> bool {
         if self.page == Reader
+            || self.dialogs.active()
             || self.pending.is_some()
             || self.download_prompt.is_some()
             || self.finder.menu.is_some()

@@ -380,6 +380,11 @@ pub fn switch(
 ) -> Stateful<Div> {
     row()
         .id(id)
+        .role(Role::Switch)
+        .aria_toggled(on.into())
+        .tab_index(0)
+        .focus_visible(button::focus_outline)
+        .rounded_full()
         .debug_selector(move || id.into())
         .cursor_pointer()
         .h(px(26.))
@@ -617,7 +622,7 @@ impl Point {
                 "Ask each time",
                 Some("Show where files go whenever you start a download."),
                 None,
-                ask,
+                ask.aria_label("Ask each time"),
             ))
             .child(settings_row(
                 "Open the downloads folder",
@@ -703,33 +708,12 @@ impl Point {
                 ]
                 .into_iter()
                 .map(|(id, name, original)| {
-                    let on = prompt.original == original;
-                    div()
-                        .id(id)
-                        .debug_selector(move || id.into())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_1()
-                        .h(px(29.))
-                        .cursor_pointer()
-                        .rounded_full()
-                        .when(on, |b| {
-                            b.bg(rgb(INK))
-                                .text_color(rgb(DARK))
-                                .font_weight(FontWeight::SEMIBOLD)
-                        })
-                        .when(!on, |b| {
-                            b.text_color(rgb(0x817f7f))
-                                .hover(|b| b.bg(rgb(THIRD)).text_color(rgb(INK)))
-                        })
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if let Some(prompt) = &mut s.download_prompt {
-                                prompt.original = original;
-                                cx.notify()
-                            }
-                        }))
-                        .child(name)
+                    segment(cx, id, prompt.original == original, move |s, _| {
+                        if let Some(prompt) = &mut s.download_prompt {
+                            prompt.original = original;
+                        }
+                    })
+                    .child(name)
                 }),
             );
         let note = if prompt.original {
@@ -777,10 +761,10 @@ impl Point {
             .child(row().mt(px(14.)).gap(px(8.))
                 .child(switch(cx,"download-dont-ask",prompt.skip,|s,skip| {
                     if let Some(prompt)=&mut s.download_prompt { prompt.skip=skip; }
-                }))
+                }).aria_label("Don't ask again"))
                 .child(div().flex_1().min_w_0().line_height(px(17.)).child("Don't ask again. You can change it in Settings → Files.")))
             .child(actions);
-        Some(self.modal(460., body))
+        Some(self.modal(cx, 460., body))
     }
 }
 

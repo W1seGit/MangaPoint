@@ -497,6 +497,7 @@ impl Point {
                 let pkg = pkg.clone();
                 Some(
                     self.confirmation(
+                        cx,
                         "Remove this source?",
                         format!(
                             "{name} will no longer be searched. You can install it again later."
@@ -608,7 +609,7 @@ impl Point {
                             cx.notify();
                         }
                     }));
-                Some(self.modal_with_exit((w * 0.94).min(820.), body, exit))
+                Some(self.modal_with_exit(cx, (w * 0.94).min(820.), body, exit))
             }
         }
     }

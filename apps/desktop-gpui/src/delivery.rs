@@ -95,6 +95,7 @@ impl Point {
         let expected = now.clone();
         Some(
             self.confirmation(
+                cx,
                 "Is this the same drive?",
                 message,
                 modal_actions()

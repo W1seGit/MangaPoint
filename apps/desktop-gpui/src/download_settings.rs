@@ -47,7 +47,7 @@ impl Point {
                     s.refresh_search_sources();
                 },
             ));
-        self.confirmation(title, message, actions)
+        self.confirmation(cx, title, message, actions)
     }
 
     fn step_limit(&mut self, i: usize, delta: f32) {
@@ -278,20 +278,20 @@ impl Point {
                 "Share chapters between sources",
                 Some(spread_help),
                 None,
-                spread,
+                spread.aria_label("Share chapters between sources"),
             ))
             .child(settings_row(
                 "Race every source",
                 Some(race_help),
                 None,
-                race,
+                race.aria_label("Race every source"),
             ))
             .child(group("Notifications", false))
             .child(settings_row(
                 "Tell me when something finishes",
                 Some(notify_help),
                 None,
-                finish,
+                finish.aria_label("Tell me when something finishes"),
             ))
             .child(group("Saved pages", false))
             .child(settings_row(
@@ -304,7 +304,7 @@ impl Point {
                 "Keep colors (uses more space)",
                 Some(color_help),
                 None,
-                color,
+                color.aria_label("Keep colors (uses more space)"),
             ))
             .child(group("Browser", false))
             .child(self.browser_setting(cx))

@@ -526,6 +526,7 @@ impl Point {
 
     fn setup_browser_prompt(&self, id: &'static str, cx: &Context<Self>) -> Div {
         self.confirmation(
+            cx,
             "Turn on browser support?",
             catalog::browser::ENABLE_PROMPT,
             modal_actions()

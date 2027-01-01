@@ -398,7 +398,7 @@ impl Point {
                 },
             ));
         }
-        Some(self.confirmation(title, body, actions))
+        Some(self.confirmation(cx, title, body, actions))
     }
 }
 
