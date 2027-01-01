@@ -16,6 +16,7 @@ use tracing::{info, warn};
 pub mod wording;
 pub mod drive_identity;
 pub mod export;
+pub mod extensions;
 mod logfile;
 pub mod reader_target;
 pub mod reading;

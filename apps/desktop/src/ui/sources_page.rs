@@ -10,6 +10,7 @@ use crate::state::{now_secs, AppState, Modal, ModalAction};
 use catalog::Source;
 use dioxus::prelude::*;
 use library::Verdict;
+use mangapoint_desktop_core::extensions::{self, host_of, initial_of, lang_name};
 use sources::defaults::EXTENSION_TRUST_WARNING;
 use sources::{check_source, test_many, CheckOptions, InstalledSource, Requires, SourceManager};
 use std::time::Duration;
@@ -136,31 +137,14 @@ fn AddSources(on_close: EventHandler<()>) -> Element {
         let client = state.client()?;
         client.fetch_extensions().await.ok()
     });
-    let query = filter.read().trim().to_lowercase();
     let wanted_lang = store_lang.read().clone();
-    // The languages the stores offer, for the filter.
-    let languages: Vec<String> = match &*available.read() {
+    let (languages, candidates, matching) = match &*available.read() {
         Some(Some(all)) => {
-            let mut langs: Vec<String> = all.iter().filter(|e| !e.is_installed).map(|e| e.lang.clone()).collect();
-            langs.sort();
-            langs.dedup();
-            langs
+            let (indices, total) = extensions::candidates(all, &filter.read(), &wanted_lang, show_nsfw());
+            let items: Vec<_> = indices.into_iter().map(|i| all[i].clone()).collect();
+            (extensions::languages(all), items, total)
         }
-        _ => Vec::new(),
-    };
-    let (candidates, matching): (Vec<catalog::Extension>, usize) = match &*available.read() {
-        Some(Some(all)) => {
-            let found: Vec<&catalog::Extension> = all
-                .iter()
-                .filter(|e| !e.is_installed)
-                .filter(|e| wanted_lang.is_empty() || e.lang == wanted_lang || e.lang == "all")
-                .filter(|e| show_nsfw() || !e.is_nsfw)
-                .filter(|e| query.is_empty() || e.name.to_lowercase().contains(&query))
-                .collect();
-            let total = found.len();
-            (found.into_iter().take(60).cloned().collect(), total)
-        }
-        _ => (Vec::new(), 0),
+        _ => (Vec::new(), Vec::new(), 0),
     };
     let missing: Vec<&'static sources::DefaultSource> = sources::DEFAULTS
         .iter()
@@ -345,46 +329,6 @@ fn AddSources(on_close: EventHandler<()>) -> Element {
             }
         }
     }
-}
-
-/// The first letter of a name, for the round badge before it.
-fn initial_of(name: &str) -> String {
-    name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into())
-}
-
-/// A language code as its name when it is a common one.
-fn lang_name(code: &str) -> String {
-    let name = match code {
-        "all" => "Multiple languages",
-        "en" => "English",
-        "ja" => "Japanese",
-        "ko" => "Korean",
-        "zh" | "zh-hans" => "Chinese",
-        "zh-hant" => "Chinese (traditional)",
-        "es" => "Spanish",
-        "fr" => "French",
-        "de" => "German",
-        "it" => "Italian",
-        "pt" | "pt-br" => "Portuguese",
-        "ru" => "Russian",
-        "id" => "Indonesian",
-        "tr" => "Turkish",
-        "ar" => "Arabic",
-        "th" => "Thai",
-        "vi" => "Vietnamese",
-        "pl" => "Polish",
-        _ => return code.to_string(),
-    };
-    format!("{name} ({code})")
-}
-
-/// `https://www.example.org/path` as `example.org`.
-fn host_of(url: &str) -> String {
-    url.trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_start_matches("www.")
-        .trim_end_matches('/')
-        .to_string()
 }
 
 fn source_card(
