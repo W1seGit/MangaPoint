@@ -173,6 +173,7 @@ pub struct Strip {
     cached: Vec<PathBuf>,
     zoom_box: Entity<InputState>,
     zoom_menu: bool,
+    typing_zoom: bool,
     menu: UniformListScrollHandle,
     menu_width: f32,
     end_height: Rc<Cell<Option<f32>>>,
@@ -200,7 +201,10 @@ impl Strip {
                 return;
             }
             match e {
-                InputEvent::Focus => s.strip.zoom_menu = true,
+                InputEvent::Focus => {
+                    s.strip.zoom_menu = true;
+                    s.strip.typing_zoom = true;
+                }
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {
                     let text = field.read(cx).value();
                     if text.as_ref() != zoom_choice(s.strip.zoom()).label()
@@ -241,6 +245,7 @@ impl Strip {
             cached: vec![],
             zoom_box,
             zoom_menu: false,
+            typing_zoom: false,
             menu: UniformListScrollHandle::new(),
             menu_width: 220.,
             end_height: Default::default(),
@@ -797,10 +802,6 @@ impl Point {
         let field = row()
             .w(px(field_width))
             .gap_0()
-            .rounded(px(8.))
-            .bg(rgb(SUB))
-            .border_1()
-            .border_color(rgb(if self.strip.zoom_menu { INK } else { 0x5a4739 }))
             .h(px(31.))
             .pl(px(11.))
             .child(icon("zoom-in", 0x817f7f, 15.))
@@ -821,37 +822,20 @@ impl Point {
                             .line_height(px(16.))
                             .text_color(rgb(INK)),
                     ),
-            )
-            .child(
-                row()
-                    .id("reader-zoom-toggle")
-                    .role(Role::Button)
-                    .aria_label("Zoom choices")
-                    .aria_expanded(self.strip.zoom_menu)
-                    .tab_index(0)
-                    .focus_visible(button::focus_outline)
-                    .debug_selector(|| "reader-zoom-toggle".into())
-                    .w(px(32.))
-                    .h(px(29.))
-                    .justify_center()
-                    .cursor_pointer()
-                    .tooltip(|w, cx| {
-                        gpui_component::tooltip::Tooltip::new("Zoom choices").build(w, cx)
-                    })
-                    .child(icon(
-                        if self.strip.zoom_menu {
-                            "chevron-up"
-                        } else {
-                            "chevron-down"
-                        },
-                        0x817f7f,
-                        15.,
-                    ))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.strip.zoom_menu ^= true;
-                        cx.notify()
-                    })),
             );
+        let field = ZoomField {
+            body: field,
+            field: Some(self.strip.zoom_box.clone()),
+            open: self.strip.zoom_menu,
+            toggle: row()
+                .id("reader-zoom-toggle")
+                .debug_selector(|| "reader-zoom-toggle".into())
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.strip.zoom_menu ^= true;
+                    s.strip.typing_zoom = false;
+                    cx.notify()
+                })),
+        };
         let mut segment = row()
             .gap(px(3.))
             .bg(rgb(DARK))
@@ -898,6 +882,7 @@ impl Point {
                 .gap(px(2.))
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                     s.strip.zoom_menu = false;
+                    cx.stop_propagation();
                     cx.notify()
                 }));
             for z in [100, 25, 50, 75, 90, 125, 150, 200, 300, 400, 500] {
@@ -926,7 +911,7 @@ impl Point {
                         .cursor_pointer()
                         .rounded(px(13.))
                         .when(z == self.strip.zoom(), |el| el.bg(rgb(THIRD)))
-                        .hover(|el| el.bg(rgb(SUB)))
+                        .hover(|el| el.bg(rgb(THIRD)))
                         .child(zoom_choice(z).label())
                         .on_click(cx.listener(move |s, _, window, cx| {
                             s.change_zoom(z);
@@ -942,7 +927,7 @@ impl Point {
                     .absolute()
                     .right(px(20.))
                     .w(px(field_width))
-                    .child(menu),
+                    .child(self.zoom_choices(menu, self.strip.typing_zoom, cx)),
                 "reader-zoom-open",
                 135.,
                 self.settings.animations,

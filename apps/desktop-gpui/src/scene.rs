@@ -143,6 +143,82 @@ pub fn mix_color(from: u32, to: u32, amount: f32) -> Rgba {
         (to << 8) | (255. * amount.clamp(0., 1.)).round() as u32,
     ))
 }
+/// The three zoom controls share their focus ring, toggle and reversible
+/// chevron motion. Keep the text input mounted while the menu changes.
+#[derive(IntoElement)]
+pub struct ZoomField {
+    pub body: Div,
+    pub toggle: Stateful<Div>,
+    pub open: bool,
+    pub field: Option<Entity<InputState>>,
+}
+
+impl RenderOnce for ZoomField {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let active = self.open
+            || self
+                .field
+                .is_some_and(|f| f.focus_handle(cx).is_focused(window));
+        let ease = [0.25, 0.1, 0.25, 1.];
+        let edge = animate_value("zoom-border", f32::from(active), 0.18, ease, window, cx);
+        let angle = animate_value("zoom-chevron", f32::from(self.open), 0.2, ease, window, cx);
+        let hovered = window.use_state(cx, |_, _| false);
+        let tint = if *hovered.read(cx) { INK } else { 0x817f7f };
+        self.body
+            .bg(rgb(SUB))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(mix_color(0x5a4739, INK, edge))
+            .overflow_hidden()
+            .child(
+                self.toggle
+                    .role(Role::Button)
+                    .aria_label("Zoom choices")
+                    .aria_expanded(self.open)
+                    .tab_index(0)
+                    .focus_visible(button::focus_outline)
+                    .tooltip(tip("Zoom choices"))
+                    .cursor_pointer()
+                    .justify_center()
+                    .w(px(32.))
+                    .h_full()
+                    .flex_none()
+                    .on_hover(move |over, _, cx| {
+                        hovered.update(cx, |value, cx| {
+                            *value = *over;
+                            cx.notify();
+                        })
+                    })
+                    .child(
+                        illustrations::icon("chevron-down", tint, 15.).with_transformation(
+                            Transformation::rotate(radians(angle * std::f32::consts::PI)),
+                        ),
+                    ),
+            )
+    }
+}
+
+impl Point {
+    /// Typing also reveals the choices. Only move focus off the input
+    /// when the user explicitly opens the list with the toggle.
+    pub fn zoom_choices(&self, menu: impl IntoElement, typing: bool, cx: &App) -> AnyElement {
+        use gpui_component::FocusTrapElement;
+        let list = div()
+            .id("zoom-list")
+            .role(Role::ListBox)
+            .flex_none()
+            .child(menu);
+        if typing {
+            list.into_any_element()
+        } else {
+            let (index, scope) = self.dialogs.mount(cx);
+            list.tab_group()
+                .focus_trap(("zoom-choices", index), &scope)
+                .into_any_element()
+        }
+    }
+}
+
 /// The dismiss mark opens inside the tag, so neighbors only move as far as
 /// the mark has expanded. The entire tag stays clickable during the transition.
 #[derive(IntoElement)]

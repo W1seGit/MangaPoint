@@ -4453,6 +4453,56 @@ fn last_export_card_tracks_edits_and_reloads_from_its_description(cx: &mut TestA
     );
 }
 #[gpui::test]
+fn zoom_menu_dismissal_does_not_click_through_or_change_the_preview(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    advance_frame(cx, 250);
+    click(cx, "preview-zoom-toggle");
+    assert!(cx.debug_bounds("preview-75%").is_some());
+    click(cx, "thumb-2");
+    assert!(cx.debug_bounds("preview-75%").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).ui.page), 0);
+    toggle_group(cx, "edit-Spreads and zoom");
+    click(cx, "conversion-zoom-toggle");
+    assert!(cx.debug_bounds("conversion-125%").is_some());
+    click(cx, "thumb-2");
+    assert!(cx.debug_bounds("conversion-125%").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).ui.page), 0);
+    click(cx, "thumb-2");
+    assert_eq!(cx.update(|_, cx| view.read(cx).ui.page), 1);
+}
+
+#[gpui::test]
+fn preview_zoom_choices_animate_into_place_and_support_keyboard_selection(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    advance_frame(cx, 250);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.settings.animations = library::Animations::Clean;
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "preview-zoom-toggle");
+    let distance = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("preview-Fit page").unwrap().top()
+            - cx.debug_bounds("preview-zoom-toggle").unwrap().bottom()
+    };
+    let start = distance(cx);
+    advance_frame(cx, 60);
+    let mid = distance(cx);
+    advance_frame(cx, 130);
+    let end = distance(cx);
+    assert!(start < mid && mid < end, "{start:?}, {mid:?}, {end:?}");
+    assert!((end - start - px(6.)).abs() < px(1.));
+    press_keys(cx, "tab tab enter");
+    assert!(cx.debug_bounds("preview-zoom-current-Fit width").is_some());
+}
+
+#[gpui::test]
 fn zoom_entry_supports_percent_width_and_scrubbing_with_escape(cx: &mut TestAppContext) {
     use converter::process::PageZoom;
     use gpui::MouseButton::Left;

@@ -5,7 +5,7 @@ use conversion_rules::{ZoomPick, zoom_pick};
 use converter::process::{PageZoom, ZOOM_FIT, ZOOM_MAX};
 use illustrations::icon;
 use preview::rules::Zoom;
-use send_panel::{LINE, MUTED};
+use send_panel::MUTED;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
@@ -74,6 +74,7 @@ struct Entry {
 pub(super) struct Fields {
     entries: [Entry; 2],
     open: Option<Target>,
+    typing: bool,
     drag: Option<Scrub>,
 }
 impl Point {
@@ -132,7 +133,10 @@ impl Point {
                     let zoom = &mut s.ui.zoom;
                     let entry = &mut zoom.entries[target as usize];
                     match event {
-                        InputEvent::Focus => zoom.open = Some(target),
+                        InputEvent::Focus => {
+                            zoom.open = Some(target);
+                            zoom.typing = true;
+                        }
                         InputEvent::Change => {
                             entry.dirty = entry
                                 .displayed
@@ -251,11 +255,6 @@ impl Point {
             .w_full()
             .gap_0()
             .flex_none()
-            .bg(rgb(SUB))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(rgb(if open { INK } else { LINE }))
-            .overflow_hidden()
             .child(
                 row()
                     .id(("zoom-scrub-handle", target as usize))
@@ -265,6 +264,7 @@ impl Point {
                     .pl(px(11.))
                     .pr(px(8.))
                     .cursor(CursorStyle::ResizeLeftRight)
+                    .tooltip(tip("Drag left or right to change the zoom"))
                     .hover(|e| e.bg(rgb(THIRD)))
                     .child(icon("move-horizontal", MUTED, 15.))
                     .on_mouse_down(
@@ -296,6 +296,7 @@ impl Point {
                     .when_some(field, |e, f| {
                         e.child(
                             Input::new(f)
+                                .aria_label("Zoom")
                                 .appearance(false)
                                 .text_color(rgb(INK))
                                 .text_size(px(12.76))
@@ -304,28 +305,20 @@ impl Point {
                                 .top(px(-2.)),
                         )
                     }),
-            )
-            .child(
-                row()
-                    .id(("zoom-toggle", target as usize))
-                    .debug_selector(move || format!("{prefix}-zoom-toggle"))
-                    .justify_center()
-                    .cursor_pointer()
-                    .w(px(32.))
-                    .h_full()
-                    .flex_none()
-                    .child(icon("chevron-down", MUTED, 15.).with_transformation(
-                        Transformation::rotate(radians(if open {
-                            std::f32::consts::PI
-                        } else {
-                            0.
-                        })),
-                    ))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.ui.zoom.open = (!open).then_some(target);
-                        cx.notify()
-                    })),
             );
+        let controls = ZoomField {
+            body: controls,
+            field: field.cloned(),
+            open,
+            toggle: row()
+                .id(("zoom-toggle", target as usize))
+                .debug_selector(move || format!("{prefix}-zoom-toggle"))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.ui.zoom.open = (!open).then_some(target);
+                    s.ui.zoom.typing = false;
+                    cx.notify()
+                })),
+        };
         let mut root = col()
             .id(("zoom-entry", target as usize))
             .relative()
@@ -354,6 +347,10 @@ impl Point {
                 list = list.child(
                     row()
                         .id(("pick-zoom", i))
+                        .role(Role::ListBoxOption)
+                        .aria_selected(pick == selected)
+                        .tab_index(0)
+                        .focus_visible(button::focus_outline)
                         .debug_selector(move || selector.clone())
                         .w_full()
                         .h(px(if conversion { 29. } else { 35. }))
@@ -362,7 +359,7 @@ impl Point {
                         .px(px(12.))
                         .cursor_pointer()
                         .when(pick == selected, |e| e.bg(rgb(THIRD)))
-                        .hover(|e| e.bg(rgb(THIRD)).text_color(rgb(LIGHT)))
+                        .hover(|e| e.bg(rgb(THIRD)))
                         .child(label)
                         .on_click(cx.listener(move |s, _, window, cx| {
                             s.choose_zoom(target, pick);
@@ -374,11 +371,27 @@ impl Point {
             let dismiss = cx.listener(move |s, _: &MouseDownEvent, _, cx| {
                 if s.ui.zoom.open == Some(target) {
                     s.ui.zoom.open = None;
+                    cx.stop_propagation();
                     cx.notify();
                 }
             });
+            let list = if conversion {
+                list.shadow(vec![])
+            } else {
+                list.w(px(150.))
+            };
+            let menu = self.zoom_choices(
+                menu_in(
+                    list.relative(),
+                    "zoom-options",
+                    0.,
+                    self.settings.animations,
+                ),
+                self.ui.zoom.typing,
+                cx,
+            );
             root = if conversion {
-                root.on_mouse_down_out(dismiss).child(list)
+                root.on_mouse_down_out(dismiss).child(menu)
             } else {
                 // The menu floats above the page. Include the field in the
                 // dismissal bounds so clicks on either surface stay inside.
@@ -389,7 +402,7 @@ impl Point {
                     .w_full()
                     .pt(px(35.))
                     .on_mouse_down_out(dismiss)
-                    .child(list.w(px(150.)));
+                    .child(menu);
                 root.child(deferred(popup).with_priority(1))
             };
         }
