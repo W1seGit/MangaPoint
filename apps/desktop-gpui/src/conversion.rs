@@ -593,7 +593,7 @@ impl Point {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(MUTED))
                 .bg(rgb(DARK))
-                .when(c.contrast == 50, |el| el.opacity(0.45).cursor_default()),
+                .disabled(c.contrast == 50),
             )
             .child(Self::heading("Shading style", Some(help::SHADING)).mt(px(22.)))
             .child(

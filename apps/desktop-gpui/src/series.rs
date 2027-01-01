@@ -411,7 +411,7 @@ impl Point {
             && self.db.find(&self.book).is_some_and(|b| !b.is_imported())
             && (!self.busy || self.downloading);
         let compact = w < 1700. || (can_delete && new > 0 && w < 2450.);
-        let labelled = |b: Stateful<Div>, icon_name: &str, color, text: String| {
+        let labelled = |b: Button, icon_name: &str, color, text: String| {
             let tip = text.clone();
             b.tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                 .gap_2()

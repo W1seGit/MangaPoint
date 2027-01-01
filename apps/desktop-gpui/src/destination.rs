@@ -348,7 +348,7 @@ impl Point {
                         })
                         .text_size(px(13.05))
                         .font_weight(FontWeight::MEDIUM)
-                        .when(disabled, |b| b.opacity(0.45).cursor_default()),
+                        .disabled(disabled),
                     ),
             )
             .child(

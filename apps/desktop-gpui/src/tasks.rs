@@ -154,24 +154,14 @@ fn action(
     tip: &'static str,
     danger: bool,
     click: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
-    row()
-        .id(SharedString::from(id.clone()))
-        .justify_center()
-        .rounded_full()
-        .flex_none()
-        .cursor_pointer()
-        .active(|el| el.relative().top(px(1.)))
-        .on_click(cx.listener(move |s, _, _, cx| {
-            click(s, cx);
-            cx.notify()
-        }))
+) -> Button {
+    button_base(cx, id.clone(), false, click)
         .debug_selector(move || id.clone())
         .size(px(48.))
         .px_0()
         .bg(transparent_black())
         .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
-        .hover(move |b| b.bg(rgb(if danger { 0x563231 } else { THIRD })))
+        .hover_background(if danger { 0x563231 } else { THIRD })
         .child(icon(glyph, MUTED, 18.))
 }
 
@@ -554,7 +544,7 @@ impl Point {
                 })
                 .debug_selector(move || key.clone())
                 .gap(px(8.))
-                .when(stopping, |el| el.opacity(0.5))
+                .disabled(stopping)
                 .child(icon(if paused { "play" } else { "pause" }, INK, 14.))
                 .child(if stopping {
                     "Pausing…"
@@ -585,7 +575,7 @@ impl Point {
                 )
                 .w(px(47.))
                 .h(px(34.))
-                .when(stopping, |el| el.opacity(0.5)),
+                .disabled(stopping),
             )
     }
     fn finished_actions(

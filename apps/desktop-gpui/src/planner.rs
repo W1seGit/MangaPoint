@@ -664,7 +664,7 @@ impl Point {
         .font_weight(FontWeight::SEMIBOLD)
         .child(icon("download", DARK, 16.))
         .when(w >= 1700., |el| el.child("Add to downloads"))
-        .when(n == 0, |el| el.opacity(0.45).cursor_default());
+        .disabled(n == 0);
         self.action_bar(w).child(summary).child(
             row()
                 .gap(px(10.))

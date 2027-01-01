@@ -663,7 +663,7 @@ impl Point {
                     .child(
                         button(cx, caption, true, |s, cx| s.commit_review(cx))
                             .debug_selector(|| "import-commit".into())
-                            .when(!ready, |b| b.opacity(0.42).cursor_default()),
+                            .disabled(!ready),
                     );
             }
             Stage::Finished => {

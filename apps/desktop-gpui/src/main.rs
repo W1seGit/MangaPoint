@@ -8,6 +8,7 @@ mod chapter_rules;
 #[allow(dead_code)]
 #[path="../../desktop/src/logic/busy.rs"]
 mod busy_rules;
+mod button;
 mod catalog_search;
 mod finder;
 mod lifecycle;

@@ -317,7 +317,7 @@ pub(super) fn action(
     title: &'static str,
     primary: bool,
     run: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     button_base(cx, id, primary, run)
         .debug_selector(move || id.into())
         .gap(px(8.))
@@ -339,7 +339,7 @@ fn settings_action(
     glyph: &'static str,
     title: &'static str,
     action: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     self::action(cx, id, glyph, title, false, action)
 }
 

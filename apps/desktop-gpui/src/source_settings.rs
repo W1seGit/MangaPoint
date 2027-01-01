@@ -281,9 +281,7 @@ impl Point {
                     |s, _| s.test_sources(None),
                 )
                 .mt(px(4.))
-                .when(empty || !m.testing.is_empty(), |el| {
-                    el.opacity(0.45).cursor_default()
-                }),
+                .disabled(empty || !m.testing.is_empty()),
             )
             .child(
                 action(cx, "add-sources", "plus", "Add sources", true, |s, _| {
@@ -443,7 +441,7 @@ impl Point {
                     .size(px(36.))
                     .p_0()
                     .tooltip(|w, cx| Tooltip::new("Test this source again").build(w, cx))
-                    .when(testing, |el| el.opacity(0.45).cursor_default())
+                    .disabled(testing)
                     .child(icon("refresh-cw", INK, 14.)),
             )
             .child(

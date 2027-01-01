@@ -243,7 +243,7 @@ impl Point {
             })
             .build(w, cx)
         })
-        .when(!enabled, |el| el.opacity(0.45).cursor_default())
+        .disabled(!enabled)
         .child(icon("layers", INK, 15.))
         .child("Save its settings as a preset");
         let (id, title, count) = (key.clone(), rec.title.clone(), rec.files.len());

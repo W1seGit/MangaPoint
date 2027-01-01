@@ -250,7 +250,7 @@ impl Point {
                             .px(px(18.))
                             .h(px(38.))
                             .gap_2()
-                            .when(!enabled, |e| e.opacity(0.45).cursor_default())
+                            .disabled(!enabled)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(13.775))
                             .child(icon("save", DARK, 15.))

@@ -17,7 +17,7 @@ pub fn modal_button(
     text: &'static str,
     tone: Tone,
     click: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     let primary = tone == Tone::Primary;
     button_base(cx, selector, primary, click)
         .debug_selector(move || selector.into())

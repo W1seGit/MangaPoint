@@ -171,47 +171,7 @@ pub fn label(s: impl Into<SharedString>) -> Div {
         .text_color(white())
         .child(s.into())
 }
-pub fn button(
-    cx: &Context<Point>,
-    text: impl Into<SharedString>,
-    active: bool,
-    click: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
-    let text = text.into();
-    button_base(cx, text.clone(), active, click).child(text)
-}
-pub fn button_base(
-    cx: &Context<Point>,
-    id: impl Into<SharedString>,
-    active: bool,
-    click: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id.into())
-        .cursor_pointer()
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(34.))
-        .px_4()
-        .rounded_full()
-        .text_size(px(14.))
-        .bg(rgb(if active { INK } else { THIRD }))
-        .text_color(rgb(if active { DARK } else { INK }))
-        .hover(move |el| {
-            if active {
-                el.bg(rgb(0xbfa395))
-            } else {
-                el.bg(rgb(0x52413a)).text_color(rgb(LIGHT))
-            }
-        })
-        .active(|el| el.relative().top(px(1.)))
-        .on_click(cx.listener(move |s, _, _, cx| {
-            click(s, cx);
-            cx.notify()
-        }))
-}
+pub use crate::button::{Button, button, button_base};
 /// The native search field's clear affordance stays visible after blur.
 pub fn clear_search(id: &'static str) -> Stateful<Div> {
     let glyph=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14">
@@ -308,7 +268,7 @@ pub fn menu_in(
     .into_any_element()
 }
 
-pub fn find_series(cx: &Context<Point>) -> Stateful<Div> {
+pub fn find_series(cx: &Context<Point>) -> Button {
     button_base(cx, "find-series", true, |s, _| s.go(Search))
         .debug_selector(|| "find-series".into())
         .h(px(38.))

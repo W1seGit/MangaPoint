@@ -5011,3 +5011,162 @@ fn setup_slides_page_by_page_and_keeps_navigation_stationary(cx: &mut TestAppCon
     let delta = cx.debug_bounds("reader-picker").unwrap().top() - start;
     assert!((f32::from(delta) - 20.5).abs() <= 0.5, "{delta:?}");
 }
+
+/// Sample the actual native paint at intermediate times, including an
+/// interrupted hover. A pair of identical endpoint screenshots misses jumps.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn button_transitions_retarget_and_release_on_drag_out() -> anyhow::Result<()> {
+    use gpui::{
+        Context, HeadlessAppContext, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
+        ParentElement, PlatformInput, Render, Styled, Window, div, point, rgb, size,
+    };
+    use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
+    use std::{sync::Arc, time::Duration};
+
+    struct Controls(Entity<Point>, std::rc::Rc<std::cell::Cell<bool>>);
+    impl Render for Controls {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let clicked = self.1.clone();
+            self.0.update(cx, |_, cx| {
+                div()
+                    .size_full()
+                    .relative()
+                    .bg(rgb(0))
+                    .child(
+                        super::scene::button_base(cx, "secondary", false, |_, _| {})
+                            .absolute()
+                            .left(px(50.))
+                            .top(px(20.))
+                            .w(px(100.)),
+                    )
+                    .child(
+                        super::scene::button_base(cx, "disabled", true, move |_, _| {
+                            clicked.set(true)
+                        })
+                        .absolute()
+                        .left(px(160.))
+                        .top(px(20.))
+                        .w(px(72.))
+                        .disabled(true),
+                    )
+            })
+        }
+    }
+
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(CosmicTextSystem::new("Inter")),
+        Arc::new(()),
+        || Ok(Some(Box::new(WgpuHeadlessRenderer::new()?))),
+    );
+    cx.update(super::init_ui);
+    let disabled_click = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut settings = None;
+    let window = cx
+        .open_window(size(px(240.), px(100.)), |window, cx| {
+            let view = test_view(window, cx);
+            view.update(cx, |s, _| {
+                s.settings.animations = library::Animations::Clean
+            });
+            settings = Some(view.clone());
+            cx.new(|_| Controls(view, disabled_click.clone()))
+        })?
+        .into();
+    cx.simulate_window_scale_factor_change(window, 1.);
+    let frame = |cx: &mut HeadlessAppContext, ms| -> anyhow::Result<(u8, u8)> {
+        cx.advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+        cx.run_until_parked();
+        let picture = cx.capture_screenshot(window)?;
+        Ok((picture.get_pixel(100, 35)[0], picture.get_pixel(100, 20)[0]))
+    };
+    let over = point(px(100.), px(35.));
+    let outside = point(px(5.), px(5.));
+    let pointer = |cx: &mut HeadlessAppContext, at| {
+        cx.update_window(window, |_, window, cx| window.simulate_mouse_move(at, cx))
+            .unwrap();
+    };
+    assert_eq!(frame(&mut cx, 0)?, (0x45, 0x45));
+    pointer(&mut cx, over);
+    frame(&mut cx, 0)?;
+    let partial = frame(&mut cx, 60)?.0;
+    assert!(
+        partial > 0x45 && partial < 0x52,
+        "hover jumped to {partial:#x}"
+    );
+    pointer(&mut cx, outside);
+    assert_eq!(frame(&mut cx, 0)?.0, partial);
+    let reversing = frame(&mut cx, 60)?.0;
+    assert!(reversing > 0x45 && reversing < partial);
+    assert_eq!(frame(&mut cx, 180)?.0, 0x45);
+    pointer(&mut cx, over);
+    frame(&mut cx, 0)?;
+    assert_eq!(frame(&mut cx, 180)?.0, 0x52);
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: over,
+                button: MouseButton::Left,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    frame(&mut cx, 0)?;
+    assert_eq!(frame(&mut cx, 120)?, (0x52, 0));
+    pointer(&mut cx, outside);
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: outside,
+                button: MouseButton::Left,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    frame(&mut cx, 0)?;
+    assert_eq!(frame(&mut cx, 180)?, (0x45, 0x45));
+    let inactive = point(px(200.), px(35.));
+    pointer(&mut cx, inactive);
+    frame(&mut cx, 0)?;
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: inactive,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: inactive,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    frame(&mut cx, 200)?;
+    assert!(!disabled_click.get());
+    cx.update(|cx| {
+        settings.unwrap().update(cx, |s, cx| {
+            s.settings.animations = library::Animations::Snappy;
+            cx.notify();
+        })
+    });
+    pointer(&mut cx, over);
+    frame(&mut cx, 0)?;
+    let snappy = frame(&mut cx, 20)?.0;
+    assert!(snappy > 0x45 && snappy < 0x52);
+    assert_eq!(frame(&mut cx, 30)?.0, 0x52);
+    Ok(())
+}

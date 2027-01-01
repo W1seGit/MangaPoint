@@ -101,7 +101,7 @@ fn action(
     icon_name: &'static str,
     primary: bool,
     click: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     let install = name == "Install the engine";
     let glyph = icon(
         icon_name,
@@ -336,9 +336,7 @@ impl Point {
         )
         .w_full()
         .h(px(40.))
-        .when(!pending || self.busy, |el| {
-            el.opacity(0.45).cursor_default()
-        });
+        .disabled(!pending || self.busy);
         let body = step_body().max_w(px(780.)).mt(px(16.)).child(button);
         if self.offers.is_empty() {
             return body.child(if self.busy {

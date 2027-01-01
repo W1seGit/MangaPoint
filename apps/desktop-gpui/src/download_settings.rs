@@ -133,7 +133,7 @@ impl Point {
                 }
             },
         )
-        .when(starting, |b| b.opacity(0.45).cursor_default());
+        .disabled(starting);
         settings_row("Browser support", Some(&tip), None, control)
     }
 

@@ -139,7 +139,7 @@ fn install(
     selector: String,
     primary: bool,
     run: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     button_base(cx, "install", primary, run)
         .debug_selector(move || selector.clone())
         .px(px(16.))
@@ -268,10 +268,8 @@ impl Point {
             )
             .child(
                 action(cx, "add-store", "plus", "Add store", false, |_, _| {})
-                    .when(m.store.read(cx).value().trim().is_empty(), |el| {
-                        el.opacity(0.45).cursor_default()
-                    })
-                    .on_click(cx.listener(|s, _, w, cx| s.add_store(w, cx))),
+                    .disabled(m.store.read(cx).value().trim().is_empty())
+                    .with_window(cx.listener(|s, _, w, cx| s.add_store(w, cx))),
             );
         let search = row()
             .h(px(42.))

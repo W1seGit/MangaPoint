@@ -82,7 +82,7 @@ impl Point {
                     )),
             );
         let mut buttons = row().gap(px(10.));
-        let control = |base: Stateful<Div>, glyph: &str, primary: bool, tip: &'static str| {
+        let control = |base: Button, glyph: &str, primary: bool, tip: &'static str| {
             let words = w >= 1700. && !tip.is_empty();
             base.h(px(38.))
                 .px(px(if words { 18. } else { 12. }))

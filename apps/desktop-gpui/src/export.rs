@@ -550,8 +550,8 @@ impl Point {
         } else {
             format!("Export {count} series")
         };
-        let button = row()
-            .id("export-start")
+        let button = button_base(cx, "export-start", true, |s, cx| s.start_export(cx))
+            .px_0()
             .mt(px(10.))
             .h(px(44.))
             .justify_center()
@@ -572,16 +572,7 @@ impl Point {
                     "export-start".into()
                 }
             })
-            .when(disabled, |el| el.opacity(0.45).cursor_default())
-            .when(!disabled, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(0xbfa395)))
-                    .active(|s| s.relative().top(px(1.)))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.start_export(cx);
-                        cx.notify()
-                    }))
-            });
+            .disabled(disabled);
         summary.child(button)
     }
 }

@@ -298,9 +298,7 @@ impl Point {
             false,
             |s, _| s.check_update(true),
         )
-        .when(matches!(status, UpdateState::Checking), |b| {
-            b.opacity(0.45).cursor_default()
-        });
+        .disabled(matches!(status, UpdateState::Checking));
         let auto = preferences::switch(
             cx,
             "automatic-updates",
@@ -393,22 +391,14 @@ impl Point {
                     _ => ("Download update", "download"),
                 };
                 actions
-                    .child(modal_button(
-                        cx,
-                        "update-later",
-                        "Later",
-                        Tone::Normal,
-                        close,
-                    ))
-                    .child(action(
-                        cx,
-                        "update-start",
-                        glyph,
-                        title,
-                        true,
-                        Self::start_update,
-                    ))
-                    .when(offer.working(), |e| e.opacity(0.45))
+                    .child(
+                        modal_button(cx, "update-later", "Later", Tone::Normal, close)
+                            .disabled(offer.working()),
+                    )
+                    .child(
+                        action(cx, "update-start", glyph, title, true, Self::start_update)
+                            .disabled(offer.working()),
+                    )
             }
         }
     }
