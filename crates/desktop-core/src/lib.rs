@@ -14,6 +14,8 @@ use tracing::{info, warn};
 #[rustfmt::skip]
 #[path = "../../ui/src/logic/format.rs"]
 pub mod wording;
+#[cfg(debug_assertions)]
+pub mod debug_import;
 pub mod drive_identity;
 pub mod export;
 pub mod extensions;

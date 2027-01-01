@@ -198,14 +198,20 @@ impl Review {
 
 impl Point {
     pub fn scan_import(&mut self, paths: Vec<PathBuf>) {
+        let target = if self.review.active() {
+            self.review.target.clone()
+        } else {
+            (self.page == Book && self.db.find(&self.book).is_some_and(|b| b.is_imported()))
+                .then(|| self.book.clone())
+        };
+        self.scan_into(paths, target)
+    }
+
+    fn scan_into(&mut self, paths: Vec<PathBuf>, target: Option<String>) {
         if self.busy || paths.is_empty() {
             return;
         }
-        if !self.review.active() {
-            self.review.target = (self.page == Book
-                && self.db.find(&self.book).is_some_and(|b| b.is_imported()))
-            .then(|| self.book.clone());
-        }
+        self.review.target = target;
         self.send(
             Command::Scan(paths, self.review.target.clone()),
             "Reading what you chose…",
@@ -752,5 +758,83 @@ mod tests {
             Some(files.page_path("book", "chapter-2", 0))
         );
         assert!(crate::import_rules::first_imported_page(&files, "absent").is_none());
+    }
+}
+
+/// The same opt-in development inbox as the Dioxus app. A request goes
+/// through the ordinary scan, review and save paths. No polling in releases.
+#[cfg(all(debug_assertions, not(test)))]
+impl Point {
+    pub fn watch_imports(cx: &Context<Self>) {
+        use mangapoint_desktop_core::debug_import;
+        use std::time::Duration;
+        let Some(folder) = std::env::var_os("MANGAPOINT_IMPORT_WATCH").map(PathBuf::from) else {
+            return;
+        };
+        cx.spawn(async move |view, cx| {
+            let mut pending = None;
+            let mut auto = false;
+            loop {
+                let delay = if auto { 100 } else { 400 };
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                if !auto && pending.is_none() {
+                    let folder = folder.clone();
+                    pending = cx
+                        .background_executor()
+                        .spawn(async move { debug_import::next(&folder) })
+                        .await;
+                    if pending.is_none() {
+                        if view.upgrade().is_none() {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                if view
+                    .update(cx, |s, cx| {
+                        if s.busy {
+                            return;
+                        }
+                        if let Some(job) = pending.take() {
+                            if job.more {
+                                if s.review.stage != Stage::Editing {
+                                    return;
+                                }
+                                s.scan_import(job.paths)
+                            } else {
+                                if s.review.active() {
+                                    return;
+                                }
+                                s.scan_into(job.paths, job.target);
+                            }
+                            auto = job.auto;
+                        } else if auto {
+                            match s.review.stage {
+                                Stage::Finished => {
+                                    auto = false;
+                                    s.close_import();
+                                }
+                                Stage::Editing if s.review.pending.is_empty() => {
+                                    if s.review.ready() {
+                                        s.commit_review(cx);
+                                    } else {
+                                        auto = false;
+                                    }
+                                }
+                                Stage::Closed => auto = false,
+                                _ => return,
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 }

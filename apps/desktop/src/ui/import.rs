@@ -544,62 +544,36 @@ pub fn watch_for_test_imports(state: AppState) {
         return;
     };
     crate::state::spawn_forever(async move {
+        use mangapoint_desktop_core::debug_import::{next, Request};
+        let dir = std::path::Path::new(&dir);
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().is_none_or(|e| e != "txt") {
-                    continue;
+            while let Some(Request { paths, target, more, auto }) = next(dir) {
+                if more {
+                    add_paths_to_import(state, paths);
+                } else {
+                    import_paths(state, target, paths);
                 }
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                let _ = std::fs::remove_file(&path);
-                let mut target = None;
-                let mut auto = false;
-                let mut more = false;
-                let mut paths = Vec::new();
-                for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                    if line == "auto" {
-                        auto = true;
-                    } else if line == "more" {
-                        more = true;
-                    } else if let Some(id) = line.strip_prefix("series:") {
-                        target = Some(id.trim().to_string());
-                    } else {
-                        paths.push(std::path::PathBuf::from(line));
+                if auto {
+                    // Wait for the reading to finish, then import what it found.
+                    while state
+                        .import
+                        .peek()
+                        .as_ref()
+                        .is_some_and(|s| s.stage == ImportStage::Reading)
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     }
-                }
-                if !paths.is_empty() {
-                    if more {
-                        add_paths_to_import(state, paths);
-                    } else {
-                        import_paths(state, target, paths);
+                    run_import(state);
+                    while state
+                        .import
+                        .peek()
+                        .as_ref()
+                        .is_some_and(|s| s.stage != ImportStage::Finished)
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     }
-                    if auto {
-                        // Wait for the reading to finish, then import what it found.
-                        while state
-                            .import
-                            .peek()
-                            .as_ref()
-                            .is_some_and(|s| s.stage == ImportStage::Reading)
-                        {
-                            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                        }
-                        run_import(state);
-                        while state
-                            .import
-                            .peek()
-                            .as_ref()
-                            .is_some_and(|s| s.stage != ImportStage::Finished)
-                        {
-                            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                        }
-                        close_import(state);
-                    }
+                    close_import(state);
                 }
             }
         }

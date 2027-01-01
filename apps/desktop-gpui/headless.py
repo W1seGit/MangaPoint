@@ -40,7 +40,7 @@ def private_display(runtime, output, size, scale=1):
     for key in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SWAYSOCK",
                 "NIRI_SOCKET", "GPUI_HEADLESS", "XDG_ACTIVATION_TOKEN",
                 "MANGAPOINT_NATIVE_SMOKE", "MANGAPOINT_SMOKE_CAPTURE",
-                "MANGAPOINT_ONBOARDING", "MANGAPOINT_DEBUG_PORT"):
+                "MANGAPOINT_IMPORT_WATCH", "MANGAPOINT_ONBOARDING", "MANGAPOINT_DEBUG_PORT"):
         env.pop(key, None)
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CURRENT_DESKTOP="sway",
                DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus")

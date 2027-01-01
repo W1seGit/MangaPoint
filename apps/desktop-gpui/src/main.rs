@@ -267,6 +267,8 @@ impl Point {
         })
         .detach();
         Self::schedule_update_check(cx);
+        #[cfg(all(debug_assertions, not(test)))]
+        Self::watch_imports(cx);
         cx.spawn(async move |this, cx| {
             while let Ok(e) = rx.recv().await {
                 if this
