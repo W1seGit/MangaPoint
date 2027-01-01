@@ -146,11 +146,7 @@ impl Point {
             .tooltip(scene::tip("More actions"))
             .hover_background(THIRD)
             .text_color(rgb(MUTED))
-            .child(ActionGlyph {
-                name: "ellipsis",
-                size: 18.,
-                selector: format!("export-menu-{key}"),
-            })
+            .child(button_icon("ellipsis", 18.).named(format!("export-menu-{key}")))
             .with_window(cx.listener(move |s, _, window, cx| {
                 let size = window.viewport_size();
                 let bounds = anchor.get();

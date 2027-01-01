@@ -317,7 +317,7 @@ pub(super) fn action(
         } else {
             FontWeight::MEDIUM
         })
-        .child(icon(glyph, if primary { DARK } else { INK }, 15.))
+        .child(button_icon(glyph, 15.))
         .child(title)
 }
 

@@ -279,7 +279,7 @@ pub fn label(s: impl Into<SharedString>) -> Div {
         .text_color(white())
         .child(s.into())
 }
-pub use crate::button::{Button, Effect, button, button_base};
+pub use crate::button::{Button, Control, Effect, button, button_base, button_icon};
 /// The native search field's clear affordance stays visible after blur.
 pub fn clear_search(id: impl Into<SharedString>, field: &Entity<InputState>) -> Stateful<Div> {
     let field = field.clone();
@@ -355,8 +355,9 @@ pub fn table_filter(
         })
 }
 
-pub fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    move |window, cx| gpui_component::tooltip::Tooltip::new(text).build(window, cx)
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |window, cx| gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
 }
 
 pub fn field_help(name: &'static str, tip: impl Into<SharedString>) -> Stateful<Div> {
@@ -780,7 +781,7 @@ impl Point {
                     .role(Role::Button)
                     .aria_label("Search")
                     .track_focus(&self.finder.submit_focus)
-                    .focus_visible(button::focus_outline)
+                    .focus_visible(button::filled_focus_outline)
                     .cursor_pointer()
                     .rounded_full()
                     .size(px(31.))

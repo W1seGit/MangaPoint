@@ -239,6 +239,7 @@ impl Point {
         }
         list.child(
             super::send_panel::new_button(cx, "new-preset", "New preset", |s, _| s.new_preset())
+                .tooltip(tip("Keep this series' settings as a preset of your own"))
                 .mt_0(),
         )
     }
@@ -264,6 +265,7 @@ impl Point {
             head = head.child(
                 div()
                     .id("preset-editor")
+                    .tooltip(tip("Click to rename"))
                     .debug_selector(|| "preset-name".into())
                     .h(px(26.))
                     .ml(px(-7.))
@@ -275,6 +277,7 @@ impl Point {
                     .hover(|e| e.border_color(rgb(0x5a4739)))
                     .child(
                         Input::new(&self.preset_name)
+                            .aria_label("Preset name")
                             .appearance(false)
                             .h(px(24.))
                             .relative()
@@ -311,9 +314,7 @@ impl Point {
         if kind == Kind::Mine
             && let Some(key) = &id
         {
-            let mut actions = row().gap(px(2.)).flex_none().when(!active, |e| {
-                e.opacity(0.).group_hover("preset", |e| e.opacity(1.))
-            });
+            let mut actions = row().gap(px(2.)).flex_none();
             for (glyph, tip) in [
                 ("save", "Save this series' settings to this preset"),
                 ("trash", "Delete this preset"),
@@ -322,6 +323,12 @@ impl Point {
                 actions = actions.child(
                     row()
                         .id(glyph)
+                        .button_role(tip)
+                        .when(!active, |e| {
+                            e.opacity(0.)
+                                .group_hover("preset", |e| e.opacity(1.))
+                                .focus_visible(|e| button::focus_outline(e).opacity(1.))
+                        })
                         .debug_selector(move || format!("preset-{glyph}"))
                         .size(px(28.))
                         .rounded(px(6.))
@@ -355,6 +362,8 @@ impl Point {
         };
         col()
             .id(SharedString::from(key.clone()))
+            .button_role(name.clone())
+            .aria_toggled(active.into())
             .debug_selector(move || key.clone())
             .group("preset")
             .cursor_pointer()

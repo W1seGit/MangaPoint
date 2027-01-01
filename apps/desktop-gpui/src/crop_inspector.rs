@@ -183,6 +183,7 @@ impl Point {
                     .h(px(30.))
                     .child(
                         Input::new(field)
+                            .aria_label(NAMES[i])
                             .appearance(false)
                             .text_color(rgb(INK))
                             .text_size(px(12.5))
@@ -313,6 +314,9 @@ impl Point {
             return section;
         }
         let mut scope = row()
+            .id("manual-crop-scope")
+            .role(Role::Group)
+            .aria_label("Manual crop scope")
             .h(px(33.))
             .gap_0()
             .border_1()
@@ -328,6 +332,8 @@ impl Point {
             scope = scope.child(
                 row()
                     .id(id)
+                    .button_role(title)
+                    .aria_toggled(active.into())
                     .debug_selector(move || id.into())
                     .flex_1()
                     .min_w_0()
@@ -430,6 +436,8 @@ pub(crate) fn stepper(
                 .map(|(i, (label, delta))| {
                     row()
                         .id((id, i))
+                        .role(Role::Button)
+                        .aria_label(if i == 0 { "Increase" } else { "Decrease" })
                         .debug_selector(move || {
                             format!("{id}-{}", if i == 0 { "next" } else { "previous" })
                         })

@@ -77,6 +77,7 @@ pub(super) fn new_button(
 ) -> Stateful<Div> {
     row()
         .id(id)
+        .button_role(title)
         .debug_selector(move || id.into())
         .flex_none()
         .h(px(37.))
@@ -111,7 +112,7 @@ fn reader_card(
     let mut head = row()
         .h(px(26.))
         .gap(px(8.))
-        .child(div().flex_1().min_w_0().truncate().child(name));
+        .child(div().flex_1().min_w_0().truncate().child(name.clone()));
     if let Some(size) = size {
         head = head.child(
             div()
@@ -123,6 +124,8 @@ fn reader_card(
     }
     col()
         .id(SharedString::from(key.clone()))
+        .button_role(name)
+        .aria_toggled(active.into())
         .debug_selector(move || key.clone())
         .gap_0()
         .flex_none()
@@ -260,10 +263,13 @@ impl Point {
                         .mb(px(6.))
                         .gap(px(6.))
                         .child(caption("Pages").mt_0().mb_0())
-                        .child(field_help("pages-color", COLOR_HELP)),
+                        .child(field_help("pages-color-help", COLOR_HELP)),
                 )
                 .child(
                     segments()
+                        .id("page-colors")
+                        .role(Role::Group)
+                        .aria_label("Page colors")
                         .child(
                             segment(cx, "pages-gray", gray, |s, _| {
                                 s.edit_outputs(|c| c.black_and_white = true)

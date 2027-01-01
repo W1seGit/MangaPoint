@@ -298,7 +298,7 @@ impl Point {
             false,
             |s, _| s.check_update(true),
         )
-        .disabled(matches!(status, UpdateState::Checking));
+        .disabled_on(matches!(status, UpdateState::Checking), BG);
         let auto = preferences::switch(
             cx,
             "automatic-updates",
@@ -393,11 +393,11 @@ impl Point {
                 actions
                     .child(
                         modal_button(cx, "update-later", "Later", Tone::Normal, close)
-                            .disabled(offer.working()),
+                            .disabled_on(offer.working(), SUB),
                     )
                     .child(
                         action(cx, "update-start", glyph, title, true, Self::start_update)
-                            .disabled(offer.working()),
+                            .disabled_on(offer.working(), SUB),
                     )
             }
         }

@@ -27,6 +27,8 @@ pub(super) fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
         .child(
             row()
                 .id(("panel", i))
+                .button_role(title)
+                .aria_expanded(!s.plan.folded[i])
                 .debug_selector(move || format!("panel-{i}"))
                 .px(px(12.))
                 .h_full()
@@ -68,6 +70,8 @@ pub(super) fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
             el.child(
                 button_base(cx, "add-series", false, |s, _| s.open_picker())
                     .debug_selector(|| "add-series".into())
+                    .aria_label("Add another series to this export")
+                    .tooltip(tip("Add another series to this export"))
                     .gap(px(8.))
                     .h(px(34.))
                     .px(px(16.))
@@ -145,6 +149,8 @@ impl Point {
         let already = self.ui.exported.contains(&key);
         let check = div()
             .id(("include", i))
+            .checkbox_role(format!("Include {} in the export", c.name), selected)
+            .tooltip(tip("Include this chapter in the export"))
             .ml(px(2.))
             .mr(px(2.))
             .debug_selector(move || format!("include-chapter-{i}"))
@@ -164,13 +170,11 @@ impl Point {
         Some(
             row()
                 .id(("export-ch", i))
-                .debug_selector(move || format!("show-chapter-{i}"))
                 .w_full()
                 .gap(px(10.))
                 .px(px(4.))
                 .h(px(33.))
                 .rounded(px(6.))
-                .cursor_pointer()
                 .text_size(px(14.5))
                 .line_height(px(17.))
                 .when(shown, |el| el.bg(rgb(THIRD)))
@@ -178,23 +182,49 @@ impl Point {
                 .when(!selected, |el| el.opacity(0.5))
                 .child(check)
                 .child(
-                    div().w(px(44.)).truncate().text_color(rgb(0x817f7f)).child(
-                        c.number
-                            .map(wording::format_number)
-                            .unwrap_or_else(|| "–".into()),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex_1()
+                    row()
+                        .id(("chapter-preview", i))
+                        .button_role(format!("Show {} in the preview", c.name))
+                        .aria_selected(shown)
+                        .tooltip(tip("Show this chapter in the preview"))
+                        .debug_selector(move || format!("show-chapter-{i}"))
+                        .gap(px(10.))
                         .min_w_0()
-                        .truncate()
-                        .when(shown, |el| el.font_weight(FontWeight::SEMIBOLD))
-                        .child(c.name.clone()),
+                        .flex_1()
+                        .h_full()
+                        .cursor_pointer()
+                        .child(
+                            div().w(px(44.)).truncate().text_color(rgb(0x817f7f)).child(
+                                c.number
+                                    .map(wording::format_number)
+                                    .unwrap_or_else(|| "–".into()),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .id(("chapter-title", i))
+                                .tooltip(tip(c.name.clone()))
+                                .min_w_0()
+                                .truncate()
+                                .when(shown, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                .child(c.name.clone()),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if s.ui.chapter != i {
+                                s.ui.chapter = i;
+                                s.ui.page = 0;
+                                s.reset_preview();
+                            }
+                            s.ui.tab = 0;
+                            cx.notify()
+                        })),
                 )
                 .when(already, |el| {
                     el.child(
                         div()
+                            .id(("chapter-exported", i))
+                            .tooltip(tip("Already in an export"))
                             .rounded_full()
                             .px(px(6.))
                             .h(px(17.))
@@ -210,16 +240,7 @@ impl Point {
                         .text_color(rgb(0x817f7f))
                         .whitespace_nowrap()
                         .child(wording::human_bytes(bytes)),
-                )
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    if s.ui.chapter != i {
-                        s.ui.chapter = i;
-                        s.ui.page = 0;
-                        s.reset_preview();
-                    }
-                    s.ui.tab = 0;
-                    cx.notify()
-                })),
+                ),
         )
     }
 
@@ -230,6 +251,7 @@ impl Point {
         let overflow = 46. + 33. * n as f32 + 14. > h || self.ui.range_error.is_some();
         let toggle = row()
             .id("every-chapter")
+            .checkbox_role("Every chapter", all)
             .cursor_pointer()
             .debug_selector(|| "select-all-chapters".into())
             .pl(px(6.))
@@ -254,6 +276,8 @@ impl Point {
                 cx.notify();
             }));
         let range = div()
+            .id("export-range-entry")
+            .tooltip(tip("Export only these chapters. Press Enter or Select."))
             .debug_selector(|| "export-range".into())
             .flex_1()
             .min_w_0()
@@ -263,6 +287,7 @@ impl Point {
             .px_2()
             .child(
                 Input::new(&self.export_range)
+                    .aria_label("Chapter range")
                     .appearance(false)
                     .text_color(rgb(INK)),
             );

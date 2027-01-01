@@ -4257,6 +4257,56 @@ fn dock_export_opens_sample_until_an_explicit_choice_and_reconciles_deletions(
 }
 
 #[gpui::test]
+fn export_picker_opens_the_focused_book_with_the_keyboard(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let book = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            let id = s.book.clone();
+            s.go(Page::Export);
+            cx.notify();
+            id
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "add-series");
+    assert!(cx.debug_bounds("available-0").is_some());
+    press_keys(cx, "tab tab enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("modal-panel").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).book.clone()), book);
+}
+
+#[gpui::test]
+fn export_checkboxes_and_chapter_buttons_have_distinct_tab_stops(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    advance_frame(cx, 180);
+    let selected = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).export_keys.len());
+    assert_eq!(selected(cx), 1);
+    click(cx, "export-range");
+    press_keys(cx, "shift-tab space");
+    cx.run_until_parked();
+    assert_eq!(selected(cx), 0, "Every chapter");
+    press_keys(cx, "tab tab tab space");
+    cx.run_until_parked();
+    assert_eq!(selected(cx), 1, "Include the first chapter");
+    press_keys(cx, "tab enter");
+    cx.run_until_parked();
+    assert_eq!(selected(cx), 1, "Opening a chapter must not exclude it");
+    assert!(cx.debug_bounds("destination").is_some());
+    press_keys(cx, "tab enter");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("destination").is_none(),
+        "Send to collapsed"
+    );
+}
+
+#[gpui::test]
 fn add_export_series_uses_a_modal_without_leaving_the_editor(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (view, cx) = app(cx);
@@ -4453,8 +4503,16 @@ fn send_panel_has_a_usb_menu_and_tests_the_entered_wifi_address(cx: &mut TestApp
     click(cx, "On my reader");
     click(cx, "choose-reader-drive");
     assert!(cx.debug_bounds("browse-reader-folder").is_some());
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).dialogs.active()));
+    press_keys(cx, "tab");
+    let browse = cx.update(|w, cx| w.focused(cx).unwrap());
+    press_keys(cx, "tab");
+    assert_eq!(
+        cx.update(|w, cx| w.focused(cx).unwrap()),
+        browse,
+        "Tab left the drive menu"
+    );
+    press_keys(cx, "escape");
     assert!(cx.debug_bounds("browse-reader-folder").is_none());
     click(cx, "send-via-wifi");
     assert!(cx.debug_bounds("wifi-test-disabled").is_some());
@@ -5721,10 +5779,20 @@ fn button_transitions_retarget_and_release_on_drag_out() -> anyhow::Result<()> {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let clicked = self.1.clone();
             self.0.update(cx, |_, cx| {
+                let mut transparent = div();
+                *transparent.style() = super::button::focus_outline(Default::default());
                 div()
                     .size_full()
                     .relative()
                     .bg(rgb(0))
+                    .child(
+                        transparent
+                            .absolute()
+                            .left(px(5.))
+                            .top(px(45.))
+                            .w(px(35.))
+                            .h(px(40.)),
+                    )
                     .child(
                         super::scene::button_base(cx, "secondary", false, |_, _| {})
                             .absolute()
@@ -5740,7 +5808,8 @@ fn button_transitions_retarget_and_release_on_drag_out() -> anyhow::Result<()> {
                         .left(px(160.))
                         .top(px(20.))
                         .w(px(72.))
-                        .disabled(true),
+                        .child("Test")
+                        .disabled_on(true, 0),
                     )
                     .child(
                         super::workspace::segment(cx, "segment", true, |_, _| {})
@@ -5790,6 +5859,19 @@ fn button_transitions_retarget_and_release_on_drag_out() -> anyhow::Result<()> {
             .unwrap();
     };
     assert_eq!(frame(&mut cx, 0)?, (0x45, 0x45));
+    let painted = cx.capture_screenshot(window)?;
+    assert_eq!(
+        painted.get_pixel(20, 65)[2],
+        0,
+        "focus filled a transparent row"
+    );
+    assert_eq!(painted.get_pixel(6, 65)[2], 0xe4, "missing focus ring");
+    let red = (25..49)
+        .flat_map(|y| (178..214).map(move |x| (x, y)))
+        .map(|(x, y)| painted.get_pixel(x, y)[0])
+        .min()
+        .unwrap();
+    assert!(red < 23, "disabled button lost label contrast ({red})");
     pointer(&mut cx, over);
     frame(&mut cx, 0)?;
     let partial = frame(&mut cx, 60)?.0;

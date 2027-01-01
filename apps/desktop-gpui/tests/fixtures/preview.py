@@ -24,6 +24,11 @@ def walk(profile, click, type_keys, capture, pixels):
             expect(410, y, "ffffff" if on_page else "1e1916")
 
     step(790, 863, "sample", 1.55)
+    # A disabled primary button fades as one layer. The dark lettering
+    # must stay readable against the tinted background.
+    red = pixels(1164, 771, 202, 25)[0::3]
+    if min(red) > 27 or max(red) not in range(86, 93):
+        raise RuntimeError(f"{profile.name} disabled export label lost contrast")
     expect_zoom(True, True, True)
     step(1059, 29, "zoom-menu")
     expect(1043, 103, "161210")
@@ -78,6 +83,15 @@ def walk(profile, click, type_keys, capture, pixels):
     click(95, 514)
     time.sleep(0.65)
     step(250, 682, "add")
+    type_keys("-k", "Tab", "-k", "Tab")
+    snap("book-focus")
+    expect(815, 417, "3b2f2a")
+    if profile.name == "native":
+        # A transparent row should retain its background under the ring.
+        region = pixels(513, 406, 414, 70)
+        blue = sum(b > 175 and r < 95 for r, b in zip(region[::3], region[2::3]))
+        if not 150 < blue < 2600:
+            raise RuntimeError(f"Unexpected book focus ring ({blue} blue pixels)")
 
     root = profile / "offline/my-import"
     page = root / "chapter-2/00001.img"

@@ -336,7 +336,7 @@ impl Point {
         )
         .w_full()
         .h(px(40.))
-        .disabled(!pending || self.busy);
+        .disabled_on(!pending || self.busy, BG);
         let body = step_body().max_w(px(780.)).mt(px(16.)).child(button);
         if self.offers.is_empty() {
             return body.child(if self.busy {

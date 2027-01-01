@@ -60,6 +60,7 @@ impl Point {
         div().h(px(ROW)).child(
             row()
                 .id(("available", i))
+                .button_role(format!("Add {} to this export", b.title))
                 .debug_selector(move || format!("available-{i}"))
                 .h(px(ROW - 6.))
                 .w_full()
@@ -124,6 +125,8 @@ impl Point {
                     .child(
                         button_base(cx, "close-adding", false, |s, _| s.close_picker())
                             .debug_selector(|| "close-adding".into())
+                            .aria_label("Close")
+                            .tooltip(tip("Close"))
                             .bg(rgba(0))
                             .child(icon("x", 0x817f7f, 16.)),
                     ),

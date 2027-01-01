@@ -133,7 +133,7 @@ impl Point {
                 }
             },
         )
-        .disabled(starting);
+        .disabled_on(starting, BG);
         settings_row("Browser support", Some(&tip), None, control)
     }
 

@@ -176,6 +176,8 @@ impl Point {
     }
 
     fn drive_menu(&self, width: f32, cx: &Context<Self>) -> AnyElement {
+        use gpui_component::FocusTrapElement;
+        let (index, scope) = self.dialogs.mount(cx);
         let chosen = self.settings.reader_setup().reader_dir;
         let mut menu = menu_surface()
             .gap_0()
@@ -207,6 +209,8 @@ impl Point {
             entries = entries.child(
                 row()
                     .id(("reader-drive", i))
+                    .button_role(label.clone())
+                    .aria_selected(active)
                     .debug_selector(move || format!("reader-drive-{i}"))
                     .p(px(10.))
                     .gap(px(10.))
@@ -237,6 +241,7 @@ impl Point {
         menu = menu.child(entries).child(
             row()
                 .id("browse-reader-folder")
+                .button_role("Browse for a folder…")
                 .line_height(px(17.))
                 .debug_selector(|| "browse-reader-folder".into())
                 .cursor_pointer()
@@ -258,12 +263,19 @@ impl Point {
                 .anchor(Anchor::TopLeft)
                 .offset(point(px(0.), px(6.)))
                 .snap_to_window_with_margin(px(12.))
-                .child(menu_in(
-                    menu.relative(),
-                    "drive-menu",
-                    0.,
-                    self.settings.animations,
-                )),
+                .child(
+                    div()
+                        .tab_group()
+                        .focus_trap(("drive-choices", index), &scope)
+                        .role(Role::Menu)
+                        .aria_label("Choose your reader")
+                        .child(menu_in(
+                            menu.relative(),
+                            "drive-menu",
+                            0.,
+                            self.settings.animations,
+                        )),
+                ),
         )
         .with_priority(2)
         .into_any_element()
@@ -282,6 +294,7 @@ impl Point {
                 folder_path(path).child(
                     button(cx, "Choose…", false, |s, _| s.ui.target.choosing ^= true)
                         .debug_selector(|| "choose-reader-drive".into())
+                        .aria_expanded(self.ui.target.choosing)
                         .h(px(34.))
                         .text_size(px(13.05))
                         .font_weight(FontWeight::MEDIUM),
@@ -348,7 +361,7 @@ impl Point {
                         })
                         .text_size(px(13.05))
                         .font_weight(FontWeight::MEDIUM)
-                        .disabled(disabled),
+                        .disabled_on(disabled, DARK),
                     ),
             )
             .child(

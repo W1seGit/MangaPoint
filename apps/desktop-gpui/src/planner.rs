@@ -711,9 +711,9 @@ impl Point {
         .px(px(if w < 1700. { 12. } else { 18. }))
         .text_size(px(13.775))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(icon("download", DARK, 16.))
+        .child(button_icon("download", 16.))
         .when(w >= 1700., |el| el.child("Add to downloads"))
-        .disabled(n == 0);
+        .disabled_on(n == 0, DARK);
         self.action_bar(w).child(summary).child(
             row()
                 .gap(px(10.))

@@ -220,23 +220,6 @@ enum ActionSize {
     Large,
 }
 
-/// GPUI's SVG element takes an explicit tint. Use the button's current
-/// animated color so the icon brightens along with the hover background.
-#[derive(IntoElement)]
-struct ActionGlyph {
-    name: &'static str,
-    size: f32,
-    selector: String,
-}
-
-impl RenderOnce for ActionGlyph {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        icon(self.name, MUTED, self.size)
-            .text_color(window.text_style().color)
-            .debug_selector(move || format!("{}-glyph", self.selector))
-    }
-}
-
 fn action(
     cx: &Context<Point>,
     id: String,
@@ -260,11 +243,7 @@ fn action(
         .text_color(rgb(MUTED))
         .tooltip(scene::tip(tip))
         .hover_background(THIRD)
-        .child(ActionGlyph {
-            name: glyph,
-            size: side,
-            selector,
-        })
+        .child(button_icon(glyph, side).named(selector))
 }
 
 impl Point {
@@ -653,8 +632,8 @@ impl Point {
                 .text_size(px(13.05))
                 .when(waiting, |el| el.tooltip(tip("Set it aside for now")))
                 .gap(px(8.))
-                .disabled(stopping)
-                .child(icon(if paused { "play" } else { "pause" }, INK, 14.))
+                .disabled_on(stopping, BG)
+                .child(button_icon(if paused { "play" } else { "pause" }, 14.))
                 .child(if stopping {
                     "Pausing…"
                 } else if paused {

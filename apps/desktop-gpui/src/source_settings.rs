@@ -281,7 +281,7 @@ impl Point {
                     |s, _| s.test_sources(None),
                 )
                 .mt(px(4.))
-                .disabled(empty || !m.testing.is_empty()),
+                .disabled_on(empty || !m.testing.is_empty(), BG),
             )
             .child(
                 action(cx, "add-sources", "plus", "Add sources", true, |s, _| {
@@ -441,8 +441,8 @@ impl Point {
                     .size(px(36.))
                     .p_0()
                     .tooltip(|w, cx| Tooltip::new("Test this source again").build(w, cx))
-                    .disabled(testing)
-                    .child(icon("refresh-cw", INK, 14.)),
+                    .disabled_on(testing, SUB)
+                    .child(button_icon("refresh-cw", 14.)),
             )
             .child(
                 button_base(cx, "remove", false, move |s, _| {

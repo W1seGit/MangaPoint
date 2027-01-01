@@ -914,7 +914,7 @@ impl Point {
                     }
                 },
             )
-            .disabled(disabled);
+            .disabled_on(disabled, BG);
             let warning=StyledText::new("Wi-Fi is not recommended. The files can be very large, the reader takes them very slowly (a whole series can take an hour or more), and sending too much at once can freeze the reader. It has not been tested much, so use it at your own risk. USB, or the reader's SD card in your computer, is much safer.")
                 .with_highlights([(0.."Wi-Fi is not recommended.".len(),HighlightStyle{font_weight:Some(FontWeight::BOLD),..Default::default()})]);
             let input = reader_input("reader-address", "Reader address", &e.address, window, cx)
@@ -948,7 +948,7 @@ impl Point {
                 s.save_editor();
             }
         })
-        .disabled(!dirty);
+        .disabled_on(!dirty, BG);
         let footer=row().mt(px(24.)).gap(px(12.)).flex_wrap().child(remove)
             .when(info.is_some(), |el| {
                 el.child(

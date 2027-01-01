@@ -229,6 +229,11 @@ impl Point {
             out.push(
                 div()
                     .id(key)
+                    .tooltip(tip(if edge.vertical() {
+                        "Drag to make this column wider or narrower"
+                    } else {
+                        "Drag to resize the panels"
+                    }))
                     .debug_selector(move || key.into())
                     .absolute()
                     .occlude()

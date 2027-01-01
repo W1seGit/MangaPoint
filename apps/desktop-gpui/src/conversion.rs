@@ -248,6 +248,8 @@ impl Point {
             .child(
                 row()
                     .id(("conversion-tuning", i))
+                    .button_role(title)
+                    .aria_expanded(open)
                     .debug_selector(move || format!("conversion-{title}"))
                     .cursor_pointer()
                     .gap(px(4.))
@@ -300,6 +302,8 @@ impl Point {
         };
         col()
             .id(name)
+            .button_role(label)
+            .aria_toggled(active.into())
             .debug_selector(move || {
                 if name == "manual" {
                     "crop-manual".into()
@@ -425,6 +429,7 @@ impl Point {
     ) -> Stateful<Div> {
         row()
             .id(id)
+            .checkbox_role(label, value)
             .debug_selector(move || id.into())
             .cursor_pointer()
             .gap(px(9.))
@@ -597,7 +602,7 @@ impl Point {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(MUTED))
                 .bg(rgb(DARK))
-                .disabled(c.contrast == 50),
+                .disabled_on(c.contrast == 50, DARK),
             )
             .child(Self::heading("Shading style", Some(help::SHADING)).mt(px(22.)))
             .child(
@@ -645,6 +650,8 @@ impl Point {
                 )));
             let header = row()
                 .id(("edit-group", i))
+                .button_role(name)
+                .aria_expanded(open)
                 .debug_selector(move || format!("edit-{name}"))
                 .h(px(40.))
                 .gap(px(8.))

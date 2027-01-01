@@ -242,7 +242,7 @@ impl Point {
             )
             .child(
                 action(cx, "add-store", "plus", "Add store", false, |_, _| {})
-                    .disabled(m.store.read(cx).value().trim().is_empty())
+                    .disabled_on(m.store.read(cx).value().trim().is_empty(), SUB)
                     .with_window(cx.listener(|s, _, w, cx| s.add_store(w, cx))),
             );
         let search = row()

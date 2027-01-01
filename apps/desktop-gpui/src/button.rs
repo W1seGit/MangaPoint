@@ -105,6 +105,30 @@ impl Button {
         self
     }
 
+    /// GPUI applies opacity to each draw primitive. Fading a label on
+    /// top of an already faded fill lets that fill show through twice.
+    /// Blend both against the panel so they fade together, as in .btn.
+    pub fn disabled_on(mut self, disabled: bool, panel: u32) -> Self {
+        if disabled {
+            self.activate = None;
+            self.inner = self.inner.cursor_default();
+            let style = self.inner.style();
+            let fade = |color: Hsla| rgb(panel).blend(color.opacity(0.45).to_rgb());
+            if let Some(fill) = style
+                .background
+                .as_ref()
+                .and_then(Fill::color)
+                .and_then(|c| c.as_solid())
+            {
+                style.background = Some(fade(fill).into());
+            }
+            if let Some(color) = style.text.color {
+                style.text.color = Some(fade(color).into());
+            }
+        }
+        self
+    }
+
     pub fn hover_background(mut self, color: u32) -> Self {
         self.hover_background = Some(color);
         self
@@ -114,13 +138,77 @@ impl Button {
 /// The standard two-pixel keyboard outline. It must not change the
 /// box model or show during pointer navigation.
 pub fn focus_outline(style: StyleRefinement) -> StyleRefinement {
+    // An outer box shadow paints the entire rect, so only use it behind
+    // opaque content. Inset shadows leave a hole for transparent rows.
+    focus_ring(style, true)
+}
+
+pub fn filled_focus_outline(style: StyleRefinement) -> StyleRefinement {
+    focus_ring(style, false)
+}
+
+fn focus_ring(style: StyleRefinement, inset: bool) -> StyleRefinement {
     style.shadow(vec![BoxShadow {
         color: rgb(0x3584e4).into(),
         spread_radius: px(2.),
-        inset: false,
+        inset,
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
     }])
+}
+
+/// Keyboard and accessibility behavior for controls whose contents
+/// determine their own shape (cards, disclosure headings and checkboxes).
+pub trait Control: StatefulInteractiveElement + Sized {
+    fn button_role(self, label: impl Into<SharedString>) -> Self {
+        self.role(Role::Button)
+            .aria_label(label)
+            .tab_index(0)
+            .focus_visible(focus_outline)
+    }
+
+    fn checkbox_role(self, label: impl Into<SharedString>, checked: bool) -> Self {
+        self.role(Role::CheckBox)
+            .aria_label(label)
+            .aria_toggled(checked.into())
+            .tab_index(0)
+            .focus_visible(focus_outline)
+    }
+}
+
+impl Control for Stateful<Div> {}
+
+/// GPUI's SVG element takes an explicit tint. Use the button's current
+/// animated color so the icon brightens along with the hover background.
+#[derive(IntoElement)]
+pub struct ButtonIcon {
+    name: &'static str,
+    size: f32,
+    selector: Option<String>,
+}
+
+impl RenderOnce for ButtonIcon {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        illustrations::icon(self.name, INK, self.size)
+            .text_color(window.text_style().color)
+            .when_some(self.selector, |icon, selector| {
+                icon.debug_selector(move || format!("{selector}-glyph"))
+            })
+    }
+}
+
+pub fn button_icon(name: &'static str, size: f32) -> ButtonIcon {
+    ButtonIcon {
+        name,
+        size,
+        selector: None,
+    }
+}
+impl ButtonIcon {
+    pub fn named(mut self, selector: String) -> Self {
+        self.selector = Some(selector);
+        self
+    }
 }
 
 pub fn button(
@@ -354,7 +442,7 @@ impl RenderOnce for Button {
         };
         element
             .tab_index(0)
-            .focus_visible(focus_outline)
+            .focus_visible(|style| focus_ring(style, paint.background.a < 1.))
             .on_click(activate)
             .on_hover(move |v, window, _| {
                 over.set(Pointer {

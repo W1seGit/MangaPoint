@@ -549,7 +549,7 @@ impl Point {
                 .text_size(px(13.775))
                 .font_weight(FontWeight::SEMIBOLD)
                 .debug_selector(|| "import-commit".into())
-                .disabled(!r.ready() || self.busy)
+                .disabled_on(!r.ready() || self.busy, SUB)
                 .child(caption),
         )
     }

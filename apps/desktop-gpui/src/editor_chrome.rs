@@ -65,6 +65,7 @@ impl Point {
                 el.child(
                     div().flex_1().min_w_0().h(px(30.)).child(
                         Input::new(f)
+                            .aria_label("Go to page")
                             .appearance(false)
                             .text_color(rgb(INK))
                             .h(px(30.))

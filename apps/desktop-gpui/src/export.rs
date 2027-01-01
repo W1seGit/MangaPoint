@@ -384,6 +384,8 @@ impl Point {
             };
             let toggle = div()
                 .id(("include-series", i))
+                .checkbox_role(format!("Include {} in the export", book.title), enabled)
+                .tooltip(tip("Include this series in the export"))
                 .debug_selector(move || format!("include-series-{i}"))
                 .cursor_pointer()
                 .mx(px(2.))
@@ -400,6 +402,9 @@ impl Point {
             panel = panel.child(
                 row()
                     .id(("plan-item", i))
+                    .button_role(format!("Edit {}", book.title))
+                    .aria_selected(active)
+                    .tooltip(tip(book.title.clone()))
                     .debug_selector(move || format!("plan-item-{i}"))
                     .cursor_pointer()
                     .gap(px(10.))
@@ -430,6 +435,8 @@ impl Point {
                             }
                         })
                         .debug_selector(move || format!("remove-series-{i}"))
+                        .aria_label(format!("Remove {} from this export", book.title))
+                        .tooltip(tip("Take it out of this export"))
                         .h(px(34.))
                         .px(px(16.))
                         .bg(rgba(0))
@@ -562,7 +569,7 @@ impl Point {
             .text_size(px(14.5))
             .font_weight(FontWeight::SEMIBOLD)
             .when(!exporting && !self.busy && chapters > 0, |e| {
-                e.child(icon("file-down", DARK, 18.))
+                e.child(button_icon("file-down", 18.))
             })
             .child(label)
             .debug_selector(move || {
@@ -572,7 +579,7 @@ impl Point {
                     "export-start".into()
                 }
             })
-            .disabled(disabled);
+            .disabled_on(disabled, DARK);
         summary.child(button)
     }
 }
