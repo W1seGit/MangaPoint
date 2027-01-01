@@ -437,7 +437,8 @@ impl Point {
                         .h(px(34.))
                         .px(px(16.))
                         .bg(rgba(0))
-                        .child(icon("x", 0x817f7f, 14.)),
+                        .text_color(rgb(0x817f7f))
+                        .child(button_icon("x", 14.)),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if !active {

@@ -5955,6 +5955,81 @@ fn setup_slides_page_by_page_and_keeps_navigation_stationary(cx: &mut TestAppCon
     assert!((f32::from(delta) - 20.5).abs() <= 0.5, "{delta:?}");
 }
 
+/// Check the actual GPU colors above and below the hover transition.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn preset_cards_fade_and_actions_have_distinct_tints() -> anyhow::Result<()> {
+    use gpui::{HeadlessAppContext, point, size};
+    use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
+    use std::{sync::Arc, time::Duration};
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(CosmicTextSystem::new("Inter")),
+        Arc::new(()),
+        || Ok(Some(Box::new(WgpuHeadlessRenderer::new()?))),
+    );
+    cx.update(super::init_ui);
+    let (tx, _rx) = async_channel::unbounded();
+    let window = cx
+        .open_window(size(px(1440.), px(900.)), |window, cx| {
+            let view = test_view(window, cx);
+            view.update(cx, |s, _| {
+                s.tx = tx;
+                s.go(Page::Export);
+                s.create_preset("Paper", s.edits.conversion.clone(), true);
+            });
+            cx.new(|cx| Root::new(view, window, cx))
+        })?
+        .into();
+    cx.simulate_window_scale_factor_change(window, 1.);
+    let frame = |cx: &mut HeadlessAppContext, ms| -> anyhow::Result<_> {
+        cx.advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+        cx.run_until_parked();
+        cx.capture_screenshot(window)
+    };
+    let hover = |cx: &mut HeadlessAppContext, x, y| -> anyhow::Result<()> {
+        cx.update_window(window, |_, window, cx| {
+            window.simulate_mouse_move(point(px(x), px(y)), cx)
+        })?;
+        frame(cx, 0)?;
+        Ok(())
+    };
+    frame(&mut cx, 0)?;
+    let rest = frame(&mut cx, 300)?;
+    // The reference draws one three-pixel dash per six pixels on the
+    // straight edge. GPUI's default dashed border repeats twice as often.
+    let dashes = (36..216)
+        .filter(|&x| rest.get_pixel(x, 254)[0] > 56 && rest.get_pixel(x - 1, 254)[0] <= 56)
+        .count();
+    assert!((29..=31).contains(&dashes), "saw {dashes} dashes");
+    assert_eq!(rest.get_pixel(128, 70)[0], 0x16);
+    hover(&mut cx, 128., 70.)?;
+    let mid = frame(&mut cx, 53)?;
+    let red = mid.get_pixel(128, 70)[0];
+    assert!((0x17..0x3b).contains(&red), "Manga snapped to {red}");
+    assert_eq!(mid.get_pixel(128, 124)[0], 0x16, "unrelated card changed");
+    assert_eq!(frame(&mut cx, 200)?.get_pixel(128, 70)[0], 0x3b);
+    for (x, low, high) in [(184, 142, 171), (214, 192, 241)] {
+        hover(&mut cx, x as f32, 226.)?;
+        let mid = frame(&mut cx, 46)?;
+        let red = mid.get_pixel(x - 11, 226)[0];
+        assert!((0x3c..0x45).contains(&red), "icon snapped to {red}");
+        let painted = frame(&mut cx, 200)?;
+        let red = (219..234)
+            .flat_map(|y| (x - 7..x + 8).map(move |i| (i, y)))
+            .map(|(x, y)| painted.get_pixel(x, y)[0])
+            .max()
+            .unwrap();
+        assert!((low..high).contains(&red), "unexpected tint {red} at {x}");
+    }
+    Ok(())
+}
+
 /// Sample the actual native paint at intermediate times, including an
 /// interrupted hover. A pair of identical endpoint screenshots misses jumps.
 #[cfg(target_os = "linux")]

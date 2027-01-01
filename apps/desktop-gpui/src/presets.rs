@@ -256,14 +256,12 @@ impl Point {
                 cx,
             ));
         }
-        list.child(
-            super::send_panel::new_button(cx, "new-preset", "New preset", |s, _| s.new_preset())
-                .tooltip(tip("Keep this series' settings as a preset of your own"))
-                .mt_0(),
-        )
+        list.child(card::Add(
+            card::new_button(cx, "new-preset", "New preset", |s, _| s.new_preset())
+                .tooltip(tip("Keep this series' settings as a preset of your own")),
+        ))
     }
-    fn preset_card(&self, card: PresetCard, cx: &Context<Self>) -> Stateful<Div> {
-        use illustrations::icon;
+    fn preset_card(&self, card: PresetCard, cx: &Context<Self>) -> card::Card {
         let PresetCard {
             id,
             name,
@@ -330,31 +328,26 @@ impl Point {
                     .child("edited"),
             );
         }
+        let mut actions = Vec::new();
         if kind == Kind::Mine
             && let Some(key) = &id
         {
-            let mut actions = row().gap(px(2.)).flex_none();
-            for (glyph, tip) in [
-                ("save", "Save this series' settings to this preset"),
-                ("trash", "Delete this preset"),
+            for (glyph, color, tip) in [
+                ("save", INK, "Save this series' settings to this preset"),
+                ("trash", 0xf08585, "Delete this preset"),
             ] {
                 let (id, name) = (key.clone(), name.clone());
-                actions = actions.child(
+                actions.push((
+                    color,
                     row()
                         .id(glyph)
                         .button_role(tip)
-                        .when(!active, |e| {
-                            e.opacity(0.)
-                                .group_hover("preset", |e| e.opacity(1.))
-                                .focus_visible(|e| button::focus_outline(e).opacity(1.))
-                        })
                         .debug_selector(move || format!("preset-{glyph}"))
                         .size(px(28.))
                         .rounded(px(6.))
                         .justify_center()
                         .cursor_pointer()
-                        .hover(|e| e.bg(rgb(THIRD)))
-                        .child(icon(glyph, 0x817f7f, 15.))
+                        .child(button_icon(glyph, 15.))
                         .tooltip(move |w, cx| {
                             gpui_component::tooltip::Tooltip::new(tip).build(w, cx)
                         })
@@ -367,53 +360,38 @@ impl Point {
                             });
                             cx.notify()
                         })),
-                );
+                ));
             }
-            head = head.child(actions);
         }
-        if active {
-            head = head.child(icon("check", INK, 14.).flex_none())
-        }
-        let fill = match (last, active) {
-            (true, true) => THIRD,
-            (false, false) => DARK,
-            _ => SUB,
-        };
-        col()
+        let description = (active && !description.is_empty()).then(|| {
+            div()
+                .when(last, |e| {
+                    e.debug_selector(|| "last-export-description".into())
+                })
+                .mt(px(8.))
+                .mb(px(2.))
+                .text_size(px(11.89))
+                .line_height(px(17.835))
+                .text_color(rgb(0x817f7f))
+                .child(description)
+        });
+        let body = col()
             .id(SharedString::from(key.clone()))
             .button_role(name.clone())
             .aria_toggled(active.into())
             .debug_selector(move || key.clone())
-            .group("preset")
-            .cursor_pointer()
-            .gap_0()
-            .rounded(px(10.))
-            .flex_none()
-            .border_1()
-            .border_color(rgb(if active { INK } else { THIRD }))
-            .px(px(12.))
-            .py(px(9.))
-            .bg(rgb(fill))
-            .hover(move |e| e.bg(rgb(if last { THIRD } else { SUB })))
-            .child(head)
-            .when(active && !description.is_empty(), |el| {
-                el.child(
-                    div()
-                        .when(last, |e| {
-                            e.debug_selector(|| "last-export-description".into())
-                        })
-                        .mt(px(8.))
-                        .mb(px(2.))
-                        .text_size(px(11.89))
-                        .line_height(px(17.835))
-                        .text_color(rgb(0x817f7f))
-                        .child(description),
-                )
-            })
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.load_preset(id.clone(), name.clone(), settings.clone());
                 cx.notify()
-            }))
+            }));
+        card::Card {
+            body,
+            head,
+            description,
+            active,
+            last,
+            actions,
+        }
     }
     fn load_preset(&mut self, id: Option<String>, name: String, settings: ConversionSettings) {
         let same = self.edits.conversion == settings;

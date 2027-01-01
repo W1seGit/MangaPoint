@@ -69,37 +69,6 @@ pub(super) fn option(
         .child(div().min_w_0().truncate().child(title))
 }
 
-pub(super) fn new_button(
-    cx: &Context<Point>,
-    id: &'static str,
-    title: &'static str,
-    action: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
-    row()
-        .id(id)
-        .button_role(title)
-        .debug_selector(move || id.into())
-        .flex_none()
-        .h(px(37.))
-        .mt(px(6.))
-        .w_full()
-        .gap(px(8.))
-        .justify_center()
-        .cursor_pointer()
-        .rounded(px(10.))
-        .border_1()
-        .border_dashed()
-        .border_color(rgb(LINE))
-        .text_color(rgb(MUTED))
-        .hover(|e| e.bg(rgb(SUB)).border_color(rgb(MUTED)).text_color(rgb(INK)))
-        .child(icon("plus", MUTED, 14.))
-        .child(title)
-        .on_click(cx.listener(move |s, _, _, cx| {
-            action(s, cx);
-            cx.notify()
-        }))
-}
-
 fn reader_card(
     cx: &Context<Point>,
     key: String,
@@ -107,7 +76,7 @@ fn reader_card(
     name: String,
     size: Option<String>,
     active: bool,
-) -> Stateful<Div> {
+) -> card::Card {
     let phone = size.is_none();
     let mut head = row()
         .h(px(26.))
@@ -122,31 +91,18 @@ fn reader_card(
                 .child(size),
         )
     }
-    col()
+    let description = phone.then(|| {
+        div()
+            .text_color(rgb(MUTED))
+            .text_size(px(12.47))
+            .line_height(px(15.))
+            .child("Color pages exactly as downloaded, as a CBZ or a PDF.")
+    });
+    let body = col()
         .id(SharedString::from(key.clone()))
         .button_role(name)
         .aria_toggled(active.into())
         .debug_selector(move || key.clone())
-        .gap_0()
-        .flex_none()
-        .px(px(12.))
-        .py(px(9.))
-        .border_1()
-        .border_color(rgb(if active { INK } else { THIRD }))
-        .rounded(px(10.))
-        .cursor_pointer()
-        .when(active, |e| e.bg(rgb(SUB)))
-        .hover(|e| e.bg(rgb(SUB)))
-        .child(head.when(active, |e| e.child(icon("check", INK, 14.).flex_none())))
-        .when(phone, |el| {
-            el.child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .text_size(px(12.47))
-                    .line_height(px(15.))
-                    .child("Color pages exactly as downloaded, as a CBZ or PDF."),
-            )
-        })
         .on_click(cx.listener(move |s, _, _, cx| {
             if !active {
                 s.save_reader_target(cx);
@@ -154,7 +110,15 @@ fn reader_card(
                 s.reader_changed();
                 cx.notify()
             }
-        }))
+        }));
+    card::Card {
+        body,
+        head,
+        description,
+        active,
+        last: false,
+        actions: Vec::new(),
+    }
 }
 
 impl Point {
@@ -211,11 +175,15 @@ impl Point {
                         )
                     }),
             )
-            .child(new_button(cx, "send-add-reader", "New device", |s, _| {
-                s.ui.section = 0;
-                s.ui.add_device = false;
-                s.go(Settings);
-            }))
+            .child(card::Add(
+                card::new_button(cx, "send-add-reader", "New device", |s, _| {
+                    s.ui.section = 0;
+                    s.ui.add_device = false;
+                    s.go(Settings);
+                })
+                .mt(px(6.))
+                .tooltip(tip("Readers are added in Settings")),
+            ))
     }
 
     fn format_choices(&self, original: bool, width: f32, cx: &Context<Self>) -> Div {

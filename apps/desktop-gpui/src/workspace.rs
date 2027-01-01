@@ -2,6 +2,8 @@
 //! catalog worker so dragging a crop never queues stale work behind a download.
 use super::*;
 use scene::*;
+#[path = "export_card.rs"]
+mod card;
 #[path = "conversion.rs"]
 mod conversion;
 #[path = "destination.rs"]
