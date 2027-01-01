@@ -67,6 +67,7 @@ python3 apps/desktop-gpui/headless.py --keyboard
 python3 apps/desktop-gpui/headless.py --filters
 python3 apps/desktop-gpui/headless.py --library
 python3 apps/desktop-gpui/headless.py --tasks
+python3 apps/desktop-gpui/headless.py --reader
 python3 apps/desktop-gpui/headless.py --chapters
 python3 apps/desktop-gpui/headless.py --workflow
 python3 apps/desktop-gpui/headless.py --planner
@@ -99,6 +100,8 @@ Use `--library` to measure poster lift and press, inspect the menu and informati
 Use `--tasks` to reorder, pause, retry and cancel batches from a saved queue. The test clears history, copies a preset from an export, and removes missing and present files from a temporary folder. It verifies that the downloaded pages survive. It then restarts both apps, pauses a real transfer from the offline catalog, checks the dock and progress bar, and compares the files after resuming the unfinished chapter.
 
 Use `--chapters` to hold a slow chapter request open and exercise empty filters, invalid ranges, gaps, a missing source and the offline list. Both apps use a disposable saved series. The check also cancels deletion and verifies the chapter keys and file sizes on disk.
+
+Use `--reader` to retry a damaged page, navigate past a missing chapter, check the controls fade or stay pinned over artwork, switch chapters and try preset and typed zoom values. It compares the visible pages on resume, reopens the app and checks the saved position and completed chapters against the original.
 
 Use `--workflow` to also select a chapter, choose a source, verify the selection and return to Adaptive, download the five fixture pages, open them in the reader, upgrade to original quality and return with Escape. It checks both profiles for the same chapter key across the replacement and verifies that the last page was saved. The fixture and the downloaded files stay inside the temporary profiles.
 

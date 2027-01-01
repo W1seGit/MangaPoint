@@ -1,6 +1,7 @@
 //! A borrowed view of one chapter table. Both the series workspace and each
 //! planner entry use the same virtual rows, column widths and sort controls.
 use super::*;
+use scene::tabular_numbers;
 
 pub struct ChapterGrid<'a> {
     pub app: &'a Point,
@@ -16,12 +17,6 @@ pub struct ChapterGrid<'a> {
     pub chapters: &'a [ChapterRequest],
     pub chapter_sources: &'a [library::SavedSource],
     pub scroll: &'a UniformListScrollHandle,
-}
-
-fn tabular_numbers() -> FontFeatures {
-    static FEATURES: std::sync::LazyLock<FontFeatures> =
-        std::sync::LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
-    FEATURES.clone()
 }
 
 fn selector(slot: Option<usize>, name: impl Into<String>) -> String {

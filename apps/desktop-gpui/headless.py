@@ -1220,6 +1220,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     imported = scenario == "imported"
     keyboard = scenario == "keyboard"
     library = scenario == "library"
+    reader = scenario == "reader"
     tasks = scenario == "tasks"
     chapters = scenario == "chapters"
     filters = scenario == "filters"
@@ -1231,7 +1232,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     sources = scenario == "sources"
     onboarding = scenario == "onboarding"
     dock = scenario == "dock"
-    start_in_app = tasks or library or chapters or keyboard or filters or review or imported or export or updates or settings or devices or sources or dock
+    start_in_app = reader or tasks or library or chapters or keyboard or filters or review or imported or export or updates or settings or devices or sources or dock
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -1241,6 +1242,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     reference_dock = None
     reference_onboarding = None
     reference_sources = None
+    reference_progress = None
     reference_readers = None
     reference_review = None
     reference_presets = None
@@ -1271,8 +1273,11 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
             from runpy import run_path
             chapter_test = run_path(str(Path(__file__).parent / "tests/fixtures/chapters.py"))
             chapter_test["seed"](profile)
-        if imported or export:
-            seed_import(profile, pages=5 if export else 1)
+        if reader:
+            from runpy import run_path
+            reader_test = run_path(str(Path(__file__).parent / "tests/fixtures/reader.py"))
+        if imported or export or reader:
+            seed_import(profile, pages=1 if imported else 5)
         if export:
             (profile / "local-export").mkdir()
         isolated = dict(env, MANGAPOINT_HOME=str(profile), GDK_BACKEND="wayland",
@@ -1384,6 +1389,10 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                     if not 0.88 <= ratio <= 1.12:
                         raise RuntimeError("Text weight or placement differs from the original")
                 reference_coverage = coverage
+            elif reader:
+                progress = reader_test["walk"](
+                    profile, click, type_keys, capture, lambda *box: pixels_in(isolated, *box),
+                )
             elif tasks:
                 presets = history["walk"](
                     profile, click, type_keys, capture, lambda *box: pixels_in(isolated, *box),
@@ -1478,7 +1487,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
             if catalog:
                 (profile / "server-data/fixture.stop").touch()
 
-        if tasks or library or imported or review or settings or onboarding:
+        if reader or tasks or library or imported or review or settings or onboarding:
             # Restart the normal binary against the same disposable profile.
             time.sleep(0.4)
             if tasks:
@@ -1493,6 +1502,16 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                 time.sleep(2)
                 fullscreen(runtime, isolated)
                 time.sleep(1)
+                if reader:
+                    finished = reader_test["reopen"](
+                        profile, click, type_keys, capture, lambda *box: pixels_in(isolated, *box),
+                    )
+                    progress += (finished,)
+                    if reference_progress is not None:
+                        reader_test["compare"](reference_progress, progress)
+                    reference_progress = progress
+                    (profile / "server-data/fixture.stop").touch()
+                    continue
                 if tasks:
                     files = history["transfer"](
                         profile, click, capture, lambda *box: pixels_in(isolated, *box),
@@ -1557,6 +1576,7 @@ def main():
         "original": "Compare color previews and original-quality CBZ and PDF exports",
         "editor": "Apply crop, zoom and shading edits and compare the exported pages",
         "export": "Compare local XTC exports from the two real editors",
+        "reader": "Read, zoom and resume local chapters across restarts",
         "tasks": "Check saved queue actions, retries, multi-file exports and presets",
         "library": "Compare poster motion, filtering and deletion with a mixed library",
         "chapters": "Exercise loading, empty results, partial sources and saved chapters offline",

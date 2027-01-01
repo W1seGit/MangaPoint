@@ -3113,11 +3113,21 @@ fn reader_missing_chapter_recovers_and_late_results_do_not_reopen_it(cx: &mut Te
         })
     });
     cx.run_until_parked();
+    let label = cx.debug_bounds("reader-retry").unwrap();
+    assert!(label.top() >= cx.debug_bounds("reader-chapter-picker").unwrap().bottom());
+    assert!(cx.debug_bounds("reader-end-back").is_some());
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        let progress = s.db.reading_of(&s.book).unwrap();
+        assert_eq!(progress.chapter.as_deref(), Some(s.chapter.as_str()));
+        assert!(!progress.is_read(&s.chapter));
+        assert_eq!((progress.page, progress.scroll), (0, 0.));
+    });
     click(cx, "reader-retry");
     assert!(cx.debug_bounds("reader-opening").is_some());
-    let (Command::Read(..), retry) = rx.try_recv().unwrap() else {
-        panic!("missing retry")
-    };
+    let (_, retry) = std::iter::from_fn(|| rx.try_recv().ok())
+        .find(|(job, _)| matches!(job, Command::Read(..)))
+        .expect("missing retry");
     cx.simulate_keystrokes("escape");
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
@@ -3269,6 +3279,214 @@ fn reader_escape_exits_only_fullscreen_requested_by_the_reader(cx: &mut TestAppC
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Book);
+}
+
+fn reader_with_chapters(s: &mut Point, dir: &std::path::Path, count: usize) {
+    sample(s, dir);
+    let chapters = &mut s.db.series[0].chapters;
+    for n in 2..=count {
+        chapters.push(library::DownloadedChapter {
+            key: format!("chapter-{n}"),
+            name: format!("Chapter {n}"),
+            number: Some(n as f64),
+            ..chapters[0].clone()
+        });
+    }
+    open_sample(s);
+}
+
+#[gpui::test]
+fn reader_choosing_a_chapter_at_the_top_starts_at_zero_until_scroll(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    let pages = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            reader_with_chapters(s, dir.path(), 4);
+            cx.notify();
+            s.pages.clone()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "reader-chapter-picker");
+    click(cx, "reader-chapter-2");
+    let request = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|(job, request)| {
+            matches!(job,super::Command::Read(_,k) if k=="chapter-3").then_some(request)
+        })
+        .unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(super::Event::Pages(request, pages, vec![0., 1.5, 3.]), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        let p = s.db.reading_of(&s.book).unwrap();
+        assert_eq!(p.chapter.as_deref(), Some("chapter-3"));
+        assert_eq!((p.page, p.scroll), (0, 0.));
+    });
+    press_keys(cx, "pagedown");
+    advance_frame(cx, 300);
+    assert!(cx.update(|_, cx| {
+        let s = view.read(cx);
+        s.db.reading_of(&s.book).unwrap().scroll > 0.
+    }));
+}
+
+#[gpui::test]
+fn reader_wrapped_end_card_keeps_navigation_above_the_caption(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            reader_with_chapters(s, dir.path(), 4);
+            let book = &mut s.db.series[0];
+            book.chapters[2].number = None;
+            book.chapters[2].name = "Red Fields and the Story of the Forgotten Mountain".into();
+            s.chapter = book.chapters[3].key.clone();
+            let pages = std::mem::take(&mut s.pages);
+            s.show_pages(pages, vec![0., 1.5, 3.]);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    press_keys(cx, "end");
+    advance_frame(cx, 50);
+    let prev = cx.debug_bounds("reader-prev-chapter").unwrap();
+    let back = cx.debug_bounds("reader-end-back").unwrap();
+    let screen = cx.update(|window, _| window.viewport_size());
+    assert!(
+        (back.top() - prev.bottom() - px(22.)).abs() <= px(1.),
+        "{prev:?} {back:?}"
+    );
+    assert!(
+        (back.bottom() - screen.height + px(112.)).abs() <= px(1.),
+        "{back:?}"
+    );
+    cx.simulate_event(gpui::ScrollEvent {
+        position: back.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(180.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("reader-end-back")
+            .is_none_or(|b| b.top() >= back.top() + px(179.)),
+        "scroll stalled over the card"
+    );
+}
+
+#[gpui::test]
+fn reader_chapter_menu_fits_named_extras_and_stays_in_the_viewport(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            reader_with_chapters(s, dir.path(), 4);
+            let ch = &mut s.db.series[0].chapters[2];
+            ch.number = None;
+            ch.name = "Red Fields and the Story of the Forgotten Mountain".into();
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "reader-chapter-picker");
+    let named = cx.debug_bounds("reader-chapter-2").unwrap();
+    assert!(
+        named.size.width > px(315.),
+        "Clipped named extra at {named:?}"
+    );
+    press_keys(cx, "escape");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.db.series[0].chapters[2].name = "Very long\nsubtitle ".repeat(100);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "reader-chapter-picker");
+    let longest = cx.debug_bounds("reader-chapter-2").unwrap();
+    let window = cx.update(|w, _| w.viewport_size());
+    assert!(longest.size.width > named.size.width);
+    assert!(longest.left() >= px(6.) && longest.right() <= window.width - px(6.));
+}
+
+#[gpui::test]
+fn reader_header_and_chapter_menu_are_keyboard_accessible(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            reader_with_chapters(s, dir.path(), 4);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    press_keys(cx, "tab tab tab space");
+    let first = cx.debug_bounds("reader-chapter-0").expect("chapter menu");
+    let last = cx.debug_bounds("reader-chapter-3").unwrap();
+    assert_eq!(last.top() - first.top(), px(3. * 37.));
+    press_keys(cx, "tab tab enter");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).chapter.clone()),
+        "chapter-2"
+    );
+    assert!(cx.debug_bounds("reader-chapter-0").is_none());
+    press_keys(cx, "tab tab enter");
+    assert!(cx.debug_bounds("reader-settings-close").is_some());
+    press_keys(cx, "escape");
+    assert!(cx.debug_bounds("reader-stage").is_some());
+}
+
+#[gpui::test]
+fn reader_remembers_explicit_fit_without_pinning_untouched_zoom(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            sample(s, dir.path());
+            open_sample(s);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    let saved = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|(job, _)| {
+                if let super::Command::Bookmark(_, _, _, _, _, prefs) = job {
+                    Some(prefs.zoom)
+                } else {
+                    None
+                }
+            })
+            .last()
+    };
+    assert_eq!(saved(), Some(None));
+    click(cx, "reader-view-button");
+    click(cx, "reader-zoom-box");
+    click(cx, "reader-zoom-toggle");
+    assert!(cx.debug_bounds("reader-zoom-150").is_some());
+    press_keys(cx, "escape");
+    assert!(cx.debug_bounds("reader-zoom-150").is_none());
+    assert!(cx.debug_bounds("reader-settings-close").is_some());
+    press_keys(cx, "escape");
+    assert!(cx.debug_bounds("reader-stage").is_some());
+    press_keys(cx, "pagedown");
+    cx.update(|_, cx| view.update(cx, |s, _| s.flush_reader()));
+    assert_eq!(
+        saved(),
+        Some(None),
+        "dismissing the zoom field must not pin a value"
+    );
+    press_keys(cx, "0");
+    advance_frame(cx, 300);
+    assert_eq!(saved(), Some(Some(100)), "explicit reset is a preference");
 }
 
 #[gpui::test]

@@ -8,6 +8,12 @@ pub const THIRD: u32 = 0x45362e;
 pub const INK: u32 = 0xaa8d7e;
 pub const LIGHT: u32 = 0xd9c5b9;
 pub const PIXEL: &str = "Pixelify Sans";
+pub fn tabular_numbers() -> FontFeatures {
+    static FEATURES: std::sync::LazyLock<FontFeatures> =
+        std::sync::LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+    FEATURES.clone()
+}
+
 pub fn load_fonts(cx: &App) {
     macro_rules! fonts{($($file:literal),*)=>{vec![$(Cow::Borrowed(&include_bytes!(concat!("../fonts/",$file,".ttf"))[..])),*]}}
     cx.text_system()

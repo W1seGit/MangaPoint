@@ -1,6 +1,7 @@
 //! Continuous chapter reader. Coordinates in edges are multiples of the
 //! column width, so zooming and resizing never remeasure or decode the book.
 use super::*;
+use gpui_component::FocusTrapElement;
 use gpui_component::scroll::{Scrollbar, ScrollbarHandle};
 use illustrations::icon;
 use read_rules::{
@@ -37,6 +38,7 @@ impl Transition {
 #[derive(Default)]
 struct Layout {
     edges: Vec<f32>,
+    viewport: (f32, f32),
     width: f32,
     height: f32,
     column: f32,
@@ -46,8 +48,20 @@ struct Layout {
     resume: f32,
 }
 impl Layout {
+    // A successful listing has an initial zero followed by one edge
+    // per page. An empty chapter still has a divider and an end card.
+    fn empty_chapter(&self) -> bool {
+        self.edges.len() == 1
+    }
+    fn page_height(&self, column: f32) -> f32 {
+        if self.empty_chapter() {
+            86.
+        } else {
+            column * self.edges.last().copied().unwrap_or_default()
+        }
+    }
     fn total(&self) -> f32 {
-        self.column * self.edges.last().copied().unwrap_or_default()
+        self.page_height(self.column)
     }
     fn limit(&self) -> f32 {
         (self.total() + self.tail - self.height).max(0.)
@@ -68,9 +82,11 @@ impl Layout {
     fn fit(&mut self, w: f32, h: f32, zoom: u16, tail: f32) {
         // WebKit sizes the column in viewport units, then clamps it to
         // the available stage. Reserve a track only on an overflowing axis.
+        let viewport = (w, h);
         let base = (w * 0.36).clamp(640., 860.);
+        let zoom = if self.empty_chapter() { 100 } else { zoom };
         let column_at = |width: f32| width.min(base) * zoom as f32 / 100.;
-        let total = column_at(w) * self.edges.last().copied().unwrap_or(0.) + tail;
+        let total = self.page_height(column_at(w)) + tail;
         let w = if total > h - if column_at(w) > w { 12. } else { 0. } {
             w - 12.
         } else {
@@ -81,17 +97,28 @@ impl Layout {
         if self.column == column && self.width == w && self.height == h && self.tail == tail {
             return;
         }
-        let anchor = if self.column > 0. {
-            self.fraction()
+        // Resuming a bookmark uses the reading line 35% down the stage.
+        // Zooming in place keeps the center in view, except at the top,
+        // where the first page must stay flush with the window.
+        let y = if self.column == 0. || self.viewport != viewport {
+            let anchor = if self.column > 0. {
+                self.fraction()
+            } else {
+                self.resume
+            };
+            anchor * self.edges.last().copied().unwrap_or_default() * column - h * 0.35
+        } else if self.y == 0. {
+            0.
         } else {
-            self.resume
+            (self.y + self.height * 0.5) * (column / self.column) - h * 0.5
         };
+        self.viewport = viewport;
         let scroll_left = (self.column - self.width).max(0.) * 0.5 - self.pan;
         self.column = column;
         self.width = w;
         self.height = h;
         self.tail = tail;
-        self.y = (anchor * self.total() - h * 0.35).clamp(0., self.limit());
+        self.y = y.clamp(0., self.limit());
         self.pan = (column - w).max(0.) * 0.5 - scroll_left;
         self.pan_by(0.);
     }
@@ -130,9 +157,10 @@ pub struct Strip {
     layout: Layout,
     request: Option<CancelFlag>,
     resume: bool,
+    fresh: bool,
     quality: Option<Task<()>>,
     improve: Vec<String>,
-    zoom: u16,
+    zoom: Option<u16>,
     pinch: f32,
     scrolling: Option<Transition>,
     seek: Rc<Cell<Option<gpui::Point<Pixels>>>>,
@@ -141,13 +169,30 @@ pub struct Strip {
     last_move: Instant,
     over_controls: bool,
     save_timer: Option<Task<()>>,
-    saved: Option<(usize, f32, u16)>,
+    saved: Option<(usize, f32, Option<u16>)>,
     cached: Vec<PathBuf>,
     zoom_box: Entity<InputState>,
     zoom_menu: bool,
     menu: UniformListScrollHandle,
+    menu_width: f32,
+    end_height: Rc<Cell<Option<f32>>>,
 }
 impl Strip {
+    fn position(&self) -> (usize, f32) {
+        if self.layout.edges.len() < 2 || (self.fresh && self.layout.y == 0.) {
+            (0, 0.)
+        } else {
+            (
+                self.layout.page(self.layout.y + self.layout.height - 8.),
+                self.layout.fraction(),
+            )
+        }
+    }
+
+    fn zoom(&self) -> u16 {
+        resolve_look(self.zoom).zoom
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Point>) -> Self {
         let zoom_box = cx.new(|cx| InputState::new(window, cx).default_value("Fit page"));
         cx.subscribe_in(&zoom_box, window, |s, field, e: &InputEvent, window, cx| {
@@ -157,7 +202,10 @@ impl Strip {
             match e {
                 InputEvent::Focus => s.strip.zoom_menu = true,
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    if let Some(choice) = ZoomChoice::parse(&field.read(cx).value()) {
+                    let text = field.read(cx).value();
+                    if text.as_ref() != zoom_choice(s.strip.zoom()).label()
+                        && let Some(choice) = ZoomChoice::parse(&text)
+                    {
                         s.change_zoom(apply_zoom_choice(choice));
                     }
                     s.update_zoom_box(window, cx);
@@ -177,9 +225,10 @@ impl Strip {
             layout: Layout::default(),
             request: None,
             resume: false,
+            fresh: false,
             quality: None,
             improve: vec![],
-            zoom: 100,
+            zoom: None,
             pinch: 100.,
             scrolling: None,
             seek: Default::default(),
@@ -193,6 +242,8 @@ impl Strip {
             zoom_box,
             zoom_menu: false,
             menu: UniformListScrollHandle::new(),
+            menu_width: 220.,
+            end_height: Default::default(),
         }
     }
     pub fn close(&mut self) {
@@ -213,6 +264,7 @@ impl Strip {
         self.over_controls = false;
         self.saved = None;
         self.layout = Layout::default();
+        self.end_height = Default::default();
     }
     pub fn release(&mut self, cx: &mut App) {
         for path in self.cached.drain(..) {
@@ -241,6 +293,10 @@ impl Point {
 
     pub(super) fn prepare_reader(&mut self, id: String, key: String) {
         let continuing = self.page == Reader && self.book == id;
+        // A menu or chapter button starts at page zero. If it also
+        // scrolls the previous chapter back to the top, the resulting
+        // scroll reports the visible reading line as usual.
+        self.strip.fresh = continuing && self.strip.layout.y == 0.;
         if continuing {
             self.strip.close_chapter();
         } else {
@@ -252,7 +308,7 @@ impl Point {
         self.pages.clear();
         self.index = 0;
         let progress = self.db.reading_of(&self.book);
-        self.strip.zoom = resolve_look(progress.and_then(|p| p.prefs.zoom)).zoom;
+        self.strip.zoom = progress.and_then(|p| p.prefs.zoom);
         self.strip.last_move = Instant::now();
         self.go(Reader);
     }
@@ -300,6 +356,7 @@ impl Point {
         self.strip.saved = None;
         self.strip.scrolling = None;
         if self.pages.is_empty() {
+            self.strip.layout.edges = edges;
             return;
         }
         if replacing {
@@ -359,18 +416,18 @@ impl Point {
     }
     pub fn flush_reader(&mut self) {
         let layout = &self.strip.layout;
-        if self.page != Reader || self.pages.is_empty() || layout.column == 0. {
+        if self.page != Reader || layout.edges.is_empty() || layout.column == 0. {
             return;
         }
-        let scroll = layout.fraction();
-        self.index = layout.page(layout.y + layout.height - 8.);
+        let (index, scroll) = self.strip.position();
+        self.index = index;
         let state = (self.index, scroll, self.strip.zoom);
         if self.strip.saved == Some(state) {
             return;
         }
         self.strip.saved = Some(state);
         let prefs = self.db.with_reading(&self.book, |p| {
-            p.prefs.zoom = Some(self.strip.zoom);
+            p.prefs.zoom = self.strip.zoom;
             p.record(
                 &self.chapter,
                 self.index,
@@ -410,10 +467,12 @@ impl Point {
                 window.request_animation_frame()
             }
         }
-        self.index = layout.page(layout.y + layout.height - 8.);
+        self.strip.fresh &= layout.y == 0.;
+        let (index, scroll) = self.strip.position();
+        self.index = index;
         if self.strip.saved.is_none() {
             self.flush_reader()
-        } else if self.strip.saved != Some((self.index, layout.fraction(), self.strip.zoom))
+        } else if self.strip.saved != Some((self.index, scroll, self.strip.zoom))
             && self.strip.save_timer.is_none()
         {
             // Throttle writes while scrolling. Leaving the strip flushes synchronously to the worker.
@@ -510,10 +569,10 @@ impl Point {
     }
     fn change_zoom(&mut self, zoom: u16) {
         self.strip.scrolling = None;
-        self.strip.zoom = zoom;
+        self.strip.zoom = Some(zoom);
     }
     fn update_zoom_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = zoom_choice(self.strip.zoom).label();
+        let text = zoom_choice(self.strip.zoom()).label();
         self.strip
             .zoom_box
             .update(cx, |i, cx| i.set_value(text, window, cx))
@@ -527,6 +586,13 @@ impl Point {
     pub fn reader_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let mods = e.keystroke.modifiers;
         if mods.alt || mods.platform {
+            return;
+        }
+        if e.keystroke.key == "tab" {
+            self.show_controls(true, cx);
+            return;
+        }
+        if e.keystroke.key == "space" && !self.page_focus.is_focused(window) {
             return;
         }
         let key = match e.keystroke.key.as_str() {
@@ -573,7 +639,7 @@ impl Point {
                     self.step_chapter(action == Action::NextChapter)
                 }
                 Action::ZoomIn | Action::ZoomOut => {
-                    self.change_zoom(zoom_step(self.strip.zoom, action == Action::ZoomIn))
+                    self.change_zoom(zoom_step(self.strip.zoom(), action == Action::ZoomIn))
                 }
                 Action::ZoomReset => self.change_zoom(100),
                 Action::Fullscreen => {
@@ -593,6 +659,91 @@ impl Point {
     }
 }
 
+fn single_line(text: String) -> String {
+    if text.contains(['\r', '\n']) {
+        text.replace(['\r', '\n'], " ")
+    } else {
+        text
+    }
+}
+
+/// Pinned labels sit directly on the pages. Reuse the already shaped,
+/// truncated glyphs from the foreground and GPUI's glyph atlas for a soft
+/// 4px shadow. Each sample has the same texture and is batched by GPUI.
+fn caption(text: String, pinned: bool) -> Div {
+    let label = StyledText::new(single_line(text));
+    let layout = label.layout().clone();
+    div()
+        .relative()
+        .min_w_0()
+        .when(pinned, |el| {
+            el.child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let bounds = layout.bounds();
+                        let height = layout.line_height();
+                        let Some(line) = layout.line_layouts().into_iter().next() else {
+                            return;
+                        };
+                        let line = &line.unwrapped_layout;
+                        let dx = match window.text_style().text_align {
+                            TextAlign::Center => (bounds.size.width - line.width) / 2.,
+                            TextAlign::Right => bounds.size.width - line.width,
+                            TextAlign::Left => px(0.),
+                        };
+                        let baseline = (height + line.ascent - line.descent) / 2.;
+                        let origin = bounds.origin + point(dx, baseline + px(1.));
+                        window.paint_layer(|window| {
+                            for run in &line.runs {
+                                for glyph in run.glyphs.iter().filter(|g| !g.is_emoji) {
+                                    let at = origin + glyph.position;
+                                    for &(x, y, weight) in &SHADOW {
+                                        let _ = window.paint_glyph(
+                                            at + point(px(x), px(y)),
+                                            run.font_id,
+                                            glyph.id,
+                                            line.font_size,
+                                            rgba(weight).into(),
+                                        );
+                                    }
+                                }
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
+        .child(div().truncate().child(label))
+}
+
+// Symmetric samples around (0, 1), with the outer taps covering the tail.
+const SHADOW: [(f32, f32, u32); 21] = [
+    (-1., -3., 10),
+    (0., -3., 11),
+    (1., -3., 10),
+    (-3., -1., 10),
+    (-1., -1., 18),
+    (0., -1., 19),
+    (1., -1., 18),
+    (3., -1., 10),
+    (-3., 0., 11),
+    (-1., 0., 19),
+    (0., 0., 20),
+    (1., 0., 19),
+    (3., 0., 11),
+    (-3., 1., 10),
+    (-1., 1., 18),
+    (0., 1., 19),
+    (1., 1., 18),
+    (3., 1., 10),
+    (-1., 3., 10),
+    (0., 3., 11),
+    (1., 3., 10),
+];
+
 fn control(
     id: &'static str,
     name: &'static str,
@@ -601,8 +752,21 @@ fn control(
     cx: &Context<Point>,
     click: impl Fn(&mut Point, &mut Window, &mut Context<Point>) + 'static,
 ) -> Stateful<Div> {
+    let (label, help) = match id {
+        "reader-back" => ("Back to library", "Back to library (Esc)"),
+        "reader-settings-close" => ("Back to the book", "Back to the book"),
+        "reader-arrow-left" => ("Previous chapter", "Previous chapter"),
+        "reader-arrow-right" => ("Next chapter", "Next chapter"),
+        "reader-view-button" => ("Reading settings", "Reading settings"),
+        _ => (id, id),
+    };
     row()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .tooltip(tip(help))
+        .tab_index(0)
+        .focus_visible(button::focus_outline)
         .occlude()
         .debug_selector(move || id.into())
         .flex_none()
@@ -649,6 +813,7 @@ impl Point {
                     .debug_selector(|| "reader-zoom-box".into())
                     .child(
                         Input::new(&self.strip.zoom_box)
+                            .aria_label("Zoom")
                             .appearance(false)
                             .h(px(29.))
                             .p_0()
@@ -660,6 +825,11 @@ impl Point {
             .child(
                 row()
                     .id("reader-zoom-toggle")
+                    .role(Role::Button)
+                    .aria_label("Zoom choices")
+                    .aria_expanded(self.strip.zoom_menu)
+                    .tab_index(0)
+                    .focus_visible(button::focus_outline)
                     .debug_selector(|| "reader-zoom-toggle".into())
                     .w(px(32.))
                     .h(px(29.))
@@ -699,6 +869,8 @@ impl Point {
                     s.strip.fading = None;
                     s.save()
                 })
+                .effect(button::Effect::Segment(v == pinned))
+                .aria_selected(v == pinned)
                 .px(px(10.))
                 .h(px(29.))
                 .flex_1()
@@ -742,6 +914,10 @@ impl Point {
                 menu = menu.child(
                     row()
                         .id(("reader-zoom", z as usize))
+                        .role(Role::ListBoxOption)
+                        .aria_selected(z == self.strip.zoom())
+                        .tab_index(0)
+                        .focus_visible(button::focus_outline)
                         .debug_selector(move || format!("reader-zoom-{z}"))
                         .h(px(35.))
                         .w_full()
@@ -749,7 +925,7 @@ impl Point {
                         .px(px(12.))
                         .cursor_pointer()
                         .rounded(px(13.))
-                        .when(z == self.strip.zoom, |el| el.bg(rgb(THIRD)))
+                        .when(z == self.strip.zoom(), |el| el.bg(rgb(THIRD)))
                         .hover(|el| el.bg(rgb(SUB)))
                         .child(zoom_choice(z).label())
                         .on_click(cx.listener(move |s, _, window, cx| {
@@ -774,9 +950,48 @@ impl Point {
         }
         col().size_full().bg(rgb(BG)).items_center().child(body)
     }
+    fn open_chapter_menu(&mut self, window: &Window) {
+        let Some(book) = self.db.find(&self.book) else {
+            return;
+        };
+        let progress = self.db.reading_of(&self.book);
+        // Ordinary chapter numbers always fit the minimum. Only measure
+        // named extras or exceptional numbers, once when opening the menu.
+        let mut width = 220_f32;
+        for (i, chapter) in book.chapters.iter().enumerate() {
+            if chapter.key == self.chapter {
+                self.strip.menu.scroll_to_item(i, ScrollStrategy::Center);
+            }
+            if chapter.number.is_some_and(|n| n.abs() < 1e6) {
+                continue;
+            }
+            let text: SharedString = single_line(chapter_label(chapter)).into();
+            let mut run = window.text_style().to_run(text.len());
+            run.font = font("Inter");
+            let line = window
+                .text_system()
+                .shape_line(text, px(14.5), &[run], None);
+            let check = if progress.is_some_and(|p| p.is_read(&chapter.key)) {
+                24.
+            } else {
+                0.
+            };
+            width = width.max(f32::from(line.width).ceil() + 38. + check);
+        }
+        self.strip.menu_width = width;
+        self.ui.reader_chapters = true;
+    }
+
     fn chapter_menu(&self, w: f32, h: f32, cx: &Context<Self>) -> Div {
         let count = self.db.find(&self.book).map_or(0, |b| b.chapters.len());
-        let width = 220_f32.min(w - 12.);
+        let scroll = count as f32 * 37. > h * 0.6 - 12.;
+        let width = (self.strip.menu_width
+            + if scroll && self.strip.menu_width > 220. {
+                12.
+            } else {
+                0.
+            })
+        .min(w - 12.);
         let list = uniform_list(
             "reader-chapters",
             count,
@@ -788,26 +1003,43 @@ impl Point {
                 range
                     .map(|i| {
                         let chapter = &b.chapters[i];
-                        row()
-                            .id(("reader-chapter", i))
-                            .debug_selector(move || format!("reader-chapter-{i}"))
-                            .h(px(35.))
-                            .mb(px(2.))
-                            .w_full()
-                            .px(px(12.))
-                            .justify_between()
-                            .rounded(px(13.))
-                            .cursor_pointer()
-                            .when(s.chapter == chapter.key, |r| r.bg(rgb(THIRD)))
-                            .hover(|r| r.bg(rgb(SUB)))
-                            .child(div().truncate().child(chapter_label(chapter)))
-                            .when(progress.is_some_and(|p| p.is_read(&chapter.key)), |r| {
-                                r.child(icon("check", 0x7fd18b, 14.))
-                            })
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.select_chapter(i);
-                                cx.notify()
-                            }))
+                        div().w_full().h(px(37.)).child(
+                            row()
+                                .id(("reader-chapter", i))
+                                .role(Role::ListBoxOption)
+                                .aria_selected(s.chapter == chapter.key)
+                                .tab_index(0)
+                                .focus_visible(button::focus_outline)
+                                .debug_selector(move || format!("reader-chapter-{i}"))
+                                .h(px(35.))
+                                .w_full()
+                                .px(px(12.))
+                                .justify_between()
+                                .rounded(px(13.))
+                                .cursor_pointer()
+                                .when(s.chapter == chapter.key, |r| r.bg(rgb(THIRD)))
+                                .hover(|r| r.bg(rgb(THIRD)))
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(single_line(chapter_label(chapter))),
+                                )
+                                .when(progress.is_some_and(|p| p.is_read(&chapter.key)), |r| {
+                                    r.child(
+                                        div()
+                                            .id(("reader-read", i))
+                                            .flex_none()
+                                            .tooltip(tip("Read"))
+                                            .child(icon("check", 0x7fd18b, 14.)),
+                                    )
+                                })
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.select_chapter(i);
+                                    cx.notify()
+                                })),
+                        )
                     })
                     .collect::<Vec<_>>()
             }),
@@ -815,36 +1047,44 @@ impl Point {
         .track_scroll(&self.strip.menu)
         .h(px((count as f32 * 37. - 2.).min(h * 0.6 - 14.)))
         .w_full();
-        div()
-            .absolute()
-            .inset_0()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .id("dismiss-chapters")
-                    .occlude()
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.ui.reader_chapters = false;
-                        cx.notify()
-                    })),
-            )
-            .child(menu_in(
-                menu_surface()
-                    .absolute()
-                    .left(px((w - width) * 0.5))
-                    .w(px(width))
-                    .child(list)
-                    .when(count as f32 * 37. > h * 0.6 - 12., |el| {
-                        el.pr(px(18.))
-                            .child(div().absolute().inset_0().child(styled_scrollbar(
-                                Scrollbar::vertical(&self.strip.menu).id("reader-chapter-scroll"),
-                            )))
-                    }),
-                "reader-chapter-open",
-                55.,
-                self.settings.animations,
-            ))
+        let (index, scope) = self.dialogs.mount(cx);
+        div().absolute().inset_0().child(
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .id("dismiss-chapters")
+                        .occlude()
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.ui.reader_chapters = false;
+                            cx.notify()
+                        })),
+                )
+                .child(menu_in(
+                    menu_surface()
+                        .absolute()
+                        .left(px((w - width) * 0.5))
+                        .w(px(width))
+                        .child(list)
+                        .when(scroll, |el| {
+                            el.pr(px(18.)).child(
+                                div().absolute().inset_0().child(styled_scrollbar(
+                                    Scrollbar::vertical(&self.strip.menu)
+                                        .id("reader-chapter-scroll"),
+                                )),
+                            )
+                        }),
+                    "reader-chapter-open",
+                    55.,
+                    self.settings.animations,
+                ))
+                .tab_group()
+                .focus_trap(("reader-picker", index), &scope)
+                .role(Role::ListBox),
+        )
     }
     fn end_card(&self, label: &str, cx: &Context<Self>) -> Div {
         let chapter = |next| {
@@ -853,73 +1093,102 @@ impl Point {
                 .map(chapter_label)
         };
         let next = chapter(true);
+        // The end card paints under the toolbar, but its buttons follow
+        // the toolbar in the keyboard order even for a one-page chapter.
+        let action = |id: &'static str, primary, click: fn(&mut Self, &mut Context<Self>)| {
+            button_base(cx, id, primary, click)
+                .debug_selector(move || id.into())
+                .gap(px(8.))
+                .max_w_full()
+                .px(px(18.))
+                .h(px(38.))
+                .text_size(px(13.775))
+                .font_weight(if primary {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+        };
         let buttons = row()
+            .tab_group()
             .justify_center()
             .flex_wrap()
-            .gap(px(10.))
+            .w_full()
+            .gap_x(px(10.))
+            .gap_y(px(22.))
             .mt(px(12.))
             .when_some(chapter(false), |r, prev| {
                 r.child(
-                    button_base(cx, "reader-prev-chapter", false, |s, _| {
-                        s.step_chapter(false)
-                    })
-                    .gap(px(8.))
-                    .h(px(38.))
-                    .text_size(px(14.5))
-                    .child(icon("arrow-left", INK, 16.))
-                    .child(format!("Previous · {prev}")),
+                    action("reader-prev-chapter", false, |s, _| s.step_chapter(false))
+                        .aria_label("Previous chapter")
+                        .child(icon("arrow-left", INK, 16.))
+                        .child(
+                            div()
+                                .truncate()
+                                .child(single_line(format!("Previous · {prev}"))),
+                        ),
                 )
             })
             .map(|r| {
                 if let Some(n) = &next {
                     r.child(
-                        button_base(cx, "reader-next-chapter", true, |s, _| s.step_chapter(true))
-                            .gap(px(8.))
-                            .h(px(38.))
-                            .text_size(px(14.5))
-                            .child(format!("Next · {n}"))
+                        action("reader-next-chapter", true, |s, _| s.step_chapter(true))
+                            .aria_label("Next chapter")
+                            .child(div().truncate().child(single_line(format!("Next · {n}"))))
                             .child(icon("arrow-right", DARK, 16.)),
                     )
                 } else {
                     r.child(
-                        button_base(cx, "reader-end-back", false, |s, _| s.go(s.strip.back))
-                            .debug_selector(|| "reader-end-back".into())
-                            .gap(px(8.))
-                            .h(px(38.))
-                            .text_size(px(14.5))
+                        action("reader-end-back", false, |s, _| s.go(s.strip.back))
                             .child(icon("arrow-left", INK, 16.))
                             .child("Back to your library"),
                     )
                 }
             });
-        col()
-            .absolute()
-            .left_0()
-            .w(px(self.strip.layout.width))
-            .top(px(self.strip.layout.total() - self.strip.layout.y))
-            .occlude()
+        let card = col()
+            .w(px((self.strip.layout.width * 0.92).min(520.)))
             .gap(px(4.))
             .pt(px(56.))
+            .pb(px(112.))
             .items_center()
+            .text_center()
             .child(
                 div()
+                    .w_full()
                     .font_family(PIXEL)
                     .text_size(px(18.125))
                     .line_height(px(22.))
                     .mb(px(10.))
                     .text_color(white())
-                    .child(format!("End of {label}")),
+                    .child(single_line(format!("End of {label}"))),
             )
             .when(next.is_none(), |el| {
                 el.child(
                     div()
                         .text_color(rgb(0x817f7f))
-                        .line_height(px(17.))
-                        .mb(px(14.))
+                        .line_height(px(21.))
+                        .mb(px(10.))
                         .child("That was the last downloaded chapter."),
                 )
             })
-            .child(buttons)
+            .child(buttons);
+        let measured = self.strip.end_height.clone();
+        row()
+            .absolute()
+            .left_0()
+            .w(px(self.strip.layout.width))
+            .top(px(self.strip.layout.total() - self.strip.layout.y))
+            .block_mouse_except_scroll()
+            .justify_center()
+            .on_children_prepainted(move |children, window, _| {
+                if let Some(rect) = children.first() {
+                    let height = f32::from(rect.size.height);
+                    if measured.replace(Some(height)) != Some(height) {
+                        window.request_animation_frame();
+                    }
+                }
+            })
+            .child(card)
     }
     fn bars(&self, alpha: f32, label: String, title: String, cx: &Context<Self>) -> [Div; 2] {
         let pinned = self.settings.reader_bars_always;
@@ -943,6 +1212,12 @@ impl Point {
         };
         let picker = row()
             .id("reader-chapter-picker")
+            .role(Role::Button)
+            .aria_label("Chapter")
+            .aria_expanded(self.ui.reader_chapters)
+            .tooltip(tip("Choose a chapter ( [ and ] )"))
+            .tab_index(0)
+            .focus_visible(button::focus_outline)
             .occlude()
             .debug_selector(|| "reader-chapter-picker".into())
             .px_3()
@@ -953,23 +1228,15 @@ impl Point {
             .rounded_full()
             .when(pinned, |r| r.bg(rgba(0x00000047)))
             .child(
-                div()
-                    .truncate()
+                caption(label, pinned)
                     .text_size(px(14.5))
                     .line_height(px(17.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label),
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(icon("chevron-down", INK, 14.))
             .on_hover(cx.listener(|s, over, _, _| s.strip.over_controls = *over))
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.ui.reader_chapters ^= true;
-                if let Some(i) =
-                    s.db.find(&s.book)
-                        .and_then(|b| b.chapters.iter().position(|c| c.key == s.chapter))
-                {
-                    s.strip.menu.scroll_to_item(i, ScrollStrategy::Center);
-                }
+            .on_click(cx.listener(|s, _, window, cx| {
+                s.open_chapter_menu(window);
                 cx.notify()
             }));
         let header = bar(true)
@@ -1031,22 +1298,21 @@ impl Point {
                     .items_center()
                     .text_center()
                     .child(
-                        div()
-                            .truncate()
+                        caption(title, pinned)
+                            .max_w_full()
                             .text_size(px(13.775))
                             .line_height(px(16.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(title),
+                            .font_weight(FontWeight::BOLD),
                     )
                     .child(
-                        div()
-                            .text_size(px(12.325))
-                            .line_height(px(15.))
-                            .text_color(rgb(0x817f7f))
-                            .child(format!(
-                                "{}%",
-                                percent_finished(self.strip.layout.fraction())
-                            )),
+                        caption(
+                            format!("{}%", percent_finished(self.strip.position().1)),
+                            pinned,
+                        )
+                        .text_size(px(12.325))
+                        .font_features(tabular_numbers())
+                        .line_height(px(15.))
+                        .text_color(rgb(0x817f7f)),
                     ),
             );
         [header, footer]
@@ -1181,20 +1447,27 @@ impl Point {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(20.))
+                    .font_family(PIXEL)
+                    .text_size(px(18.125))
+                    .line_height(px(22.))
+                    .mb(px(10.))
                     .text_color(white())
-                    .font_weight(FontWeight::BOLD)
                     .child(format!("{label} could not be opened")),
             )
             .child(
                 div()
                     .text_color(rgb(0x817f7f))
+                    .line_height(px(21.))
+                    .mb(px(10.))
                     .child("Its files could not be read from this computer."),
             )
             .child(
                 button_base(cx, "reader-retry", false, |s, _| s.request_pages())
                     .debug_selector(|| "reader-retry".into())
-                    .mt(px(14.))
+                    .mt(px(12.))
+                    .h(px(38.))
+                    .px(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
                     .gap_2()
                     .child(icon("rotate-cw", INK, 16.))
                     .child("Try again"),
@@ -1206,8 +1479,27 @@ impl Point {
             return self.gone(book.is_none(), cx);
         }
         let last = self.adjacent(true).is_none();
-        let tail = if last { 289. } else { 254. } + if w < 400. { 44. } else { 0. };
-        self.strip.layout.fit(w, h, self.strip.zoom, tail);
+        // Lay out the end card only as it approaches the screen. Account
+        // for wrapped titles and button rows without remeasuring the pages.
+        let height = self
+            .strip
+            .end_height
+            .get()
+            .unwrap_or(if last { 289. } else { 254. });
+        let old_limit = self.strip.layout.limit();
+        let resized = self.strip.layout.tail != height && self.strip.layout.viewport == (w, h);
+        let bottom = self.strip.layout.y > 0. && self.strip.layout.y >= old_limit;
+        self.strip.layout.fit(w, h, self.strip.zoom(), height);
+        if resized {
+            if bottom {
+                self.strip.layout.y = self.strip.layout.limit();
+            }
+            if let Some(scroll) = &mut self.strip.scrolling
+                && scroll.to >= old_limit
+            {
+                scroll.to = self.strip.layout.limit();
+            }
+        }
         self.tick_reader(window, cx);
         self.inspect_quality(cx);
         if self.ui.reader_options {
@@ -1235,7 +1527,7 @@ impl Point {
                 let delta = e.delta.pixel_delta(px(60.));
                 let y = f32::from(delta.y);
                 if e.modifiers.control {
-                    s.change_zoom(zoom_wheel(s.strip.zoom, -y as f64));
+                    s.change_zoom(zoom_wheel(s.strip.zoom(), -y as f64));
                 } else {
                     s.strip.layout.pan_by(if e.modifiers.shift {
                         y
@@ -1250,7 +1542,7 @@ impl Point {
             }))
             .on_pinch(cx.listener(|s, e: &PinchEvent, _, cx| {
                 if e.phase == TouchPhase::Started {
-                    s.strip.pinch = s.strip.zoom as f32
+                    s.strip.pinch = s.strip.zoom() as f32
                 }
                 s.strip.pinch = (s.strip.pinch * (1. + e.delta)).clamp(25., 500.);
                 s.change_zoom(zoom_from_pinch(s.strip.pinch as f64));
@@ -1281,19 +1573,27 @@ impl Point {
                             .gap(px(10.))
                             .text_color(rgb(0x817f7f))
                             .border_1()
-                            .border_color(rgb(THIRD))
+                            .border_color(rgb(0x5a4739))
+                            .line_height(px(17.))
                             .child(icon("triangle-alert", 0x817f7f, 20.))
                             .child(format!("Page {} could not be shown.", i + 1))
                             .child(
                                 row()
                                     .id(("retry-page", i))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Retry page {}", i + 1))
+                                    .tab_index(0)
+                                    .focus_visible(button::focus_outline)
+                                    .hover(|r| r.bg(rgb(0x52413a)))
                                     .debug_selector(move || format!("reader-retry-page-{i}"))
                                     .rounded_full()
                                     .px_4()
                                     .h(px(34.))
                                     .bg(rgb(THIRD))
                                     .text_color(rgb(INK))
-                                    .text_size(px(13.))
+                                    .text_size(px(13.05))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .gap(px(8.))
                                     .cursor_pointer()
                                     .child(icon("rotate-cw", INK, 14.))
                                     .child("Retry")
@@ -1314,9 +1614,51 @@ impl Point {
             .bg(black())
             .on_mouse_move(cx.listener(|s, _, _, cx| s.show_controls(true, cx)))
             .child(stage);
-        if self.pages.is_empty() {
+        if self.pages.is_empty() && (self.strip.request.is_some() || !l.empty_chapter()) {
             root = root.child(self.chapter_placeholder(&label, window, cx));
         } else {
+            if l.empty_chapter() {
+                // Keep the 30px divider clear of the chapter picker. Allow
+                // another listing here if the drive was reconnected.
+                root = root.child(
+                    row()
+                        .absolute()
+                        .left_0()
+                        .top(px(56. - l.y))
+                        .w(px(l.width))
+                        .justify_center()
+                        .child(
+                            row()
+                                .id("reader-retry")
+                                .role(Role::Button)
+                                .aria_label("Try again")
+                                .tooltip(tip("Try again"))
+                                .tab_index(0)
+                                .focus_visible(button::focus_outline)
+                                .debug_selector(|| "reader-retry".into())
+                                .h(px(30.))
+                                .max_w(px(l.width * 0.92))
+                                .px(px(16.))
+                                .border_1()
+                                .border_color(rgb(0x5a4739))
+                                .rounded_full()
+                                .bg(rgb(DARK))
+                                .text_size(px(13.05))
+                                .text_color(rgb(0x817f7f))
+                                .cursor_pointer()
+                                .hover(|r| r.bg(rgb(SUB)))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .child(single_line(format!("{label} has no pages"))),
+                                )
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.request_pages();
+                                    cx.notify()
+                                })),
+                        ),
+                );
+            }
             if l.total() - l.y < l.height {
                 root = root.child(self.end_card(&label, cx))
             }
@@ -1382,6 +1724,32 @@ mod tests {
         assert_eq!(layout.column, 548.);
         assert_eq!(layout.pan, 0.);
         assert!((layout.fraction() - 0.5).abs() < 0.00001);
+    }
+
+    #[test]
+    fn reader_zoom_holds_the_top_or_the_visible_center_and_saves_at_35_percent() {
+        let mut layout = Layout {
+            edges: (0..=5).map(|i| i as f32 * 1.5).collect(),
+            ..Default::default()
+        };
+        let fit = |l: &mut Layout, zoom| l.fit(1440., 900., zoom, 254.);
+        fit(&mut layout, 100);
+        fit(&mut layout, 150);
+        assert_eq!(layout.y, 0.);
+        layout.y += 810.;
+        assert_eq!(layout.fraction(), 0.15625);
+        fit(&mut layout, 100);
+        layout.y = 810.;
+        for (zoom, next_page) in [(110, 120.), (120, 90.), (100, 150.)] {
+            fit(&mut layout, zoom);
+            assert_eq!(
+                (layout.edges[1] * layout.column - layout.y).round(),
+                next_page
+            );
+        }
+        layout.y = layout.limit();
+        fit(&mut layout, 110);
+        assert!((layout.total() - layout.y - 665.6).abs() < 1.);
     }
 
     #[test]
