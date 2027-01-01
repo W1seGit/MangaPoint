@@ -103,7 +103,7 @@ impl Point {
                 };
                 if value != self.edits.conversion.zoom {
                     self.edits.conversion.zoom = value;
-                    self.save_edits()
+                    self.save_conversion()
                 }
             }
             Preview => {

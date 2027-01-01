@@ -276,7 +276,7 @@ impl Point {
         if self.plan.items.is_empty() {
             change(&mut self.edits.conversion);
             self.update_sample();
-            self.reset_preview();
+            self.replan_preview();
             return;
         }
         let mut changes = Vec::new();
@@ -306,7 +306,7 @@ impl Point {
             let _ = self
                 .tx
                 .try_send((Command::SaveSeries(changes), CancelFlag::new()));
-            self.reset_preview();
+            self.replan_preview();
         }
     }
     pub fn export_batch(&mut self, cx: &App) -> Option<Batch> {

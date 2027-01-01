@@ -2737,6 +2737,78 @@ fn preset_management_and_confirmation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn replanning_a_spread_keeps_the_source_under_the_reader(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    advance_frame(cx, 250);
+    toggle_group(cx, "edit-Spreads and zoom");
+    click(cx, "thumb-4");
+    advance_frame(cx, 200);
+    // The second half of the spread should become the whole image.
+    click(cx, "conversion-Fit");
+    advance_frame(cx, 125);
+    assert!(cx.debug_bounds("render-veil-4").is_some());
+    assert!(cx.debug_bounds("source-art-3").is_some());
+    assert_eq!(cx.update(|_, cx| view.read(cx).ui.page), 3);
+    advance_frame(cx, 125);
+    assert_eq!(cx.update(|_, cx| view.read(cx).ui.page), 2);
+    assert!(cx.debug_bounds("source-art-3").is_some());
+    click(cx, "thumb-4");
+    advance_frame(cx, 200);
+    // The page after it should move down as the book gains a page.
+    click(cx, "conversion-Split");
+    advance_frame(cx, 250);
+    assert_eq!(cx.update(|_, cx| view.read(cx).ui.page), 4);
+    assert!(cx.debug_bounds("source-art-5").is_some());
+}
+
+#[gpui::test]
+fn replanning_retains_the_current_images_until_the_edit_arrives(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    advance_frame(cx, 250);
+    let original = cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let original = s.preview.clone().unwrap();
+            s.edits.conversion.contrast = 78;
+            s.save_conversion();
+            assert!(
+                s.preview
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(p, &original))
+            );
+            s.edits.conversion.contrast = 79;
+            s.save_conversion();
+            cx.notify();
+            original
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("source-art-1").is_some());
+    assert!(cx.debug_bounds("render-veil-1").is_some());
+    click(cx, "thumb-2");
+    advance_frame(cx, 300);
+    assert!(cx.debug_bounds("render-veil-2").is_none());
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.ui.page, 1);
+        assert_eq!(s.edits.conversion.contrast, 79);
+        assert!(s.preview.is_some());
+    });
+    click(cx, "thumb-1");
+    advance_frame(cx, 250);
+    cx.update(|_, cx| {
+        assert!(!Arc::ptr_eq(
+            view.read(cx).preview.as_ref().unwrap(),
+            &original
+        ))
+    });
+}
+
+#[gpui::test]
 fn split_pages_share_artwork_until_manual_crop(cx: &mut TestAppContext) {
     let (view, cx) = app(cx);
     let window = cx.windows()[0];

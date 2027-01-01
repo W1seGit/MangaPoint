@@ -48,6 +48,7 @@ pub(super) struct Ui {
     pub reader_chapters: bool,
     pub hidden: bool,
     preview_job: Option<Task<()>>,
+    preview_delay: std::time::Duration,
     preview_error: Option<String>,
     generation: u64,
     tab: usize,
@@ -114,6 +115,7 @@ impl Point {
         self.ui.generation = 0;
     }
     pub fn reset_preview(&mut self) {
+        self.ui.preview_delay = std::time::Duration::ZERO;
         self.ui.inspector.pending = None;
         if std::mem::take(&mut self.ui.inspector.margins_dirty) {
             self.persist_edits();
@@ -125,11 +127,23 @@ impl Point {
         self.crop = Default::default();
         self.refresh_crop();
     }
+    /// A conversion edit is still the same chapter. Release the worker's
+    /// prepared pictures but keep the bounded set of visible drawings.
+    pub fn replan_preview(&mut self) {
+        self.ui.preview_delay = std::time::Duration::ZERO;
+        if !self.ui.editor.replan() {
+            self.reset_preview();
+            return;
+        }
+        self.ui.generation = self.ui.cache.invalidate();
+        self.ui.preview_job = None;
+        self.ui.preview_error = None;
+    }
     pub fn refresh_crop(&mut self) {
         // During a crop keep the current result on screen until the new
         // pixels arrive. The source and the chapter plan are unchanged.
         if self.ui.editor.ready() && self.ui.crop_key.is_some() {
-            self.ui.editor.request_crop();
+            self.ui.editor.request_crop(self.ui.page);
             self.ui.preview_error = None;
             return;
         }
@@ -143,12 +157,12 @@ impl Point {
             return;
         };
         self.edits.crops.set(self.ui.crop_scope, chapter, key, crop);
+        self.crop = self.edits.crops.effective(chapter, key).unwrap_or_default();
         self.save_edits();
     }
     pub fn ensure_preview(&mut self, cx: &Context<Self>) {
-        if self.ui.editor.ready()
+        if (self.ui.editor.ready() && !self.ui.editor.replanning())
             || self.ui.preview_job.is_some()
-            || self.preview.is_some()
             || self.drag.is_some()
             || self.ui.preview_error.is_some()
         {
@@ -164,7 +178,7 @@ impl Point {
         let files = service::files(&service::paths(), &self.settings);
         let generation = self.ui.generation;
         enum First {
-            Converted(preview::Frame),
+            Converted(Arc<preview::Sheet>),
             Original(preview::Originals),
         }
         let sample = self.book.is_empty();
@@ -177,17 +191,15 @@ impl Point {
                     &self.edits.conversion,
                 ),
                 chapter: key.clone(),
-                page: self.ui.page,
                 crops: self.edits.crops.clone(),
-                draft: self.ui.crop_key.is_some().then_some(self.crop),
             });
         let chapter = key.clone();
         let cache = self.ui.cache.clone();
-        let delay = if self.ui.crop_key.is_some() { 35 } else { 0 };
+        let delay = std::mem::take(&mut self.ui.preview_delay);
         self.ui.preview_job = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(delay))
-                .await;
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -197,7 +209,7 @@ impl Point {
                         files.page_files(&id, &chapter)
                     };
                     match request {
-                        Some(request) => cache.render(&paths, request).map(First::Converted),
+                        Some(request) => cache.prepare(&paths, request).map(First::Converted),
                         None => cache
                             .originals(paths, sample, generation)
                             .map(First::Original),
@@ -208,15 +220,14 @@ impl Point {
                 if s.ui.generation != generation || s.page != Export {
                     return;
                 }
+                s.ui.preview_job = None;
                 match result {
-                    Ok(First::Converted(frame)) => {
-                        s.ui.count = frame.count;
-                        s.ui.page = frame.index;
-                        s.ui.dimensions = Some((frame.output.width, frame.output.height));
-                        s.start_editor(frame, key);
-                    }
+                    Ok(First::Converted(sheet)) => s.start_editor(sheet, key),
                     Ok(First::Original(listing)) => s.start_originals(listing),
-                    Err(error) => s.ui.preview_error = Some(error.to_string()),
+                    Err(error) => {
+                        s.reset_preview();
+                        s.ui.preview_error = Some(error.to_string());
+                    }
                 }
                 cx.notify();
             });
@@ -231,10 +242,17 @@ impl Point {
             })
             .collect()
     }
+    /// The conversion controls can emit a burst of changes. Match
+    /// their 180 ms quiet period without delaying a page or a crop.
+    pub fn save_conversion(&mut self) {
+        self.save_edits();
+        self.ui.preview_delay = std::time::Duration::from_millis(180);
+    }
     fn save_edits(&mut self) {
+        self.ui.inspector.pending = None;
         self.ui.inspector.margins_dirty = false;
         self.persist_edits();
-        self.reset_preview();
+        self.replan_preview();
     }
     fn persist_edits(&mut self) {
         if self.book.is_empty() {

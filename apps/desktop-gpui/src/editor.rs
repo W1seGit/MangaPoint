@@ -34,6 +34,7 @@ enum Tile {
 }
 
 struct PageImages {
+    fresh: bool,
     key: String,
     crop: library::CropRect,
     reader: Arc<Image>,
@@ -42,6 +43,9 @@ struct PageImages {
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) sheet: Option<Arc<preview::Sheet>>,
+    layout: Arc<[preview::Row]>,
+    pictures: std::sync::Weak<converter::Prepared>,
+    stale_thumbs: BTreeSet<usize>,
     original: Option<original::Strip>,
     retry_page: Option<usize>,
     chapter: String,
@@ -50,7 +54,6 @@ pub(super) struct Editor {
     thumbs: BTreeMap<usize, Arc<Image>>,
     pub(super) retired: Vec<Arc<Image>>,
     work: Option<Task<()>>,
-    redraw_crop: bool,
     rows: ScrollHandle,
     rail: ScrollHandle,
     grid: ScrollHandle,
@@ -83,15 +86,34 @@ impl Editor {
     }
 
     pub(super) fn ready(&self) -> bool {
-        self.sheet.is_some() || self.original.is_some()
+        !self.layout.is_empty() || self.original.is_some()
+    }
+    pub(super) fn replanning(&self) -> bool {
+        self.sheet.is_none() && !self.layout.is_empty()
+    }
+    pub(super) fn replan(&mut self) -> bool {
+        if self.layout.is_empty() {
+            return false;
+        }
+        self.work = None;
+        self.sheet = None;
+        for page in self.pages.values_mut() {
+            page.fresh = false;
+        }
+        true
+    }
+    fn loading(&self, index: usize) -> bool {
+        self.pages.get(&index).is_none_or(|p| !p.fresh)
     }
     pub(super) fn clear(&mut self) {
         self.sheet = None;
+        self.layout = Arc::default();
+        self.pictures = Default::default();
+        self.stale_thumbs.clear();
         self.retry_page = None;
         if let Some(strip) = self.original.take() {
             self.retired.extend(strip.full.into_values());
         }
-        self.redraw_crop = false;
         self.work = None;
         self.overview = false;
         self.visible = 0..0;
@@ -112,9 +134,11 @@ impl Editor {
     fn retire(&mut self, p: PageImages) {
         self.retired.push(p.reader);
     }
-    pub(super) fn request_crop(&mut self) {
+    pub(super) fn request_crop(&mut self, index: usize) {
         self.work = None;
-        self.redraw_crop = true;
+        if let Some(page) = self.pages.get_mut(&index) {
+            page.fresh = false;
+        }
     }
     fn remove_page(&mut self, index: usize) {
         self.work = None;
@@ -127,12 +151,14 @@ impl Editor {
     }
     fn accept(&mut self, frame: preview::Frame) {
         let index = frame.index;
+        self.stale_thumbs.remove(&index);
         if let Some(thumb) = frame.thumb
             && let Some(old) = self.thumbs.insert(index, image_from_preview(thumb))
         {
             self.retired.push(old);
         }
         let images = PageImages {
+            fresh: true,
             key: frame.key,
             crop: frame.crop,
             reader: image_from_preview(frame.output),
@@ -143,12 +169,12 @@ impl Editor {
         }
     }
     fn keep_visible(&mut self, page: usize) {
-        if let Some(sheet) = &self.sheet {
+        if !self.layout.is_empty() {
             self.artwork.retain(|art, (image, _)| {
                 let keep = match *art {
                     Art::Piece(i) => i == page,
                     Art::Original(i) => {
-                        let group = &sheet.rows[i].group;
+                        let group = &self.layout[i].group;
                         group.contains(&page)
                             || (group.start < self.visible.end && group.end > self.visible.start)
                     }
@@ -189,13 +215,53 @@ impl Point {
             ImageSource::from(im).remove_asset(cx);
         }
     }
-    pub(super) fn start_editor(&mut self, frame: preview::Frame, key: String) {
+    pub(super) fn start_editor(&mut self, sheet: Arc<preview::Sheet>, key: String) {
         let ed = &mut self.ui.editor;
-        ed.sheet = Some(frame.sheet.clone());
-        ed.strip = ed.sheet.as_ref().is_some_and(|sheet| sheet.is_strip());
+        // Navigation remains live during preparation. Anchor to the source
+        // at delivery time, not the page selected when the job began.
+        let old = self.ui.page;
+        let image = ed.layout.get(old).and_then(preview::Row::image);
+        let selected = sheet.position(old, image);
+        let pictures = sheet.pictures();
+        let same_pictures = ed.pictures.ptr_eq(&pictures);
+        let matching = |i: &usize| {
+            ed.layout
+                .get(*i)
+                .zip(sheet.rows.get(*i))
+                .is_some_and(|(a, b)| a.source == b.source)
+        };
+        ed.pages.retain(|i, page| {
+            if matching(i) {
+                return true;
+            }
+            ed.retired.push(page.reader.clone());
+            false
+        });
+        ed.thumbs.retain(|i, thumb| {
+            if matching(i) {
+                return true;
+            }
+            ed.retired.push(thumb.clone());
+            false
+        });
+        ed.stale_thumbs = ed.thumbs.keys().copied().collect();
+        ed.artwork.retain(|art, (drawing, _)| {
+            let (Art::Original(i) | Art::Piece(i)) = art;
+            if same_pictures && matching(i) {
+                return true;
+            }
+            ed.retired.push(drawing.clone());
+            false
+        });
+        ed.follow |= ed.layout.is_empty() || old != selected;
+        ed.pictures = pictures;
+        ed.layout = sheet.rows.clone();
+        ed.strip = sheet.is_strip();
+        self.ui.dimensions = Some(sheet.dimensions());
+        self.ui.count = ed.layout.len();
+        self.ui.page = selected;
+        ed.sheet = Some(sheet);
         ed.chapter = key;
-        ed.accept(frame);
-        ed.follow = true;
         self.current_images();
     }
     fn current_images(&mut self) {
@@ -220,7 +286,14 @@ impl Point {
         {
             // Raster work can finish after another keystroke. Initialize
             // the draft on a source change, never from an older render of it.
-            self.crop = p.crop;
+            self.crop = if p.fresh {
+                p.crop
+            } else {
+                self.edits
+                    .crops
+                    .effective(chapter, &p.key)
+                    .unwrap_or_default()
+            };
             self.ui.crop_scope = self
                 .edits
                 .crops
@@ -248,7 +321,6 @@ impl Point {
         if !self.ui.inspector.margins_dirty {
             self.ui.inspector.pending = None;
         }
-        self.ui.editor.redraw_crop = false;
         self.ui.page = index;
         if !self.ui.editor.ready() {
             self.reset_preview();
@@ -278,22 +350,20 @@ impl Point {
             let edit = self.ui.controls.manual && row.group.contains(&active);
             row.art(if edit { active } else { i }, edit)
         };
-        let redraw = std::mem::take(&mut ed.redraw_crop);
-        let missing = |i: &usize| {
-            (redraw && *i == active)
-                || !ed.pages.contains_key(i)
-                || (compare && !ed.artwork.contains_key(&artwork(*i)))
-        };
+        let missing =
+            |i: &usize| ed.loading(*i) || (compare && !ed.artwork.contains_key(&artwork(*i)));
         let full = std::iter::once(active)
             .chain(ed.visible.clone())
             .filter(missing)
             .min_by_key(|i| i.abs_diff(active));
-        let Some(index) = full.or_else(|| ed.small.clone().find(|i| !ed.thumbs.contains_key(i)))
-        else {
+        let Some(index) = full.or_else(|| {
+            ed.small
+                .clone()
+                .find(|i| !ed.thumbs.contains_key(i) || ed.stale_thumbs.contains(i))
+        }) else {
             return;
         };
-        let art =
-            (!redraw && full.is_some() && ed.pages.contains_key(&index)).then(|| artwork(index));
+        let art = (full.is_some() && !ed.loading(index)).then(|| artwork(index));
         let draft = (index == active && self.ui.crop_key.is_some()).then_some(self.crop);
         let generation = self.ui.generation;
         ed.work = Some(cx.spawn(async move |view, cx| {
@@ -328,7 +398,11 @@ impl Point {
                             .insert(key, (image_from_preview(image), ratio));
                     }
                     Ok(Tile::Thumbnail(thumb)) => {
-                        s.ui.editor.thumbs.insert(index, image_from_preview(thumb));
+                        let ed = &mut s.ui.editor;
+                        ed.stale_thumbs.remove(&index);
+                        if let Some(old) = ed.thumbs.insert(index, image_from_preview(thumb)) {
+                            ed.retired.push(old);
+                        }
                     }
                     Err(e) => s.ui.preview_error = Some(e.to_string()),
                 }
@@ -483,6 +557,13 @@ impl Point {
         if ed.original.is_some() {
             self.original_job(cx);
         } else {
+            if self.settings.animations == library::Animations::Clean
+                && self.ui.preview_error.is_none()
+                && self.drag.is_none()
+                && ed.visible.clone().any(|i| ed.loading(i))
+            {
+                window.request_animation_frame();
+            }
             self.page_job(cx);
         }
     }
@@ -490,7 +571,7 @@ impl Point {
 impl Point {
     fn source_cell(&self, i: usize, content: f32, cx: &Context<Self>) -> Option<Div> {
         let ed = &self.ui.editor;
-        let layout = ed.sheet.as_ref()?.rows.get(i)?;
+        let layout = ed.layout.get(i)?;
         let group = &layout.group;
         if group.start.max(ed.visible.start) != i {
             return None;
@@ -584,7 +665,7 @@ impl Point {
         let height = ed.page_height;
         let current = i == self.ui.page;
         let page = ed.pages.get(&i);
-        let layout = ed.sheet.as_ref().and_then(|sheet| sheet.rows.get(i));
+        let layout = ed.layout.get(i);
         let pane_width = if self.ui.compare {
             (content - 44. - 22.) / 2.
         } else {
@@ -638,6 +719,30 @@ impl Point {
                             .child("Repeated on the next page"),
                     ),
             );
+        }
+        if ed.loading(i) && self.ui.preview_error.is_none() {
+            let veil = row()
+                .debug_selector(move || format!("render-veil-{}", i + 1))
+                .absolute()
+                .inset_0()
+                .justify_center()
+                .bg(rgba(0x00000094))
+                .child(illustrations::loader(self.sprite_time(), 96.));
+            if page.is_none() {
+                output = output.bg(rgb(DARK));
+            }
+            output = if self.settings.animations == library::Animations::Clean {
+                output.child(
+                    veil.with_animation(
+                        "render-veil",
+                        Animation::new(std::time::Duration::from_millis(180))
+                            .with_easing(|t| ease(t, [0., 0., 0.58, 1.])),
+                        |el, t| el.opacity(t),
+                    ),
+                )
+            } else {
+                output.child(veil)
+            };
         }
         let mut item = col()
             .absolute()

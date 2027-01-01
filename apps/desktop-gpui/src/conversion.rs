@@ -117,7 +117,7 @@ impl Point {
                 };
                 edit(&mut s.edits.conversion, value.start().round() as u16);
                 if released {
-                    s.save_edits();
+                    s.save_conversion();
                 }
                 cx.notify()
             })
@@ -365,7 +365,7 @@ impl Point {
                     sample,
                     move |s, _| {
                         edit(&mut s.edits.conversion, tile.2);
-                        s.save_edits();
+                        s.save_conversion();
                     },
                     cx,
                 ));
@@ -433,7 +433,7 @@ impl Point {
             .child(div().flex_1().min_w_0().line_height(px(17.)).child(label))
             .on_click(cx.listener(move |s, _, _, cx| {
                 edit(&mut s.edits.conversion);
-                s.save_edits();
+                s.save_conversion();
                 cx.notify()
             }))
     }
@@ -462,7 +462,7 @@ impl Point {
                     modes = modes.child(
                         segment(cx, id, c.zoom_mode == mode, move |s, _| {
                             s.edits.conversion.zoom_mode = mode;
-                            s.save_edits();
+                            s.save_conversion();
                         })
                         .h_auto()
                         .py(px(6.))
@@ -502,9 +502,13 @@ impl Point {
                 Some(library::CropRect::default()),
             );
         }
+        // This action overrides even a chapter or series crop on the
+        // selected page. Don't send the prior draft to its replacement.
+        self.crop = library::CropRect::default();
+        self.ui.crop_scope = library::CropScope::Page;
         self.edits.conversion.crop = mode;
         self.edits.conversion.margins = Default::default();
-        self.save_edits();
+        self.save_conversion();
     }
     fn crop_panel(&self, cx: &Context<Self>) -> Div {
         let c = &self.edits.conversion;
@@ -585,7 +589,7 @@ impl Point {
                 button(cx, "Reset to neutral", false, |s, _| {
                     if s.edits.conversion.contrast != 50 {
                         s.edits.conversion.contrast = 50;
-                        s.save_edits()
+                        s.save_conversion()
                     }
                 })
                 .debug_selector(|| "conversion-neutral".into())

@@ -30,12 +30,20 @@ pub enum Art {
     Piece(usize),
 }
 pub struct Row {
+    pub source: Source,
     pub group: std::ops::Range<usize>,
     pub note: Option<String>,
     pub seam: Option<rules::Seam>,
     pub partial: bool,
 }
 impl Row {
+    pub fn image(&self) -> Option<usize> {
+        match self.source {
+            Source::Image { index, .. } => Some(index),
+            Source::Strip { .. } => None,
+        }
+    }
+
     pub fn art(&self, index: usize, editing: bool) -> Art {
         if editing && self.partial {
             Art::Piece(index)
@@ -73,6 +81,7 @@ fn layout(plan: &converter::plan::ChapterPlan, screen_height: u32) -> Vec<Row> {
     for (start, end) in rules::groups(&slots) {
         for i in start..end {
             rows.push(Row {
+                source: plan.pages[i].source,
                 group: start..end,
                 note: rules::part_note(&slots[i], i - start, end - start),
                 seam: seams[i].take(),
@@ -99,7 +108,7 @@ pub struct Cache {
 pub struct Sheet {
     prepared: Arc<converter::Prepared>,
     plan: converter::plan::ChapterPlan,
-    pub rows: Vec<Row>,
+    pub rows: Arc<[Row]>,
     opts: ProcessOptions,
     color: bool,
     chapter: String,
@@ -107,10 +116,8 @@ pub struct Sheet {
 }
 
 pub struct Frame {
-    pub sheet: Arc<Sheet>,
     pub thumb: Option<PreviewImage>,
     pub index: usize,
-    pub count: usize,
     pub key: String,
     pub crop: CropRect,
     pub region: Option<SourceRegion>,
@@ -120,9 +127,7 @@ pub struct Request {
     pub generation: u64,
     pub opts: ProcessOptions,
     pub chapter: String,
-    pub page: usize,
     pub crops: CropOverrides,
-    pub draft: Option<CropRect>,
     pub sample: bool,
 }
 static SAMPLE: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
@@ -198,14 +203,12 @@ impl Cache {
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1)
     }
-    pub fn render(&self, files: &[PathBuf], request: Request) -> Result<Frame> {
+    pub fn prepare(&self, files: &[PathBuf], request: Request) -> Result<Arc<Sheet>> {
         let Request {
             generation,
             opts,
             chapter,
-            page,
             crops,
-            draft,
             sample,
         } = request;
         let cancelled = || generation != self.revision.load(Ordering::Relaxed);
@@ -261,21 +264,41 @@ impl Cache {
         ensure!(!cancelled(), "Preview cancelled");
         let plan = converter::plan::plan(&prepared, &opts);
         let color = opts.color && !sample;
-        let sheet = Arc::new(Sheet {
+        ensure!(!plan.pages.is_empty(), "No preview available");
+        Ok(Arc::new(Sheet {
             prepared,
-            rows: layout(&plan, opts.height),
+            rows: layout(&plan, opts.height).into(),
             plan,
             opts,
             color,
             chapter,
             crops,
-        });
-        drop(cache);
-        sheet.draw(page, draft)
+        }))
     }
 }
 
 impl Sheet {
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.opts.width, self.opts.height)
+    }
+
+    pub fn pictures(&self) -> std::sync::Weak<converter::Prepared> {
+        Arc::downgrade(&self.prepared)
+    }
+
+    /// Keep the same half or tile if possible. If a different number
+    /// of pages precedes the current picture, follow its first row.
+    pub fn position(&self, page: usize, anchor: Option<usize>) -> usize {
+        let page = page.min(self.rows.len().saturating_sub(1));
+        if let Some(image) = anchor
+            && self.rows[page].image() != Some(image)
+            && let Some(position) = self.rows.iter().position(|row| row.image() == Some(image))
+        {
+            return position;
+        }
+        page
+    }
+
     pub fn is_strip(&self) -> bool {
         self.plan
             .pages
@@ -328,7 +351,7 @@ impl Sheet {
             (false, false) => pipeline::preview::render_source_whole(prepared, page, &self.opts).0,
         })
     }
-    pub fn draw(self: &Arc<Self>, page: usize, draft: Option<CropRect>) -> Result<Frame> {
+    pub fn draw(&self, page: usize, draft: Option<CropRect>) -> Result<Frame> {
         let count = self.plan.pages.len();
         let index = page.min(count.saturating_sub(1));
         let planned = self.plan.pages.get(index).context("No preview available")?;
@@ -363,10 +386,8 @@ impl Sheet {
             (output, pipeline::preview::levels_to_thumbnail(&pixels))
         };
         Ok(Frame {
-            sheet: self.clone(),
             thumb: Some(thumb),
             index,
-            count,
             key,
             crop,
             region: converter::plan::source_region(&self.prepared, planned, &self.opts),
@@ -391,13 +412,11 @@ mod tests {
         let mut opts = pipeline::process_options(&library::Settings::default());
         opts.layout = converter::Layout::Manga;
         opts.spread = converter::SpreadMode::Split;
-        let request = |index: usize, opts: ProcessOptions| Request {
+        let request = |opts: ProcessOptions| Request {
             generation: 0,
             opts,
             chapter: "c1".into(),
-            page: index,
             crops: Default::default(),
-            draft: None,
             sample: false,
         };
         let original = cache.originals(files.to_vec(), false, 0)?;
@@ -405,9 +424,9 @@ mod tests {
         assert_eq!(original.page(0)?.bytes, std::fs::read(&files[0])?);
         assert!(original.thumbnail(0)?.width <= 112);
         assert!(cache.prepared.lock().unwrap().is_none());
-        let first = cache.render(&files, request(0, opts.clone()))?;
-        assert_eq!(first.count, 2);
-        let sheet = &first.sheet;
+        let sheet = cache.prepare(&files, request(opts.clone()))?;
+        let first = sheet.draw(0, None)?;
+        assert_eq!(sheet.rows.len(), 2);
         assert_eq!(sheet.thumbnail(0)?, first.thumb.clone().unwrap());
         let shading = sheet.shading_samples(0);
         assert_eq!(shading.len(), 4);
@@ -416,7 +435,7 @@ mod tests {
                 .iter()
                 .all(|img| img.width == 96 && img.height == 160 && img.mime == "image/png")
         );
-        assert!(sheet.shading_samples(first.count).is_empty());
+        assert!(sheet.shading_samples(sheet.rows.len()).is_empty());
         let neighbor = sheet.draw(1, None)?;
         assert_eq!(neighbor.thumb.unwrap(), sheet.thumbnail(1)?);
         assert_ne!(neighbor.key, first.key);
@@ -439,7 +458,7 @@ mod tests {
         };
         let pages = cached();
         opts.contrast = 73;
-        let mut second = request(1, opts.clone());
+        let mut second = request(opts.clone());
         let crop = CropRect {
             left: 0.15,
             ..Default::default()
@@ -447,23 +466,22 @@ mod tests {
         second
             .crops
             .set(library::CropScope::Chapter, "c1", "", Some(crop));
-        let second = cache.render(&files, second)?;
+        let second = cache.prepare(&files, second)?.draw(1, None)?;
         assert_eq!(second.crop, crop);
         assert!(Arc::ptr_eq(&pages, &cached()));
         assert_ne!(first.key, second.key);
         std::fs::write(path, include_bytes!("../../../docs/screenshots/series.jpg"))?;
-        cache.render(&files, request(0, opts.clone()))?;
+        cache.prepare(&files, request(opts.clone()))?;
         assert!(!Arc::ptr_eq(&pages, &cached()));
         opts.color = true;
-        let color = cache.render(&files, request(0, opts.clone()))?;
-        assert_eq!(color.output.mime, "image/jpeg");
-        let sheet = color.sheet;
+        let sheet = cache.prepare(&files, request(opts.clone()))?;
+        assert_eq!(sheet.draw(0, None)?.output.mime, "image/jpeg");
         assert!(sheet.shading_samples(0).is_empty());
         for art in [Art::Original(0), Art::Piece(0)] {
             assert_eq!(sheet.artwork(art)?.mime, "image/jpeg");
         }
         cache.invalidate();
-        assert!(cache.render(&files, request(0, opts)).is_err());
+        assert!(cache.prepare(&files, request(opts)).is_err());
         Ok(())
     }
 }
