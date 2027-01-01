@@ -18,25 +18,21 @@ impl Manager {
         self.filter(cx);
     }
     pub(super) fn language_key(&mut self, key: &str, cx: &App) -> bool {
-        let Some(i) = self.choosing else { return false };
-        let last = self.languages.len();
-        let next = match key {
-            "up" => i.saturating_sub(1),
-            "down" => (i + 1).min(last),
-            "home" => 0,
-            "end" => last,
-            "enter" | "space" => {
-                self.select_language(i, cx);
-                return true;
-            }
-            "escape" => {
-                self.choosing = None;
-                return true;
-            }
-            _ => return false,
+        let Some(cursor) = &mut self.choosing else {
+            return false;
         };
-        self.choosing = Some(next);
-        self.menu.scroll_to_item(next);
+        let labels = std::iter::once(String::from("All languages"))
+            .chain(
+                self.languages
+                    .iter()
+                    .map(|lang| extensions::lang_name(lang)),
+            )
+            .collect::<Vec<_>>();
+        match cursor.key(key, &labels, cx.background_executor().now()) {
+            select::Action::Accept(i) => self.select_language(i, cx),
+            select::Action::Cancel => self.choosing = None,
+            select::Action::Move => self.menu.scroll_to_item(cursor.index),
+        }
         true
     }
 
@@ -48,53 +44,37 @@ impl Manager {
                 extensions::lang_name(&self.languages[i - 1])
             }
         };
-        let caret=svg().size(px(10.)).text_color(white()).data(
-            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 3H10L5 8Z" fill="white"/></svg>"#.as_slice());
-        let trigger = row()
-            .id("store-language")
-            .debug_selector(|| "store-language".into())
-            .h(px(29.))
-            .w(px(170.))
-            .pl(px(8.))
-            .pr(px(6.))
-            .gap(px(4.))
-            .bg(rgb(0x333333))
-            .border_1()
-            .border_color(rgb(0x625853))
-            .rounded(px(5.))
-            .justify_between()
-            .cursor_pointer()
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(label(self.selected_language())),
-            )
-            .child(caret)
-            .on_click(cx.listener(|s, _, _, cx| {
-                let m = &mut s.manager;
-                m.choosing = m.choosing.is_none().then(|| m.selected_language());
-                if let Some(i) = m.choosing {
-                    m.menu.scroll_to_item(i);
-                }
-                s.focus_page = true;
-                cx.notify();
-            }));
+        let trigger = select::field(
+            "store-language",
+            label(self.selected_language()),
+            self.choosing.is_some(),
+        )
+        .h(px(29.))
+        .w(px(170.))
+        .pl(px(8.))
+        .gap(px(4.))
+        .rounded(px(5.))
+        .on_click(cx.listener(|s, _, _, cx| {
+            let m = &mut s.manager;
+            m.choosing = m
+                .choosing
+                .is_none()
+                .then(|| select::Cursor::new(m.selected_language()));
+            if let Some(cursor) = &m.choosing {
+                m.menu.scroll_to_item(cursor.index);
+            }
+            s.focus_page = true;
+            cx.notify();
+        }));
         let view = col().gap_0().relative().child(trigger);
-        let Some(selected) = self.choosing else {
+        let Some(cursor) = &self.choosing else {
             return view;
         };
-        let mut list = col()
-            .gap_0()
+        let mut list = select::surface(174.)
             .id("language-options")
-            .w(px(174.))
             .max_h(px(302.))
             .overflow_y_scroll()
             .track_scroll(&self.menu)
-            .bg(white())
-            .border_1()
-            .border_color(rgb(0xaaaaaa))
-            .occlude()
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                 s.manager.choosing = None;
                 cx.stop_propagation();
@@ -107,20 +87,14 @@ impl Manager {
                 self.languages[i - 1].clone()
             };
             list = list.child(
-                row()
-                    .id(("language", i))
+                select::option(("language", i), label(i), i == cursor.index)
                     .debug_selector(move || format!("language-{lang}"))
-                    .flex_none()
-                    .h(px(25.))
-                    .px(px(4.))
-                    .text_size(px(14.5))
-                    .line_height(px(18.))
-                    .when(i == selected, |el| el.bg(rgb(0x3584e4)).text_color(white()))
-                    .when(i != selected, |el| el.text_color(black()))
-                    .child(div().min_w_0().truncate().child(label(i)))
                     .on_hover(cx.listener(move |s, v, _, cx| {
-                        if *v && s.manager.choosing.is_some() && s.manager.choosing != Some(i) {
-                            s.manager.choosing = Some(i);
+                        if *v
+                            && let Some(cursor) = &mut s.manager.choosing
+                            && cursor.index != i
+                        {
+                            cursor.index = i;
                             cx.notify();
                         }
                     }))
@@ -356,6 +330,7 @@ impl Point {
             results = results.child(
                 row()
                     .id(("extension", key))
+                    .debug_selector(move || format!("store-result-{key}"))
                     .gap(px(12.))
                     .h(px(52.))
                     .px(px(12.))

@@ -12,7 +12,7 @@ use rules::{LibrarySort, LibraryView, library_order_read};
 #[derive(PartialEq)]
 enum Menu {
     Import,
-    Sort,
+    Sort(select::Cursor),
     Book(String),
     Selection,
 }
@@ -140,6 +140,25 @@ impl Shelf {
             .and_then(|stats| stats.counts.get(id).copied())
             .unwrap_or(0)
     }
+    fn select_sort(&mut self, sort: LibrarySort) {
+        self.menu = None;
+        if self.sort != sort {
+            self.sort = sort;
+            self.refilter();
+        }
+    }
+    pub fn sort_key(&mut self, key: &str, now: Instant) -> bool {
+        let Some(Menu::Sort(cursor)) = &mut self.menu else {
+            return false;
+        };
+        match cursor.key(key, &LibrarySort::ALL.map(LibrarySort::label), now) {
+            select::Action::Cancel => self.menu = None,
+            select::Action::Accept(i) => self.select_sort(LibrarySort::ALL[i]),
+            select::Action::Move => {}
+        }
+        true
+    }
+
     pub fn dismiss(&mut self) -> bool {
         if self.dialog.take().is_some() || self.menu.take().is_some() {
             return true;
@@ -443,6 +462,56 @@ impl Point {
             .child(import)
     }
 
+    fn library_sort(&self, cx: &Context<Self>) -> Div {
+        let open = matches!(self.shelf.menu, Some(Menu::Sort(_)));
+        let current = self.shelf.sort;
+        let field = select::field("library-sort", current.label(), open)
+            .w(px(161.))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                let i = LibrarySort::ALL
+                    .iter()
+                    .position(|v| *v == s.shelf.sort)
+                    .unwrap_or(0);
+                s.shelf.menu = Some(Menu::Sort(select::Cursor::new(i)));
+                cx.notify();
+            }));
+        let mut view = col()
+            .gap_0()
+            .relative()
+            .debug_selector(move || format!("library-sort-{}", current.key()))
+            .child(field);
+        if let Some(Menu::Sort(cursor)) = &self.shelf.menu {
+            let mut list = select::surface(161.)
+                .debug_selector(|| "library-popup".into())
+                .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                    s.shelf.menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }));
+            for (i, sort) in LibrarySort::ALL.into_iter().enumerate() {
+                list = list.child(
+                    select::option(sort.key(), sort.label(), cursor.index == i)
+                        .debug_selector(move || format!("library-{}", sort.label()))
+                        .on_hover(cx.listener(move |s, over, _, cx| {
+                            if *over
+                                && let Some(Menu::Sort(cursor)) = &mut s.shelf.menu
+                                && cursor.index != i
+                            {
+                                cursor.index = i;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.shelf.select_sort(LibrarySort::from_key(sort.key()));
+                            cx.notify();
+                        })),
+                );
+            }
+            view = view.child(reader_menu(list, 0.));
+        }
+        view
+    }
+
     pub fn library_filters(&self, cx: &Context<Self>) -> Div {
         let mut views = row().flex_wrap().gap(px(10.));
         for (i, view) in LibraryView::ALL.into_iter().enumerate() {
@@ -461,37 +530,7 @@ impl Point {
                 .text_size(px(14.5)),
             )
         }
-        let mut sort = div().relative().child(
-            row().id("library-sort")
-                .on_click(cx.listener(|s,_,_,cx|{s.shelf.menu=Some(Menu::Sort);cx.notify();}))
-                .debug_selector(|| "library-sort".into())
-                .w(px(161.)).h(px(45.)).gap(px(5.))
-                .pl(px(18.)).pr(px(6.)).rounded(px(13.))
-                .bg(rgb(0x343434)).border_1().border_color(rgb(0x555555)).cursor_pointer()
-                .child(div().flex_1().min_w_0().truncate().child(self.shelf.sort.label()))
-                .child(svg().size(px(12.)).data(br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path fill="white" d="M1 4h10l-5 5Z"/></svg>"#).text_color(rgb(0xeeeeee))),
-        );
-        if self.shelf.menu == Some(Menu::Sort) {
-            let menu = col().children(LibrarySort::ALL.into_iter().map(|sort| {
-                let key = sort.key();
-                item(
-                    sort.label(),
-                    if self.shelf.sort == sort { "check" } else { "" },
-                    cx,
-                    move |s, _| {
-                        s.shelf.sort = LibrarySort::from_key(key);
-                        s.shelf.refilter()
-                    },
-                )
-            }));
-            sort = sort.child(
-                div()
-                    .absolute()
-                    .top_full()
-                    .right_0()
-                    .child(self.library_popup(menu, 204., false, cx)),
-            )
-        }
+        let sort = self.library_sort(cx);
         row()
             .flex_wrap()
             .flex_none()

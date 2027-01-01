@@ -40,7 +40,7 @@ pub struct Manager {
     reset: bool,
     language: String,
     languages: Vec<String>,
-    choosing: Option<usize>,
+    choosing: Option<select::Cursor>,
     menu: ScrollHandle,
     extensions: Vec<Extension>,
     adult: bool,

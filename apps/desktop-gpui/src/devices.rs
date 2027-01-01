@@ -32,7 +32,7 @@ pub(super) struct Editor {
     format: Entity<InputState>,
     locked: bool,
     renaming: bool,
-    firmware_choice: Option<Firmware>,
+    firmware_choice: Option<select::Cursor>,
     formats_open: bool,
 }
 
@@ -310,26 +310,22 @@ impl Point {
             }
         }
     }
-    pub fn firmware_key(&mut self, key: &str) -> bool {
+    pub fn firmware_key(&mut self, key: &str, now: Instant) -> bool {
         let Some(e) = &mut self.editor else {
             return false;
         };
-        let Some(fw) = e.firmware_choice else {
+        let Some(cursor) = &mut e.firmware_choice else {
             return false;
         };
-        match key {
-            "enter" | "space" => {
-                e.draft.setup.firmware = fw;
+        let cross = device_profiles::known_info(&e.id).is_none_or(|i| i.crosspoint);
+        let labels = &FIRMWARE_LABELS[usize::from(!cross)..];
+        match cursor.key(key, labels, now) {
+            select::Action::Accept(i) => {
+                e.draft.setup.firmware = FIRMWARE_VALUES[i + usize::from(!cross)];
                 e.firmware_choice = None;
             }
-            "up" | "home" => {
-                if device_profiles::known_info(&e.id).is_none_or(|i| i.crosspoint) {
-                    e.firmware_choice = Some(Firmware::CrossPoint);
-                }
-            }
-            "down" | "end" => e.firmware_choice = Some(Firmware::Stock),
-            "tab" => e.firmware_choice = None,
-            _ => return false,
+            select::Action::Cancel => e.firmware_choice = None,
+            select::Action::Move => {}
         }
         true
     }
@@ -719,93 +715,53 @@ fn tags(e: &Editor, cx: &Context<Point>) -> Div {
     view = view.child(reader_menu(list, 6.));
     view
 }
+const FIRMWARE_LABELS: [&str; 2] = ["CrossPoint", "Stock (the one it came with)"];
+const FIRMWARE_VALUES: [Firmware; 2] = [Firmware::CrossPoint, Firmware::Stock];
+
 fn firmware(e: &Editor, allow_cross: bool, cx: &Context<Point>) -> Div {
-    use Firmware::{CrossPoint, Stock};
-    let label = |fw| {
-        if fw == CrossPoint {
-            "CrossPoint"
-        } else {
-            "Stock (the one it came with)"
+    let start = usize::from(!allow_cross);
+    let selected = usize::from(!allow_cross || e.draft.setup.firmware == Firmware::Stock);
+    let trigger = select::field(
+        "firmware",
+        FIRMWARE_LABELS[selected],
+        e.firmware_choice.is_some(),
+    )
+    .on_click(cx.listener(move |s, _, _, cx| {
+        if let Some(e) = &mut s.editor {
+            e.firmware_choice = e
+                .firmware_choice
+                .is_none()
+                .then(|| select::Cursor::new(selected - start));
+            cx.notify();
         }
-    };
-    let current = if allow_cross {
-        e.draft.setup.firmware
-    } else {
-        Stock
-    };
-    let caret=svg().size(px(10.)).text_color(white()).data(
-        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 3H10L5 8Z" fill="white"/></svg>"#.as_slice()
-    );
-    let trigger = row()
-        .id("firmware")
-        .debug_selector(|| "firmware".into())
-        .h(px(45.))
-        .w_full()
-        .pl(px(16.))
-        .pr(px(6.))
-        .bg(rgb(0x333333))
-        .border_1()
-        .border_color(rgb(0x625853))
-        .rounded(px(13.))
-        .justify_between()
-        .cursor_pointer()
-        .child(label(current))
-        .child(caret)
-        .on_click(cx.listener(move |s, _, _, cx| {
-            if let Some(e) = &mut s.editor {
-                e.firmware_choice = if e.firmware_choice.is_some() {
-                    None
-                } else {
-                    Some(current)
-                };
-                cx.notify();
-            }
-        }));
+    }));
     let view = col().gap_0().relative().child(trigger);
-    let Some(selected) = e.firmware_choice else {
+    let Some(cursor) = &e.firmware_choice else {
         return view;
     };
-    let mut list = col()
-        .gap_0()
-        .w(px(440.))
-        .bg(white())
-        .border_1()
-        .border_color(rgb(0xaaaaaa))
-        .occlude()
-        .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-            if let Some(e) = &mut s.editor {
-                e.firmware_choice = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }));
-    for fw in [CrossPoint, Stock] {
-        if !allow_cross && fw == CrossPoint {
-            continue;
+    let mut list = select::surface(440.).on_mouse_down_out(cx.listener(|s, _, _, cx| {
+        if let Some(e) = &mut s.editor {
+            e.firmware_choice = None;
+            cx.stop_propagation();
+            cx.notify();
         }
-        let key = if fw == CrossPoint {
+    }));
+    for (i, fw) in FIRMWARE_VALUES.into_iter().skip(start).enumerate() {
+        let key = if fw == Firmware::CrossPoint {
             "firmware-cross"
         } else {
             "firmware-stock"
         };
         list = list.child(
-            row()
-                .id(key)
+            select::option(key, FIRMWARE_LABELS[i + start], i == cursor.index)
                 .debug_selector(move || key.into())
-                .h(px(25.))
-                .px(px(4.))
-                .text_size(px(14.5))
-                .when(fw == selected, |v| v.bg(rgb(0x3584e4)).text_color(white()))
-                .when(fw != selected, |v| v.text_color(black()))
-                .child(label(fw))
-                .on_hover(cx.listener(move |s, over, _, cx| {
-                    if *over
-                        && let Some(e) = &mut s.editor
-                        && e.firmware_choice.is_some()
-                        && e.firmware_choice != Some(fw)
+                .on_hover(cx.listener(move |s, v, _, cx| {
+                    if *v
+                        && let Some(c) = s.editor.as_mut().and_then(|e| e.firmware_choice.as_mut())
+                        && c.index != i
                     {
-                        e.firmware_choice = Some(fw);
-                        cx.notify()
+                        c.index = i;
+                        cx.notify();
                     }
                 }))
                 .on_click(cx.listener(move |s, _, _, cx| {
@@ -819,6 +775,7 @@ fn firmware(e: &Editor, allow_cross: bool, cx: &Context<Point>) -> Div {
     }
     view.child(reader_menu(list, 0.))
 }
+
 impl Point {
     pub fn reader_settings(&self, window: &Window, cx: &Context<Self>) -> Div {
         let Some(e) = &self.editor else {

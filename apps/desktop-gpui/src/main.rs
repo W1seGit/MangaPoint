@@ -51,6 +51,7 @@ mod read_rules;
 mod reading_progress;
 mod reader;
 mod scene;
+mod select;
 mod series;
 mod service;
 mod setup;

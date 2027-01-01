@@ -414,7 +414,7 @@ impl Point {
                     return;
                 }
                 if s.page == Settings
-                    && (s.firmware_key(&e.keystroke.key)
+                    && (s.firmware_key(&e.keystroke.key, cx.background_executor().now())
                         || e.keystroke.key == "escape" && s.close_reader_dialog(window, cx))
                 {
                     cx.stop_propagation();
@@ -467,11 +467,22 @@ impl Point {
                     cx.notify();
                     return;
                 }
+                if s.page == Library
+                    && s.shelf
+                        .sort_key(&e.keystroke.key, cx.background_executor().now())
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if s.page == Library && e.keystroke.key == "escape" && s.shelf.dismiss() {
                     cx.stop_propagation();
                     cx.notify()
                 }
-                if s.page == Search && e.keystroke.key == "escape" && s.escape_search(cx) {
+                if s.page == Search
+                    && (s.search_sort_key(&e.keystroke.key, cx)
+                        || e.keystroke.key == "escape" && s.escape_search(cx))
+                {
                     cx.stop_propagation();
                 }
                 if s.page != Reader {
@@ -612,7 +623,7 @@ impl Point {
                 .pl(px(pad))
                 .pr(px(pad + gutter))
                 .pb_0()
-                .child(self.search_bar(idle, w, h, cx));
+                .child(self.search_bar(idle, w, h, window, cx));
             if !idle {
                 body = body.child(self.results_grid(inner, window, cx));
             }

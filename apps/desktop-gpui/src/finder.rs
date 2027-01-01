@@ -36,6 +36,7 @@ pub struct Finder {
     tags: HashMap<Key, Vec<String>>,
     find: Entity<InputState>,
     menu: Option<Menu>,
+    sort_cursor: select::Cursor,
     changed: bool,
     over: bool,
     focus: bool,
@@ -71,6 +72,7 @@ impl Finder {
             tags: Default::default(),
             find,
             menu: None,
+            sort_cursor: select::Cursor::new(0),
             changed: false,
             over: false,
             focus: false,
@@ -282,6 +284,10 @@ impl Point {
             .text_size(px(14.))
             .overflow_hidden()
             .whitespace_nowrap()
+            .when(
+                menu == Menu::Sort && self.finder.menu == Some(Menu::Sort),
+                |b| b.bg(rgb(0x52413a)).text_color(rgb(INK)),
+            )
             .opacity(reveal * if enabled { 1. } else { 0.45 })
             .max_w(px(240. * reveal))
             .px(px(12. * reveal))
@@ -297,13 +303,20 @@ impl Point {
                             s.close_search_menu(cx)
                         }
                         if prev != Some(menu) {
+                            if menu == Menu::Sort {
+                                let i = SearchSort::ALL
+                                    .iter()
+                                    .position(|v| *v == s.finder.sort)
+                                    .unwrap_or(0);
+                                s.finder.sort_cursor = select::Cursor::new(i);
+                            }
                             s.finder.set(|f| f.menu = Some(menu))
                         }
                         cx.notify()
                     }))
             })
     }
-    pub fn search_pills(&self, cx: &Context<Self>) -> Div {
+    pub fn search_pills(&self, window: &Window, cx: &Context<Self>) -> Div {
         let f = &self.finder;
         let p = f.progress(self.settings.animations == library::Animations::Clean);
         let mut pills = row()
@@ -311,13 +324,7 @@ impl Point {
             .min_w_0()
             .flex_wrap()
             .gap(px(14.))
-            .child(self.menu_button(
-                "search-sort",
-                format!("Sort: {}", f.sort.label()),
-                Menu::Sort,
-                1.,
-                cx,
-            ));
+            .child(self.sort_control(window, cx));
         let included = f
             .sources
             .iter()
@@ -384,15 +391,11 @@ impl Point {
             });
         if let Some(menu) = self.finder.menu {
             let content = match menu {
-                Menu::Sort => self.sort_menu(cx),
+                Menu::Sort => return form,
                 Menu::Filters => self.filter_menu(cx),
                 Menu::Sources => self.source_menu(h, cx),
             };
-            let width = if menu == Menu::Sort {
-                226.
-            } else {
-                480_f32.min(w - 32.)
-            };
+            let width = 480_f32.min(w - 32.);
             let popup = content
                 .id("search-menu")
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| s.close_search_menu(cx)))
@@ -420,31 +423,76 @@ impl Point {
         }
         form
     }
-    fn sort_menu(&self, cx: &Context<Self>) -> Div {
-        col()
-            .gap_1()
-            .children(SearchSort::ALL.into_iter().map(|sort| {
+    pub fn search_sort_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if self.finder.menu != Some(Menu::Sort) {
+            return false;
+        }
+        let labels = SearchSort::ALL.map(SearchSort::label);
+        match self
+            .finder
+            .sort_cursor
+            .key(key, &labels, cx.background_executor().now())
+        {
+            select::Action::Cancel => self.close_search_menu(cx),
+            select::Action::Accept(i) => self.apply_search_sort(SearchSort::ALL[i], cx),
+            select::Action::Move => cx.notify(),
+        }
+        true
+    }
+
+    fn apply_search_sort(&mut self, sort: SearchSort, cx: &mut Context<Self>) {
+        self.finder.sort = sort;
+        self.finder.reorder();
+        self.close_search_menu(cx);
+    }
+
+    fn sort_control(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let label: SharedString = format!("Sort: {}", self.finder.sort.label()).into();
+        let mut control = col().gap_0().relative().flex_none().child(self.menu_button(
+            "search-sort",
+            label.to_string(),
+            Menu::Sort,
+            1.,
+            cx,
+        ));
+        if self.finder.menu == Some(Menu::Sort) {
+            let run = window.text_style().to_run(label.len());
+            let text = window
+                .text_system()
+                .shape_line(label, px(14.), &[run], None);
+            let width = (f32::from(text.width) + 43.).ceil().max(170.);
+            let mut popup = select::surface(width)
+                .debug_selector(|| "search-menu".into())
+                .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                    s.close_search_menu(cx);
+                    cx.stop_propagation()
+                }));
+            for (i, sort) in SearchSort::ALL.into_iter().enumerate() {
                 let key = sort.key();
-                row()
-                    .id(key)
+                popup = popup.child(
+                    select::option(
+                        key,
+                        format!("Sort: {}", sort.label()),
+                        self.finder.sort_cursor.index == i,
+                    )
                     .debug_selector(move || format!("search-sort-{key}"))
-                    .w_full()
-                    .h(px(36.))
-                    .justify_between()
-                    .rounded_lg()
-                    .px_3()
-                    .cursor_pointer()
-                    .hover(|r| r.bg(rgb(SUB)))
-                    .child(sort.label())
-                    .when(self.finder.sort == sort, |el| {
-                        el.child(icon("check", INK, 14.))
-                    })
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.finder.sort = SearchSort::from_key(key);
-                        s.finder.reorder();
-                        s.close_search_menu(cx)
+                    .on_hover(cx.listener(move |s, v, _, cx| {
+                        if *v
+                            && s.finder.menu == Some(Menu::Sort)
+                            && s.finder.sort_cursor.index != i
+                        {
+                            s.finder.sort_cursor.index = i;
+                            cx.notify()
+                        }
                     }))
-            }))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.apply_search_sort(SearchSort::from_key(key), cx)
+                    })),
+                );
+            }
+            control = control.child(reader_menu(popup, 0.));
+        }
+        control
     }
     fn filter_menu(&self, cx: &Context<Self>) -> Div {
         let f = &self.finder.filters;

@@ -482,6 +482,20 @@ fn search_popovers_and_filtered_grid(cx: &mut TestAppContext) {
     cx.update(|_, cx| view.update(cx, search_fixture));
     cx.run_until_parked();
     click(cx, "search-sort");
+    let field = cx.debug_bounds("search-sort").unwrap();
+    let option = cx.debug_bounds("search-sort-match").unwrap();
+    assert_eq!(option.top(), field.bottom() + px(1.));
+    assert_eq!(option.left(), field.left() + px(1.));
+    assert_eq!(option.size.height, px(25.));
+    cx.simulate_keystrokes("end escape");
+    assert!(cx.debug_bounds("search-sort-match").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).finder.order[0]), 0);
+    click(cx, "search-sort");
+    cx.simulate_keystrokes("end enter");
+    assert_eq!(cx.update(|_, cx| view.read(cx).finder.order[0]), 1);
+    click(cx, "search-sort");
+    cx.simulate_keystrokes("home enter");
+    click(cx, "search-sort");
     click(cx, "search-sort-az");
     assert_eq!(cx.update(|_, cx| view.read(cx).finder.order[0]), 1);
     click(cx, "query");
@@ -4789,6 +4803,14 @@ fn source_store_filters_by_language_and_keeps_trust_and_adult_options_local(
     assert!(cx.debug_bounds("install-extension-1").is_none());
     click(cx, "show-adult");
     click(cx, "store-language");
+    cx.simulate_keystrokes("j a enter");
+    assert!(cx.debug_bounds("language-any").is_none());
+    assert!(cx.debug_bounds("store-result-1").is_some());
+    assert!(cx.debug_bounds("store-result-0").is_none());
+    click(cx, "store-language");
+    cx.simulate_keystrokes("home escape");
+    assert!(cx.debug_bounds("store-result-0").is_none());
+    click(cx, "store-language");
     click(cx, "language-any");
     assert!(cx.debug_bounds("install-extension-2").is_some());
     while rx.try_recv().is_ok() {}
@@ -5291,4 +5313,41 @@ fn filter_pills_lift_and_navigation_slides_without_moving_siblings(cx: &mut Test
     );
     assert_eq!(selected.left(), nav.left() - px(6.));
     assert_eq!(selected.size, nav.size);
+}
+
+#[gpui::test]
+fn library_sort_uses_the_original_option_targets_and_keyboard(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, tmp.path());
+            s.go(Page::Library);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "library-sort");
+    let field = cx.debug_bounds("library-sort").unwrap();
+    let first = cx.debug_bounds("library-Recently added").unwrap();
+    assert_eq!(first.top(), field.bottom() + px(1.));
+    assert_eq!(first.left(), field.left() + px(1.));
+    assert_eq!(first.size.width, field.size.width - px(2.));
+    assert_eq!(first.size.height, px(25.));
+    let third = cx.debug_bounds("library-Most chapters").unwrap();
+    assert_eq!(third.top(), first.top() + px(50.));
+    cx.simulate_click(gpui::point(px(1303.), px(203.)), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("library-sort-chapters").is_some());
+    click(cx, "library-sort");
+    cx.simulate_keystrokes("home down escape");
+    assert!(cx.debug_bounds("library-sort-chapters").is_some());
+    click(cx, "library-sort");
+    cx.simulate_keystrokes("home down enter");
+    assert!(cx.debug_bounds("library-sort-title").is_some());
+    assert!(cx.debug_bounds("library-Recently added").is_none());
+    click(cx, "library-sort");
+    cx.simulate_keystrokes("b enter");
+    assert!(cx.debug_bounds("library-sort-size").is_some());
 }

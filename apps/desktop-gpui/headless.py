@@ -112,6 +112,38 @@ def pixels_in(env, x, y, w, h):
     return pixels
 
 
+def check_option(env, x, y, rows, selected_row):
+    """Check which row is highlighted when a closed popup reopens."""
+    pixels = pixels_in(env, x, y, 150, 25 * rows)
+    counts = []
+    for i in range(rows):
+        region = pixels[i * 25 * 150 * 3:(i + 1) * 25 * 150 * 3]
+        counts.append(sum(b > 160 and r < 125 for r, b in zip(region[0::3], region[2::3])))
+    if counts[selected_row] < 2000 or any(n > 650 for i, n in enumerate(counts) if i != selected_row):
+        raise RuntimeError(f"Expected row {selected_row + 1} at {x},{y}, highlighted pixels {counts}")
+
+
+def sort_walk(page, click, capture, env):
+    # Hit the same option in each process. Close, reopen and read the
+    # highlighted row so a menu with incorrect row spacing fails the test.
+    if page == "search":
+        field, popup, choose, row = (338, 519), (286, 535), (338, 574), 1
+    else:
+        field, popup, choose, row = (1312, 126), (1247, 150), (1303, 203), 2
+    click(*field)
+    time.sleep(0.45)
+    capture(page + "-sort")
+    check_option(env, *popup, 5, 0)
+    click(*choose)
+    time.sleep(0.6)
+    click(*field)
+    time.sleep(0.45)
+    capture(page + "-by-chapters")
+    check_option(env, *popup, 5, row)
+    click(choose[0], popup[1] + 12)
+    time.sleep(0.5)
+
+
 def selected(env, x):
     # The active dock item is a 50px clay circle. Sample the whole button
     # because its dark icon can cover any individual pixel.
@@ -1151,6 +1183,8 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                     capture(f"failed-{page}")
                     raise RuntimeError(f"{name} did not activate {page}")
                 capture(page)
+                if catalog and not scenario and page in ("search", "library"):
+                    sort_walk(page, click, capture, isolated)
                 if catalog and page == "search":
                     click(705, 466)
                     type_keys("Sky Garden", "-s", "300", "-k", "Return")

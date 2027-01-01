@@ -547,7 +547,14 @@ impl Point {
         }
         layer
     }
-    pub fn search_bar(&self, idle: bool, w: f32, h: f32, cx: &Context<Self>) -> Div {
+    pub fn search_bar(
+        &self,
+        idle: bool,
+        w: f32,
+        h: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut form = col().gap_0().w_full().items_center();
         let curve = [0.2, 0.8, 0.2, 1.];
         let arrived = ease((self.time() - 0.08) / 0.6, curve);
@@ -646,7 +653,12 @@ impl Point {
                                     .cleanable(true),
                             ),
                     )
-                    .child(row().items_end().child(self.search_pills(cx)).child(submit)),
+                    .child(
+                        row()
+                            .items_end()
+                            .child(self.search_pills(window, cx))
+                            .child(submit),
+                    ),
                 w,
                 h,
                 cx,
