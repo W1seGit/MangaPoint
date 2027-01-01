@@ -37,8 +37,8 @@ pub(super) fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
                 .min_w_0()
                 .cursor_pointer()
                 .hover(|e| e.bg(rgb(0x52413a)).text_color(rgb(LIGHT)))
-                .child(icon(direction, INK, 14.).flex_none())
-                .child(icon(asset, INK, 14.).flex_none())
+                .child(button_icon(direction, 15.))
+                .child(button_icon(asset, 15.))
                 .child(
                     div()
                         .font_family(PIXEL)
@@ -248,7 +248,11 @@ impl Point {
         let all = self.export_keys.len() == n;
         let h = self.ui.split.heights[3];
         let scroll = &self.ui.chapters_scroll;
-        let overflow = 46. + 33. * n as f32 + 14. > h || self.ui.range_error.is_some();
+        // A validation message can wrap when the column is narrowed.
+        // Reserve the gutter only when the measured list actually scrolls.
+        let measured = scroll.0.borrow().base_handle.clone();
+        let overflow = measured.max_offset().y > px(0.);
+        let entity = cx.weak_entity();
         let toggle = row()
             .id("every-chapter")
             .checkbox_role("Every chapter", all)
@@ -284,16 +288,38 @@ impl Point {
             .h(px(35.))
             .rounded(px(13.))
             .bg(rgb(SUB))
-            .px_2()
+            .relative()
+            // The text field normally ellipsizes placeholders. Let the
+            // example use all available space as the split pane resizes.
+            .when(self.export_range.read(cx).text().len() == 0, |v| {
+                v.child(
+                    div()
+                        .absolute()
+                        .debug_selector(|| "export-range-hint".into())
+                        .left(px(14.))
+                        .right(px(14.))
+                        .top(px(9.))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_size(px(14.5))
+                        .line_height(px(17.))
+                        .text_color(rgb(0x63534a))
+                        .child("Range: 1-20, 25, 30-"),
+                )
+            })
             .child(
                 Input::new(&self.export_range)
                     .aria_label("Chapter range")
                     .appearance(false)
+                    .relative()
+                    .top(px(2.))
+                    .px(px(14.))
+                    .text_size(px(14.5))
                     .text_color(rgb(INK)),
             );
         let select = button(cx, "Select", false, |s, cx| s.apply_export_range(cx))
             .h(px(34.))
-            .px(px(16.))
+            .px(px(15.5))
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(13.05));
         let fields = row().gap(px(6.)).min_w_0().child(range).child(select);
@@ -323,8 +349,17 @@ impl Point {
         )
         .flex_1()
         .min_h_0()
+        .pb(px(14.))
         .track_scroll(scroll);
         col()
+            .on_children_prepainted(move |_, window, cx| {
+                if (measured.max_offset().y > px(0.)) != overflow {
+                    let entity = entity.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = entity.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            })
             .h(px(h))
             .relative()
             .gap_0()
@@ -349,7 +384,7 @@ impl Point {
                                         .px(px(14.))
                                         .pb(px(8.))
                                         .text_size(px(11.6))
-                                        .line_height(px(14.))
+                                        .line_height(px(17.))
                                         .text_color(rgb(0xf08585))
                                         .child(msg),
                                 )

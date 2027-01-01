@@ -187,12 +187,19 @@ impl Point {
             }
         })
         .detach();
-        let export_range =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Range: 1-20, 25, 30-"));
-        cx.subscribe(&export_range, |s, _, event: &InputEvent, cx| {
+        let export_range = cx.new(|cx| InputState::new(window, cx));
+        let mut blank = true;
+        cx.subscribe(&export_range, move |s, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 s.apply_export_range(cx);
                 cx.notify();
+            } else if matches!(event, InputEvent::Change) {
+                // Only redraw the editor when the range hint changes.
+                let empty = input.read(cx).text().len() == 0;
+                if empty != blank {
+                    blank = empty;
+                    cx.notify();
+                }
             }
         })
         .detach();

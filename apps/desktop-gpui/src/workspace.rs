@@ -92,7 +92,17 @@ impl Point {
                 self.set_export_keys(keys);
                 self.ui.range_error = None;
             }
-            Err(msg) => self.ui.range_error = Some(msg),
+            Err(msg) => {
+                self.ui.range_error = Some(msg);
+                // If the list was at its end, keep its last row visible as
+                // the sticky toolbar grows to fit the validation message.
+                let scroll = &self.ui.chapters_scroll;
+                let handle = scroll.0.borrow().base_handle.clone();
+                let max = handle.max_offset().y;
+                if max > px(0.) && handle.offset().y <= -max {
+                    scroll.scroll_to_bottom();
+                }
+            }
         }
     }
     pub fn first_preview(&mut self) {

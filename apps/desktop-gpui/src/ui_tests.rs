@@ -4357,9 +4357,52 @@ fn add_export_series_uses_a_modal_without_leaving_the_editor(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn export_range_feedback_keeps_the_last_chapter_in_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.db.series[0]
+                .chapters
+                .extend((2..=4).map(|i| library::DownloadedChapter {
+                    key: format!("chapter-{i}"),
+                    name: format!("Chapter {i}"),
+                    number: Some(i as f64),
+                    pages: 1,
+                    ..Default::default()
+                }));
+            s.export_only(s.book.clone());
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let position = cx.debug_bounds("show-chapter-0").unwrap().center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-200.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let before = cx.debug_bounds("show-chapter-3").unwrap();
+    click(cx, "export-range");
+    cx.simulate_input("abc");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chapter-range-error").is_some());
+    assert_eq!(cx.debug_bounds("show-chapter-3").unwrap(), before);
+    cx.simulate_keystrokes("ctrl-a 1 enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chapter-range-error").is_none());
+    assert_eq!(cx.debug_bounds("show-chapter-3").unwrap(), before);
+}
+
+#[gpui::test]
 fn export_range_errors_stay_inline_and_do_not_replace_the_selection(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     cx.update(|_, cx| {
         view.update(cx, |s, cx| {
             sample(s, dir.path());
@@ -4368,7 +4411,37 @@ fn export_range_errors_stay_inline_and_do_not_replace_the_selection(cx: &mut Tes
         })
     });
     cx.run_until_parked();
+    let before = cx.debug_bounds("export-range").unwrap();
+    let chapter = cx.debug_bounds("show-chapter-0").unwrap();
     click(cx, "export-range");
+    cx.simulate_input("4-1");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).export_range.read(cx).value().to_string()),
+        "4-1"
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chapter-range-error").is_some());
+    assert_eq!(
+        cx.debug_bounds("export-range").unwrap(),
+        before,
+        "one line of feedback fits without a scrollbar"
+    );
+    let after = cx.debug_bounds("show-chapter-0").unwrap();
+    assert_eq!(after.size.width, chapter.size.width);
+    assert_eq!(after.top() - chapter.top(), px(25.));
+    assert_eq!(cx.update(|_, cx| view.read(cx).export_keys.len()), 1);
+    cx.simulate_input("9");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("chapter-range-error").is_some(),
+        "the last submission stays visible while editing"
+    );
+    assert!(cx.debug_bounds("export-range-hint").is_none());
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("export-range-hint").is_some());
     cx.simulate_input("4-8");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
