@@ -4845,3 +4845,169 @@ fn a_failed_source_refresh_can_be_retried_without_navigating_away(cx: &mut TestA
     cx.run_until_parked();
     assert!(cx.debug_bounds("retest-0").is_some());
 }
+
+#[gpui::test]
+fn onboarding_uses_the_reference_row_heights_hit_areas_and_install_paths(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            setup_fixture(s, SetupStep::Sources);
+            s.offers[0].installed = true;
+            s.offers[1].installed = true;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let list = cx.debug_bounds("setup-sources").unwrap();
+    assert_eq!(list.size, gpui::size(px(780.), px(300.)));
+    assert!((f32::from(list.top()) - 498.).abs() <= 1.);
+    let install = cx.debug_bounds("setup-install-en.mangapill").unwrap();
+    assert_eq!(install.size.height, px(34.));
+    assert!(install.contains(&gpui::point(px(1031.), px(648.))));
+    assert!(cx.debug_bounds("setup-install-all.mangadex").is_none());
+    let fifth = cx.debug_bounds("setup-install-en.mangakatana").unwrap();
+    assert_eq!(fifth.top() - install.top(), px(122.));
+    assert!(list.contains(&fifth.center()));
+    click(cx, "setup-install-en.mangapill");
+    assert!(
+        matches!(rx.try_recv().unwrap().0,super::Command::Sources(Some((id,true))) if id=="en.mangapill")
+    );
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(super::Event::Finished(Ok(String::new())), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "setup-all");
+    assert!(matches!(
+        rx.try_recv().unwrap().0,
+        super::Command::InstallRecommended
+    ));
+}
+
+/// GPUI's default test platform uses a no-op font backend. This page is
+/// vertically centered around a wrapping paragraph, so measure the text
+/// with the same shaper as the Linux desktop, without opening a window.
+#[cfg(target_os = "linux")]
+fn linux_fonts(cx: &TestAppContext) -> TestAppContext {
+    TestAppContext::build_with_text_system(
+        cx.dispatcher.clone(),
+        None,
+        std::sync::Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Inter")),
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn first_reader_list_does_not_push_the_search_box_above_its_click_target(cx: &mut TestAppContext) {
+    let mut context = linux_fonts(cx);
+    let (view, cx) = app(&mut context);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            setup_fixture(s, SetupStep::Reader);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let top = |cx: &mut VisualTestContext| cx.debug_bounds("reader-options").unwrap().top();
+    assert!((f32::from(top(cx)) - 466.).abs() <= 1.);
+    cx.simulate_click(gpui::point(px(704.), px(447.)), Default::default());
+    cx.simulate_input("kobo");
+    assert!((f32::from(top(cx)) - 466.).abs() <= 1.);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(view.read(cx).settings.device, "kobo-clara-colour"));
+    let chip = cx.debug_bounds("picked-reader-0").unwrap();
+    assert_eq!(chip.size.height, px(27.));
+    assert!(chip.contains(&gpui::point(px(716.), px(408.))));
+}
+
+#[gpui::test]
+fn setup_tracks_both_indeterminate_and_measured_engine_downloads(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            setup_fixture(s, SetupStep::Engine);
+            cx.notify();
+        })
+    });
+    for percent in [None, Some(0), Some(37), Some(100)] {
+        cx.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                s.handle(
+                    super::Event::Boot(super::BootState::Starting {
+                        message: "Downloading…".into(),
+                        percent,
+                    }),
+                    cx,
+                );
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let meter = cx.debug_bounds("engine-meter").unwrap();
+        assert_eq!(meter.size, gpui::size(px(320.), px(6.)));
+        let fill = cx.debug_bounds("engine-meter-fill").unwrap();
+        assert!((f32::from(fill.size.width) - 3.2 * f32::from(percent.unwrap_or(35))).abs() < 1.);
+        assert!(cx.debug_bounds("setup-Next").is_none());
+    }
+}
+
+#[gpui::test]
+fn setup_slides_page_by_page_and_keeps_navigation_stationary(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            setup_fixture(s, SetupStep::Sources);
+            s.settings.animations = library::Animations::Clean;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let nav = cx.debug_bounds("setup-Next").unwrap().center();
+    let advance = |cx: &mut VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx)
+        });
+        cx.run_until_parked();
+    };
+    advance(cx, 300);
+    let start = cx.debug_bounds("setup-sources").unwrap().left();
+    assert!((f32::from(start) - 1050.).abs() < 4., "{start:?}");
+    assert_eq!(cx.debug_bounds("setup-Next").unwrap().center(), nav);
+    advance(cx, 420);
+    click(cx, "setup-Next");
+    advance(cx, 300);
+    let outgoing = cx.debug_bounds("setup-sources").unwrap().left();
+    let incoming = cx.debug_bounds("reader-picker").unwrap().left();
+    assert!((f32::from(outgoing) + 390.).abs() < 4.);
+    assert!((f32::from(incoming) - 1270.).abs() < 4.);
+    click(cx, "setup-Finish");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).setup.step),
+        SetupStep::Reader
+    );
+    advance(cx, 420);
+    assert!(cx.debug_bounds("setup-sources").is_none());
+    let start = cx.debug_bounds("reader-picker").unwrap().top();
+    click(cx, "reader-choice-0");
+    advance(cx, 90);
+    let tween = cx.debug_bounds("reader-picker").unwrap().top();
+    assert!(
+        tween > start && tween < start + px(21.),
+        "{start:?} -> {tween:?}"
+    );
+    advance(cx, 300);
+    // A 27px pill plus 14px padding expands a vertically centered page.
+    let delta = cx.debug_bounds("reader-picker").unwrap().top() - start;
+    assert!((f32::from(delta) - 20.5).abs() <= 0.5, "{delta:?}");
+}

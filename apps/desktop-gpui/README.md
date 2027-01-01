@@ -68,6 +68,7 @@ python3 apps/desktop-gpui/headless.py --imported
 python3 apps/desktop-gpui/headless.py --export
 python3 apps/desktop-gpui/headless.py --editor
 python3 apps/desktop-gpui/headless.py --original
+python3 apps/desktop-gpui/headless.py --onboarding
 python3 apps/desktop-gpui/headless.py --sources
 python3 apps/desktop-gpui/headless.py --devices
 python3 apps/desktop-gpui/headless.py --settings
@@ -83,6 +84,8 @@ The runner uses `swaymsg` on the private compositor socket to give both apps the
 Use `--workflow` to also select a chapter, download the five fixture pages, open them in the reader, upgrade to original quality and return with Escape. It checks both profiles for the same chapter key across the replacement and verifies that the last page was saved. The fixture and the downloaded files stay inside the temporary profiles.
 
 Use `--imported` to edit chapter names and numbers, cancel a deletion, rename a local book and make the first page its cover. The runner compares the JPEGs written by both apps byte for byte, then reopens each profile and checks the displayed art. The native details form has the same fields in a wider column so the title and tags stay legible.
+
+Use `--onboarding` to check the engine consent screen, reopen with the offline engine, install sources individually and as a group, choose a reader with the keyboard and revisit the earlier steps. It compares the settings files and source choices and verifies that the next launch goes to Search.
 
 Use `--sources` to retest installed sources, install a recommendation, scroll to the store limit, add an offline store, change language and adult filters, install a custom source and confirm removal. It compares the test steps, verdicts and saved choices and checks how many filtered entries are visible. The fixture serves metadata only and executes no extension code.
 

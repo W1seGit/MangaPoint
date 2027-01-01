@@ -770,6 +770,61 @@ def devices_walk(name, profile, click, type_keys, capture, env):
     return before
 
 
+def onboarding_walk(name, profile, click, type_keys, capture, env):
+    """Choose a source, install the rest, add a real reader profile and revisit each page."""
+    def snap(label, delay=0.85):
+        time.sleep(delay)
+        capture(label)
+
+    def progress(step):
+        saved = json.loads((profile / "settings.json").read_text())
+        if saved["setup_step"] != step:
+            raise RuntimeError(f"{name} did not retain the {step} step")
+        return saved
+
+    def sources():
+        return json.loads((profile / "sources.json").read_text())
+
+    capture("engine-ready")
+    click(1263, 855)
+    snap("setup-sources", 1.1)
+    progress("Sources")
+    click(1031, 648)  # MangaPill
+    snap("one-install")
+    if sources()["choices"] != {"en.mangapill": "Install"}:
+        raise RuntimeError(f"{name} missed the single install")
+    click(730, 477)
+    snap("installed", 1.2)
+    if list(sources()["choices"].values()) != ["Install"] * 7:
+        raise RuntimeError(f"{name} did not install the remaining recommendations")
+    click(1018, 560, "scroll", 6)
+    snap("setup-list-end")
+    click(1263, 855)
+    snap("setup-reader", 1.2)
+    progress("Reader")
+    if not sources()["onboarding_done"]:
+        raise RuntimeError(f"{name} did not finish source setup")
+    check_colors(env, [(665, 426, "3b2f2a"), (675, 476, "45362e")])
+    click(704, 447)
+    type_keys("kobo")
+    snap("reader-matches")
+    type_keys("-k", "Down", "-k", "Return")
+    snap("added")
+    added = progress("Reader")
+    if added["device"] != "kobo-clara-colour" or len(added["custom_devices"]) != 1:
+        raise RuntimeError(f"{name} did not choose Kobo Clara Colour")
+    click(173, 853)  # Back only changes the visible step.
+    snap("revisit", 1.2)
+    progress("Reader")
+    click(1263, 855)
+    snap("again", 1.2)
+    click(1263, 855)
+    snap("finished", 2.7)
+    if not selected(env, 652):
+        raise RuntimeError(f"{name} did not show Search")
+    return progress("Done"), sources()
+
+
 def sources_walk(name, profile, click, type_keys, capture, env):
     """Run the real store against an offline catalog with mixed languages and verdicts."""
     def snap(label):
@@ -846,6 +901,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
     settings = scenario == "settings"
     devices = scenario == "devices"
     sources = scenario == "sources"
+    onboarding = scenario == "onboarding"
     start_in_app = imported or export or updates or settings or devices or sources
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
@@ -853,6 +909,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
     if address.parent != runtime or not address.is_socket() or address.is_symlink():
         raise RuntimeError("No private compositor socket")
     tool = binary.parent / "examples/headless-click"
+    reference_onboarding = None
     reference_sources = None
     reference_readers = None
     reference_cover = None
@@ -865,14 +922,14 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
             "setup_step": "Done" if start_in_app else "Reader", "update_check": False, "notifications": False,
             **({"library_dir": str(profile / "offline"), "ask_download_folder": planner,
                 "page_quality": "Save"} if workflow or planner or start_in_app else {}),
+            **({"setup_step": "Engine", "readers_listed": True,
+                "color_screens_checked": True} if onboarding else {}),
             **({"export": {"output_dir": str(profile / "local-export")}} if export else {}),
         }))
         if imported or export:
             seed_import(profile, pages=5 if export else 1)
         if export:
             (profile / "local-export").mkdir()
-        if catalog:
-            install_fixture(profile)
         isolated = dict(env, MANGAPOINT_HOME=str(profile), GDK_BACKEND="wayland",
                         XDG_SESSION_TYPE="wayland", GDK_SCALE="1",
                         XDG_CACHE_HOME=str(profile / "cache"),
@@ -880,6 +937,23 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
                         XDG_DATA_HOME=str(profile / "data"))
         if name == "dioxus":
             isolated = reference_env(isolated)
+        if onboarding:
+            # Check consent with no engine present. Never click Install or
+            # contact a release endpoint. Reopen with our offline fixture.
+            with ((output / f"{name}-consent.log").open("w") as log,
+                  running([app], env=isolated, stdout=log, stderr=sp.STDOUT) as first):
+                time.sleep(2)
+                fullscreen(runtime, isolated)
+                time.sleep(1)
+                if first.poll() is not None:
+                    raise RuntimeError(f"{name} exited before the engine prompt")
+                sp.run(["grim", output / f"{name}-consent.png"], env=isolated,
+                       check=True, timeout=5)
+                check_colors(isolated, [(241, 607, "aa8d7e"), (1260, 850, "1e1916")])
+            if any((profile / "suwayomi").rglob("*.jar")):
+                raise RuntimeError(f"{name} installed an engine without consent")
+        if catalog:
+            install_fixture(profile)
         with contextlib.ExitStack() as cleanup:
             if updates:
                 from runpy import run_path
@@ -914,7 +988,12 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
                        check=True, timeout=5)
                 print(f"Captured {name} {page}", flush=True)
 
-            if sources:
+            if onboarding:
+                first_run = onboarding_walk(name, profile, click, type_keys, capture, isolated)
+                if reference_onboarding is not None and reference_onboarding != first_run:
+                    raise RuntimeError("First-run profiles differ between apps")
+                reference_onboarding = first_run
+            elif sources:
                 choices = sources_walk(name, profile, click, type_keys, capture, isolated)
                 if reference_sources is not None and reference_sources != choices:
                     raise RuntimeError("Source choices or health checks differ between apps")
@@ -947,7 +1026,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
                 displayed = pixels_in(isolated, 50, 250, 165, 180)
             else:
                 capture("setup")
-            for page, x, y, active in [] if start_in_app else [
+            for page, x, y, active in [] if start_in_app or onboarding else [
                 ("search", 1260, 854, 652), ("library", 720, 863, 720),
                 ("tasks", 1300, 863, 1317), ("settings", 1370, 863, 1385),
                 ("export", 788, 863, 788)
@@ -989,7 +1068,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
             if catalog:
                 (profile / "server-data/fixture.stop").touch()
 
-        if imported or settings:
+        if imported or settings or onboarding:
             # Restart the normal binary against this exact disposable profile.
             # The same poster must be visible from disk with no cache present.
             time.sleep(0.4)
@@ -1000,6 +1079,14 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
                 time.sleep(2)
                 fullscreen(runtime, isolated)
                 time.sleep(1)
+                if onboarding:
+                    capture("reopened")
+                    if not selected(isolated, 652):
+                        raise RuntimeError(f"{name} did not return to Search after setup")
+                    if json.loads((profile / "sources.json").read_text()) != first_run[1]:
+                        raise RuntimeError(f"{name} changed first-run sources on restart")
+                    (profile / "server-data/fixture.stop").touch()
+                    continue
                 if settings:
                     settings_walk(name, profile, click, type_keys, capture, isolated, reopen=True)
                     (profile / "server-data/fixture.stop").touch()
@@ -1024,6 +1111,7 @@ def main():
                         help="Include offline catalog search and chapters in the comparison")
     paths = parser.add_mutually_exclusive_group()
     scenarios = {
+        "onboarding": "Check engine consent, source selection, reader and saved setup progress",
         "sources": "Retest, install, filter and remove sources in an offline catalog",
         "devices": "Edit and add readers and compare the complete saved profiles",
         "settings": "Change downloads, files and animation settings and check on restart",

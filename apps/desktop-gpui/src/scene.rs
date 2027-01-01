@@ -285,7 +285,7 @@ pub fn menu_surface() -> Div {
             inset: false,
             color: rgba(0x00000099).into(),
             offset: gpui::point(px(0.), px(14.)),
-            blur_radius: px(38.),
+            blur_radius: px(19.),
             spread_radius: px(0.),
         }])
 }
@@ -387,7 +387,7 @@ impl Point {
             self.started.elapsed().as_secs_f32()
         }
     }
-    fn engine_meter(&self) -> Div {
+    pub fn engine_meter(&self) -> Div {
         let phase = (self.started.elapsed().as_secs_f32() / 1.1).fract();
         let advance = if self.settings.animations == library::Animations::Clean {
             ease(phase, [0.42, 0., 0.58, 1.])
@@ -399,6 +399,7 @@ impl Point {
             _ => None,
         };
         div()
+            .debug_selector(|| "engine-meter".into())
             .w_full()
             .h(px(6.))
             .rounded_full()
@@ -406,6 +407,7 @@ impl Point {
             .bg(rgb(THIRD))
             .child(
                 div()
+                    .debug_selector(|| "engine-meter-fill".into())
                     .h_full()
                     .bg(rgb(INK))
                     .relative()
