@@ -109,35 +109,24 @@ impl Point {
                 .items_start()
                 .relative()
                 .top(px(sticky))
-                .pl(px(1.))
+                .pl(px(2.))
         };
         for (i, name) in SECTIONS.into_iter().enumerate() {
             nav = nav.child(
-                div()
-                    .id(name)
-                    .debug_selector(move || format!("settings-{i}"))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .rounded_full()
-                    .child(name)
-                    .when(i == section, |e| e.bg(rgb(INK)).text_color(rgb(DARK)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if i != section {
-                            s.leave_editor(devices::Leave::Section(i));
-                            cx.notify();
-                        }
-                    }))
-                    .font_family(PIXEL)
-                    .text_size(px(24.))
-                    .h(px(29.))
-                    .px(px(10.))
-                    .justify_start()
-                    .when(i != section, |el| {
-                        el.bg(rgba(0))
-                            .hover(|e| e.bg(rgba(0)).text_color(rgb(LIGHT)).relative().left(px(5.)))
-                    }),
+                button_base(cx, name, i == section, move |s, _| {
+                    if i != section {
+                        s.leave_editor(devices::Leave::Section(i));
+                    }
+                })
+                .effect(Effect::Navigation(i == section))
+                .debug_selector(move || format!("settings-{i}"))
+                .font_family(PIXEL)
+                .text_size(px(24.))
+                .h(px(29.))
+                .px(px(10.))
+                .justify_start()
+                .when(i != section, |el| el.bg(transparent_black()))
+                .child(name),
             );
         }
         let controls = match section {
@@ -299,7 +288,7 @@ fn option(
     title: &'static str,
     on: bool,
     change: impl Fn(&mut Point) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     segment(cx, id, on, move |s, _| {
         change(s);
         s.save_settings();

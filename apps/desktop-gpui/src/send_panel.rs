@@ -34,33 +34,21 @@ pub(crate) fn segment(
     id: &'static str,
     active: bool,
     action: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
-    row()
-        .id(id)
+) -> Button {
+    button_base(cx, id, active, action)
+        .effect(Effect::Segment(active))
         .debug_selector(move || id.into())
         .h(px(29.))
         .gap(px(6.))
         .flex_1()
         .min_w_0()
-        .justify_center()
-        .cursor_pointer()
-        .rounded_full()
+        .px_0()
         .text_size(px(14.5))
         .line_height(px(17.))
-        .text_color(rgb(MUTED))
-        .when(active, |el| {
-            el.bg(rgb(INK))
-                .text_color(rgb(DARK))
-                .font_weight(FontWeight::SEMIBOLD)
-        })
         .when(!active, |el| {
-            el.hover(|e| e.bg(rgb(THIRD)).text_color(rgb(INK)))
+            el.text_color(rgb(MUTED)).bg(transparent_black())
         })
-        .active(|e| e.relative().top(px(1.)))
-        .on_click(cx.listener(move |s, _, _, cx| {
-            action(s, cx);
-            cx.notify()
-        }))
+        .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
 }
 
 pub(super) fn option(
@@ -70,7 +58,7 @@ pub(super) fn option(
     glyph: &'static str,
     active: bool,
     action: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     segment(cx, id, active, action)
         .flex_none()
         .justify_start()

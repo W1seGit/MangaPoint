@@ -5051,6 +5051,13 @@ fn button_transitions_retarget_and_release_on_drag_out() -> anyhow::Result<()> {
                         .w(px(72.))
                         .disabled(true),
                     )
+                    .child(
+                        super::workspace::segment(cx, "segment", true, |_, _| {})
+                            .absolute()
+                            .left(px(50.))
+                            .top(px(60.))
+                            .w(px(160.)),
+                    )
             })
         }
     }
@@ -5157,6 +5164,48 @@ fn button_transitions_retarget_and_release_on_drag_out() -> anyhow::Result<()> {
     })?;
     frame(&mut cx, 200)?;
     assert!(!disabled_click.get());
+    let segment = point(px(130.), px(74.));
+    let surface = |cx: &mut HeadlessAppContext| -> anyhow::Result<(u8, u8, u8)> {
+        let picture = cx.capture_screenshot(window)?;
+        Ok((
+            picture.get_pixel(50, 74)[0],
+            picture.get_pixel(130, 74)[0],
+            picture.get_pixel(209, 74)[0],
+        ))
+    };
+    assert_eq!(surface(&mut cx)?, (0xaa, 0xaa, 0xaa));
+    pointer(&mut cx, segment);
+    frame(&mut cx, 0)?;
+    frame(&mut cx, 220)?;
+    assert_eq!(surface(&mut cx)?, (0xaa, 0xaa, 0xaa));
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: segment,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    frame(&mut cx, 0)?;
+    frame(&mut cx, 150)?;
+    assert_eq!(surface(&mut cx)?, (0, 0xaa, 0));
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: segment,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    frame(&mut cx, 0)?;
+    frame(&mut cx, 150)?;
+    assert_eq!(surface(&mut cx)?, (0xaa, 0xaa, 0xaa));
     cx.update(|cx| {
         settings.unwrap().update(cx, |s, cx| {
             s.settings.animations = library::Animations::Snappy;
@@ -5169,4 +5218,77 @@ fn button_transitions_retarget_and_release_on_drag_out() -> anyhow::Result<()> {
     assert!(snappy > 0x45 && snappy < 0x52);
     assert_eq!(frame(&mut cx, 30)?.0, 0x52);
     Ok(())
+}
+
+fn advance_frame(cx: &mut VisualTestContext, ms: u64) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(ms));
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn filter_pills_lift_and_navigation_slides_without_moving_siblings(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    let temp = tempfile::tempdir().unwrap();
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, temp.path());
+            s.go(Page::Library);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let first = cx.debug_bounds("shelf-0").unwrap();
+    let second = cx.debug_bounds("shelf-1").unwrap();
+    cx.update(|w, cx| w.simulate_mouse_move(second.center(), cx));
+    advance_frame(cx, 0);
+    advance_frame(cx, 51);
+    assert_eq!(cx.debug_bounds("shelf-0").unwrap(), first);
+    assert_eq!(
+        cx.debug_bounds("shelf-1").unwrap().top(),
+        second.top() - px(1.)
+    );
+    cx.update(|w, cx| w.simulate_mouse_move(first.center(), cx));
+    advance_frame(cx, 0);
+    advance_frame(cx, 51);
+    assert_eq!(
+        cx.debug_bounds("shelf-0").unwrap().top(),
+        first.top() - px(1.)
+    );
+    assert_eq!(cx.debug_bounds("shelf-1").unwrap(), second);
+
+    click(cx, "dock-Settings");
+    let nav = cx.debug_bounds("settings-2").unwrap();
+    let other = cx.debug_bounds("settings-1").unwrap();
+    cx.update(|w, cx| w.simulate_mouse_move(nav.center(), cx));
+    advance_frame(cx, 0);
+    advance_frame(cx, 15);
+    let delta = cx.debug_bounds("settings-2").unwrap().left() - nav.left();
+    assert!(
+        delta > px(0.) && delta < px(5.),
+        "navigation jumped by {delta:?}"
+    );
+    advance_frame(cx, 40);
+    assert_eq!(
+        cx.debug_bounds("settings-2").unwrap().left(),
+        nav.left() + px(5.)
+    );
+    assert_eq!(cx.debug_bounds("settings-1").unwrap(), other);
+    click(cx, "settings-2");
+    advance_frame(cx, 0);
+    advance_frame(cx, 51);
+    // Downloads adds a 12px scrollbar gutter, shifting both columns
+    // 6px to the left. The selected entry returns to the common edge.
+    let selected = cx.debug_bounds("settings-2").unwrap();
+    assert_eq!(
+        selected.left(),
+        cx.debug_bounds("settings-1").unwrap().left()
+    );
+    assert_eq!(selected.left(), nav.left() - px(6.));
+    assert_eq!(selected.size, nav.size);
 }

@@ -171,7 +171,7 @@ pub fn label(s: impl Into<SharedString>) -> Div {
         .text_color(white())
         .child(s.into())
 }
-pub use crate::button::{Button, button, button_base};
+pub use crate::button::{Button, Effect, button, button_base};
 /// The native search field's clear affordance stays visible after blur.
 pub fn clear_search(id: &'static str) -> Stateful<Div> {
     let glyph=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14">

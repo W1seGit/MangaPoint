@@ -1,8 +1,68 @@
 //! Interaction paint for the native counterpart of .btn. The control keeps
 //! its original layout, id, hit target and keyboard semantics during a press.
 use super::*;
-use scene::{DARK, INK, THIRD, ease};
+use scene::{DARK, INK, LIGHT, THIRD, ease};
 use std::{cell::Cell, rc::Rc};
+
+const EASE: [f32; 4] = [0.25, 0.1, 0.25, 1.];
+const NAV_EASE: [f32; 4] = [0.34, 1.5, 0.64, 1.];
+
+/// These are distinct controls in the original desktop theme. Selection
+/// changes tint, hover motion and which transform applies during a press.
+#[derive(Clone, Copy)]
+pub enum Effect {
+    Button,
+    Pill(bool),
+    Navigation(bool),
+    Segment(bool),
+}
+
+impl Effect {
+    fn shrinks(self) -> bool {
+        matches!(self, Self::Segment(_) | Self::Navigation(true))
+    }
+
+    fn timing(self, clean: bool) -> (f32, f32, [f32; 4]) {
+        let (color, movement, curve) = match self {
+            Self::Segment(_) => return (0.2, 0.15, EASE),
+            Self::Navigation(_) => (0.22, 0.22, NAV_EASE),
+            _ => (0.18, 0.12, EASE),
+        };
+        if clean {
+            (color, movement, curve)
+        } else {
+            (0.05, 0.05, curve)
+        }
+    }
+
+    fn movement(self, pointer: Pointer) -> f32 {
+        if !pointer.over {
+            return 0.;
+        }
+        match self {
+            Self::Pill(_) => -1.,
+            Self::Navigation(false) => 0.,
+            _ => f32::from(pointer.down),
+        }
+    }
+
+    fn hovered(self, mut paint: Paint, color: Option<u32>) -> Paint {
+        let ghost = paint.background.a == 0.;
+        match self {
+            Self::Segment(true) | Self::Pill(true) | Self::Navigation(true) => {}
+            Self::Navigation(false) => paint.foreground = rgb(LIGHT).into(),
+            Self::Pill(false) if ghost => {}
+            _ => {
+                paint.background =
+                    rgb(color.unwrap_or(if ghost { THIRD } else { 0x52413a })).into();
+                if ghost && paint.foreground == Hsla::from(rgb(0x817f7f)) {
+                    paint.foreground = rgb(INK).into();
+                }
+            }
+        }
+        paint
+    }
+}
 
 type Activation = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -12,9 +72,16 @@ pub struct Button {
     point: WeakEntity<Point>,
     activate: Option<Activation>,
     hover_background: Option<u32>,
+    effect: Effect,
+    contents: Vec<AnyElement>,
 }
 
 impl Button {
+    pub fn effect(mut self, effect: Effect) -> Self {
+        self.effect = effect;
+        self
+    }
+
     pub fn with_window(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         if self.activate.is_some() {
             self.activate = Some(Box::new(f));
@@ -74,6 +141,8 @@ pub fn button_base(
         point: cx.weak_entity(),
         activate: Some(activate),
         hover_background: primary.then_some(0xbfa395),
+        effect: Effect::Button,
+        contents: Vec::new(),
     }
 }
 
@@ -90,7 +159,11 @@ impl InteractiveElement for Button {
 impl StatefulInteractiveElement for Button {}
 impl ParentElement for Button {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.inner.extend(elements)
+        if self.effect.shrinks() {
+            self.contents.extend(elements);
+        } else {
+            self.inner.extend(elements)
+        }
     }
 }
 
@@ -151,7 +224,14 @@ impl<T: Copy + PartialEq> Transition<T> {
         }
     }
 
-    fn sample(&mut self, target: T, now: Instant, seconds: f32, mix: fn(T, T, f32) -> T) -> T {
+    fn sample(
+        &mut self,
+        target: T,
+        now: Instant,
+        seconds: f32,
+        curve: [f32; 4],
+        mix: fn(T, T, f32) -> T,
+    ) -> T {
         if self.from == self.to && self.to == target {
             return target;
         }
@@ -160,7 +240,7 @@ impl<T: Copy + PartialEq> Transition<T> {
             self.from = self.to;
             self.to
         } else {
-            mix(self.from, self.to, ease(t, [0.25, 0.1, 0.25, 1.]))
+            mix(self.from, self.to, ease(t, curve))
         };
         if self.to != target {
             *self = Self {
@@ -176,7 +256,8 @@ impl<T: Copy + PartialEq> Transition<T> {
 struct State {
     pointer: Rc<Cell<Pointer>>,
     paint: Transition<Paint>,
-    press: Transition<f32>,
+    movement: Transition<f32>,
+    slide: Transition<f32>,
 }
 
 impl RenderOnce for Button {
@@ -199,40 +280,41 @@ impl RenderOnce for Button {
             opacity: style.opacity.unwrap_or(1.),
         };
         let enabled = self.activate.is_some();
-        let (pointer, paint, y) = window.with_global_id(id, |id, window| {
+        let effect = self.effect;
+        let (fade, duration, curve) = effect.timing(clean);
+        let (pointer, paint, offset, x) = window.with_global_id(id, |id, window| {
             window.with_element_state(id, |old: Option<State>, window| {
                 let mut state = old.unwrap_or_else(|| State {
                     pointer: Rc::default(),
                     paint: Transition::still(base, now),
-                    press: Transition::still(0., now),
+                    movement: Transition::still(0., now),
+                    slide: Transition::still(0., now),
                 });
-                let pointer = state.pointer.get();
-                let mut target = base;
-                if enabled && pointer.over {
-                    let ghost = base.background.a == 0.;
-                    target.background =
-                        rgb(self
-                            .hover_background
-                            .unwrap_or(if ghost { THIRD } else { 0x52413a }))
-                        .into();
-                    if ghost && base.foreground == Hsla::from(rgb(0x817f7f)) {
-                        target.foreground = rgb(INK).into();
-                    }
-                }
-                let down = f32::from(enabled && pointer.down && pointer.over);
-                let paint = state.paint.sample(
-                    target,
-                    now,
-                    if clean { 0.18 } else { 0.05 },
-                    Paint::between,
-                );
-                let y = state
-                    .press
-                    .sample(down, now, if clean { 0.12 } else { 0.05 }, lerp);
-                if paint != target || y != down {
+                let pointer = if enabled {
+                    state.pointer.get()
+                } else {
+                    Pointer::default()
+                };
+                let target = if pointer.over {
+                    effect.hovered(base, self.hover_background)
+                } else {
+                    base
+                };
+                let movement = effect.movement(pointer);
+                let paint = state.paint.sample(target, now, fade, EASE, Paint::between);
+                let offset = state.movement.sample(movement, now, duration, curve, lerp);
+                // A nav item can become selected halfway through a slide.
+                // Keep translation independent of the press scale.
+                let shift = if pointer.over && matches!(effect, Effect::Navigation(false)) {
+                    5.
+                } else {
+                    0.
+                };
+                let x = state.slide.sample(shift, now, duration, curve, lerp);
+                if paint != target || offset != movement || x != shift {
                     window.request_animation_frame();
                 }
-                ((state.pointer.clone(), paint, y), state)
+                ((state.pointer.clone(), paint, offset, x), state)
             })
         });
         let over = pointer.clone();
@@ -242,7 +324,29 @@ impl RenderOnce for Button {
         if paint.opacity < 1. {
             element = element.opacity(paint.opacity);
         }
-        if y > 0. {
+        if x != 0. {
+            element = element.left(px(x));
+        }
+        if effect.shrinks() {
+            // Keep the flex slot and input surface stationary. Scale the
+            // fill around its center and shape the label at the new size.
+            if offset != 0. {
+                let inset = 0.015 * offset;
+                if let Some(font) = element.style().text.font_size {
+                    element =
+                        element.text_size(font.to_pixels(window.rem_size()) * (1. - inset * 2.));
+                }
+                element = element.bg(transparent_black()).child(
+                    div()
+                        .absolute()
+                        .inset(relative(inset))
+                        .rounded_full()
+                        .bg(paint.background),
+                );
+            }
+            element = element.children(self.contents);
+        } else if offset != 0. {
+            let y = offset;
             // The inset may already position an icon on top of a poster.
             let inset = &element.style().inset;
             let absolute = |value| match value {

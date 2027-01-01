@@ -877,6 +877,7 @@ impl Point {
                     }
                 })
                 .debug_selector(move || selector.clone())
+                .effect(Effect::Pill(active))
                 .h(px(27.))
                 .max_w_full()
                 .text_size(px(14.5))
@@ -890,6 +891,7 @@ impl Point {
         } else {
             chips = chips.child(
                 button_base(cx, "reader-add", false, |s, _| s.leave_editor(Leave::Add))
+                    .effect(Effect::Pill(false))
                     .debug_selector(|| "reader-add".into())
                     .text_size(px(14.5))
                     .h(px(27.))

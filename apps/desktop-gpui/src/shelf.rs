@@ -451,6 +451,7 @@ impl Point {
                     s.shelf.view = view;
                     s.shelf.refilter()
                 })
+                .effect(Effect::Pill(view == self.shelf.view))
                 .debug_selector(move || format!("shelf-{i}"))
                 .h(px(27.))
                 .px(px(16.))
