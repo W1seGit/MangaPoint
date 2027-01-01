@@ -87,7 +87,10 @@ pub enum Command {
     EditDetails(String, Box<import::BookMeta>, Option<Vec<u8>>),
     EditChapter(String, String, ChapterEdit),
     SaveSeries(Vec<(String, Edits)>),
-    SavePresets(library::PresetsDb),
+    SavePresets {
+        presets: library::PresetsDb,
+        confirmation: Option<String>,
+    },
     SaveQueue(SavedQueue),
     SaveLayout(super::workspace::Layout),
     Cover(String),
@@ -386,7 +389,7 @@ pub fn run(
                         | Command::SaveLayout(..)
                         | Command::SaveSeries(..)
                         | Command::EditChapter(..)
-                        | Command::SavePresets(..)
+                        | Command::SavePresets { .. }
                         | Command::Retest(_)
                         | Command::Extensions(_)
                         | Command::StartEngine
@@ -785,10 +788,16 @@ impl Service {
                 JsonFile::new(self.paths.library_file()).save(&self.db)?;
                 Ok(String::new())
             }
-            Command::SavePresets(presets) => {
+            Command::SavePresets {
+                presets,
+                confirmation,
+            } => {
                 JsonFile::new(self.paths.presets_file()).save(&presets)?;
                 if self.db.follow_presets(&presets) {
                     JsonFile::new(self.paths.library_file()).save(&self.db)?;
+                }
+                if let Some(text) = confirmation {
+                    self.emit(Event::Success(text));
                 }
                 Ok(String::new())
             }
@@ -1630,6 +1639,7 @@ mod tests {
     #[test]
     fn linked_presets_persist_without_overwriting_per_book_changes() -> Result<()> {
         let temp = tempfile::tempdir()?;
+        let (events, inbox) = async_channel::unbounded();
         let mut service = Service {
             refresh: library_refresh::Refresh::new(),
             sources: Default::default(),
@@ -1637,7 +1647,7 @@ mod tests {
             paths: AppPaths::new(temp.path()),
             db: Default::default(),
             settings: Default::default(),
-            events: async_channel::unbounded().0,
+            events,
             engine: None,
             export: None,
         };
@@ -1662,7 +1672,16 @@ mod tests {
         settings.contrast = 68;
         settings.orientation = library::Orientation::Landscape;
         presets.overwrite(&id, settings)?;
-        rt.block_on(service.execute(Command::SavePresets(presets.clone()), &flag))?;
+        rt.block_on(service.execute(
+            Command::SavePresets {
+                presets: presets.clone(),
+                confirmation: Some("Preset saved.".into()),
+            },
+            &flag,
+        ))?;
+        assert!(matches!(
+            inbox.try_recv(), Ok(Event::Success(message)) if message == "Preset saved."
+        ));
         let db: LibraryDb = JsonFile::new(service.paths.library_file()).load();
         assert_eq!(db.series[0].settings.contrast, 68);
         assert_eq!(db.series[1].settings.contrast, 79);
@@ -1671,12 +1690,37 @@ mod tests {
             library::Orientation::Landscape
         );
         presets.delete(&id)?;
-        rt.block_on(service.execute(Command::SavePresets(presets), &flag))?;
+        rt.block_on(service.execute(
+            Command::SavePresets {
+                presets,
+                confirmation: Some("Preset deleted.".into()),
+            },
+            &flag,
+        ))?;
+        assert!(matches!(
+            inbox.try_recv(), Ok(Event::Success(message)) if message == "Preset deleted."
+        ));
         let after: LibraryDb = JsonFile::new(service.paths.library_file()).load();
         for (before, after) in db.series.iter().zip(&after.series) {
             assert!(after.preset_id.is_none());
             assert_eq!(after.settings, before.settings);
         }
+        // Make a parent that cannot contain the settings file. An
+        // unsuccessful write must not acknowledge a save to the user.
+        let blocked = temp.path().join("not-a-directory");
+        std::fs::write(&blocked, b"file")?;
+        service.paths = AppPaths::new(blocked);
+        assert!(
+            rt.block_on(service.execute(
+                Command::SavePresets {
+                    presets: Default::default(),
+                    confirmation: Some("Preset saved.".into()),
+                },
+                &flag
+            ))
+            .is_err()
+        );
+        assert!(inbox.is_empty());
         Ok(())
     }
 

@@ -31,11 +31,14 @@ struct PresetCard {
 }
 
 impl Point {
-    fn persist_presets(&mut self) {
+    fn persist_presets(&mut self, confirmation: Option<String>) {
         if self
             .tx
             .try_send((
-                Command::SavePresets(self.presets.clone()),
+                Command::SavePresets {
+                    presets: self.presets.clone(),
+                    confirmation,
+                },
                 CancelFlag::new(),
             ))
             .is_err()
@@ -46,12 +49,12 @@ impl Point {
     pub fn create_preset(&mut self, name: &str, settings: ConversionSettings, select: bool) {
         match self.presets.save_new(name, settings) {
             Ok(id) => {
-                self.persist_presets();
+                self.persist_presets(
+                    (!select).then(|| format!("Saved \"{name}\" to your presets.")),
+                );
                 if select {
                     self.edits.preset = Some(id);
                     self.save_edits();
-                } else {
-                    self.success(format!("Saved \"{name}\" to your presets."));
                 }
             }
             Err(e) => self.problem(e.to_string()),
@@ -112,14 +115,14 @@ impl Point {
                 {
                     self.ui.renaming = None;
                 }
-                self.persist_presets();
+                self.persist_presets(None);
             }
             Err(e) => self.problem(e.to_string()),
         }
     }
 
     fn accept_preset(&mut self) {
-        match self.ui.preset_prompt.take() {
+        let message = match self.ui.preset_prompt.take() {
             Some(Prompt::Load(id, _, settings)) => {
                 self.edits.preset = id;
                 self.edits.conversion = settings;
@@ -132,6 +135,7 @@ impl Point {
                     self.problem(e.to_string());
                     return;
                 }
+                "Preset saved."
             }
             Some(Prompt::Delete(id, _)) => {
                 if let Err(e) = self.presets.delete(&id) {
@@ -147,10 +151,11 @@ impl Point {
                 }
                 self.settings.device_presets.retain(|_, v| v != &id);
                 self.save();
+                "Preset deleted."
             }
             None => return,
-        }
-        self.persist_presets();
+        };
+        self.persist_presets(Some(message.into()));
         self.db.follow_presets(&self.presets);
         if let Some(book) = self.db.find(&self.book) {
             self.edits = service::Edits::from(book);

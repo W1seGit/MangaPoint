@@ -2847,9 +2847,17 @@ fn preset_management_and_confirmation(cx: &mut TestAppContext) {
     );
     assert_eq!(
         std::iter::from_fn(|| rx.try_recv().ok())
-            .filter(|(job, _)| matches!(job, super::Command::SavePresets(_)))
-            .count(),
-        4
+            .filter_map(|(job, _)| match job {
+                super::Command::SavePresets { confirmation, .. } => Some(confirmation),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [
+            None,
+            None,
+            Some("Preset saved.".into()),
+            Some("Preset deleted.".into())
+        ]
     );
 }
 

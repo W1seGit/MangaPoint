@@ -74,6 +74,7 @@ python3 apps/desktop-gpui/headless.py --planner
 python3 apps/desktop-gpui/headless.py --review
 python3 apps/desktop-gpui/headless.py --imported
 python3 apps/desktop-gpui/headless.py --export
+python3 apps/desktop-gpui/headless.py --presets
 python3 apps/desktop-gpui/headless.py --preview
 python3 apps/desktop-gpui/headless.py --editor
 python3 apps/desktop-gpui/headless.py --original
@@ -121,6 +122,8 @@ Use `--settings` to cancel the browser prompt, enter custom speed limits, change
 Use `--updates` to run About against a temporary loopback server. This skips a release, finds it again with a manual check, rejects a corrupt file, retries, and checks the exact saved bytes. The test intercepts the file manager handoff and never launches an installer. Other walkthroughs disable update checks and notifications.
 
 Use `--original` to scroll through the color preview, jump to a page with the thumbnail rail, and send the same book as CBZ and PDF. The runner verifies the page colors, selection, history and output files. It compares every image in the CBZ with the saved source file and compares the two apps’ complete archives and PDFs. Only the validated PDF creation date is excluded.
+
+Use `--presets` to create a preset, rename it with long and padded text, load Manhwa and save those settings over the original preset. The test checks dialogs and notifications, cancels deletion once, then confirms it. It compares the saved preset files at each step.
 
 Use `--preview` to choose, drag and type preview zoom values, dismiss the menu over another thumbnail, keep the same artwork in view when merging and splitting a spread, switch between original and e-reader output, jump from Overview and scroll while Compare is off. The test also takes a chapter offline and damages a page in a second chapter, then checks the visible error states and restores both. The native preview must reload both the thumbnail and the main image. WebKit can retain its cached error for the main image.
 
