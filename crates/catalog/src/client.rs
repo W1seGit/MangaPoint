@@ -1,9 +1,7 @@
-//! Typed access to Suwayomi's GraphQL API.
+//! Typed access to Koma's GraphQL API.
 //!
-//! Suwayomi blocks schema introspection, so every query here is written by
-//! hand against names confirmed on a live server (v2.4.2366). Values are
-//! inlined using JSON string escaping (valid GraphQL string syntax) rather
-//! than variables, because the input type names cannot be discovered.
+//! Query values are inlined using JSON string escaping (valid GraphQL
+//! string syntax) for the Suwayomi-compatible wire protocol.
 
 use crate::error::{classify_graphql_error, CatalogError, Result};
 use reqwest::Client;
@@ -19,7 +17,7 @@ pub struct Credentials {
 }
 
 #[derive(Clone)]
-pub struct SuwayomiClient {
+pub struct KomaClient {
     http: Client,
     base: String,
     credentials: Option<Credentials>,
@@ -161,7 +159,7 @@ pub enum Browse {
     Search(String),
 }
 
-/// Suwayomi sends some 64-bit values as JSON strings.
+/// Koma sends some 64-bit values as JSON strings.
 fn int_or_string<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<i64, D::Error> {
     match Value::deserialize(d)? {
         Value::Number(n) => n
@@ -182,7 +180,7 @@ pub fn literal(s: &str) -> String {
 
 // ---- Client -----------------------------------------------------------------
 
-impl SuwayomiClient {
+impl KomaClient {
     pub fn new(base_url: impl Into<String>, credentials: Option<Credentials>) -> Result<Self> {
         Self::with_limits(base_url, credentials, Limits::default())
     }
@@ -210,17 +208,22 @@ impl SuwayomiClient {
     }
 
     fn request(&self, method: reqwest::Method, url: String) -> reqwest::RequestBuilder {
+        // Page and cover URLs can be absolute third-party addresses. Only
+        // authenticate requests to the local server and its exact port.
+        let local = url
+            .strip_prefix(&self.base)
+            .is_some_and(|path| path.starts_with('/'));
         let req = self.http.request(method, url);
         match &self.credentials {
-            Some(c) => req.basic_auth(&c.username, Some(&c.password)),
-            None => req,
+            Some(c) if local => req.basic_auth(&c.username, Some(&c.password)),
+            _ => req,
         }
     }
 
     /// Send a GraphQL document and decode `data`. Any GraphQL error becomes a
     /// specific [`CatalogError`] where we recognise the message.
-    /// Uses the long (scraping) time allowance; see [`SuwayomiClient::query`]
-    /// and [`SuwayomiClient::graphql_within`] for shorter ones.
+    /// Uses the long (scraping) time allowance; see [`KomaClient::query`]
+    /// and [`KomaClient::graphql_within`] for shorter ones.
     pub async fn graphql<T: DeserializeOwned>(&self, query: &str) -> Result<T> {
         self.graphql_within(query, self.limits.scrape).await
     }
@@ -231,7 +234,7 @@ impl SuwayomiClient {
         self.graphql_within(query, self.limits.query).await
     }
 
-    /// Like [`SuwayomiClient::graphql`] with the caller's own time limit
+    /// Like [`KomaClient::graphql`] with the caller's own time limit
     /// for the whole call.
     pub async fn graphql_within<T: DeserializeOwned>(
         &self,
@@ -262,7 +265,7 @@ impl SuwayomiClient {
     }
 
     /// GET a path or URL on the server, such as a page image returned by
-    /// [`SuwayomiClient::chapter_pages`].
+    /// [`KomaClient::chapter_pages`].
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
         let url = if path.starts_with("http") {
             path.to_string()
@@ -305,28 +308,10 @@ impl SuwayomiClient {
         Ok(r.about_server)
     }
 
-    /// Whether the embedded browser is enabled in the running server.
-    pub async fn kcef_enabled(&self) -> Result<bool> {
-        #[derive(Deserialize)]
-        struct S {
-            #[serde(rename = "kcefEnabled")]
-            kcef_enabled: bool,
-        }
-        #[derive(Deserialize)]
-        struct R {
-            settings: S,
-        }
-        let r: R = self.query("{ settings { kcefEnabled } }").await?;
-        Ok(r.settings.kcef_enabled)
-    }
-
     /// Add an extension store, for example
-    /// `https://github.com/keiyoushi/extensions/raw/repo/index.pb`.
+    /// `https://wasm-sources.github.io/extensions/index.json`.
     ///
-    /// Suwayomi's older `extensionRepos` setting is deprecated, and it
-    /// rewrites GitHub URLs to a stub index, so it must not be used. The new
-    /// store list is not exposed through the GraphQL settings type, so the
-    /// way to check a store loaded is [`SuwayomiClient::fetch_extensions`].
+    /// Check the result with [`KomaClient::fetch_extensions`].
     pub async fn add_extension_store(&self, url: &str) -> Result<()> {
         let q = format!(
             "mutation {{ addExtensionStore(input:{{indexUrl:{}}}) {{ __typename }} }}",
@@ -499,7 +484,7 @@ impl SuwayomiClient {
     }
 
     /// Page image paths for a chapter. Each is fetchable with
-    /// [`SuwayomiClient::get_bytes`], whether or not the chapter has been
+    /// [`KomaClient::get_bytes`], whether or not the chapter has been
     /// downloaded.
     pub async fn chapter_pages(&self, chapter_id: i64) -> Result<Vec<String>> {
         #[derive(Deserialize)]
@@ -568,6 +553,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn authentication_stays_on_koma_when_an_extension_returns_an_absolute_image_url() {
+        let client = KomaClient::new(
+            "http://127.0.0.1:4800",
+            Some(Credentials {
+                username: "test".into(),
+                password: "session".into(),
+            }),
+        )
+        .unwrap();
+        let authenticated = |url: &str| {
+            client
+                .request(reqwest::Method::GET, url.into())
+                .build()
+                .unwrap()
+                .headers()
+                .contains_key(reqwest::header::AUTHORIZATION)
+        };
+        assert!(authenticated("http://127.0.0.1:4800/api/v1/page"));
+        assert!(!authenticated("http://127.0.0.1:48001/page"));
+        assert!(!authenticated("https://example.org/cover"));
+    }
+
+    #[test]
     fn literals_escape_quotes_and_control_characters() {
         assert_eq!(literal("one piece"), "\"one piece\"");
         assert_eq!(literal("a\"b"), "\"a\\\"b\"");
@@ -628,7 +636,7 @@ mod tests {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
-        let c = SuwayomiClient::new(format!("http://127.0.0.1:{port}"), None).unwrap();
+        let c = KomaClient::new(format!("http://127.0.0.1:{port}"), None).unwrap();
         let err = c.about().await.unwrap_err();
         assert!(matches!(err, CatalogError::Unreachable(_)), "{err:?}");
         let err = c.get_bytes("/x").await.unwrap_err();
@@ -644,15 +652,26 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(30)).await;
         })
         .await;
-        let c = SuwayomiClient::with_limits(url, None, limits(300, 1000)).unwrap();
+        let c = KomaClient::with_limits(url, None, limits(300, 1000)).unwrap();
         let t = std::time::Instant::now();
         let err = c.about().await.unwrap_err();
-        assert!(matches!(&err, CatalogError::Http(e) if e.is_timeout()), "{err:?}");
-        assert!(t.elapsed() < Duration::from_millis(1100), "{:?}", t.elapsed());
+        assert!(
+            matches!(&err, CatalogError::Http(e) if e.is_timeout()),
+            "{err:?}"
+        );
+        assert!(
+            t.elapsed() < Duration::from_millis(1100),
+            "{:?}",
+            t.elapsed()
+        );
         // A scrape gets the longer allowance (4x here).
         let t = std::time::Instant::now();
         let _ = c.graphql::<Value>("{ x }").await.unwrap_err();
-        assert!(t.elapsed() >= Duration::from_millis(1000), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() >= Duration::from_millis(1000),
+            "{:?}",
+            t.elapsed()
+        );
         // The caller can ask for less.
         let t = std::time::Instant::now();
         let _ = c
@@ -670,7 +689,9 @@ mod tests {
             let mut buf = [0u8; 4096];
             let _ = s.read(&mut buf).await;
             let head = if declare {
-                format!("HTTP/1.1 200 OK{CRLF}Content-Length: {len}{CRLF}Connection: close{CRLF}{CRLF}")
+                format!(
+                    "HTTP/1.1 200 OK{CRLF}Content-Length: {len}{CRLF}Connection: close{CRLF}{CRLF}"
+                )
             } else {
                 format!("HTTP/1.1 200 OK{CRLF}Connection: close{CRLF}{CRLF}")
             };
@@ -687,17 +708,24 @@ mod tests {
 
     #[tokio::test]
     async fn bodies_over_the_cap_are_refused_but_smaller_ones_pass() {
-        let c_big = SuwayomiClient::with_limits(body_server(5000, true).await, None, limits(2000, 1000))
-            .unwrap();
+        let c_big =
+            KomaClient::with_limits(body_server(5000, true).await, None, limits(2000, 1000))
+                .unwrap();
         let err = c_big.get_bytes("/p").await.unwrap_err();
-        assert!(matches!(err, CatalogError::TooLarge { limit: 1000 }), "{err:?}");
+        assert!(
+            matches!(err, CatalogError::TooLarge { limit: 1000 }),
+            "{err:?}"
+        );
         // No Content-Length: caught while streaming.
         let c_chunked =
-            SuwayomiClient::with_limits(body_server(5000, false).await, None, limits(2000, 1000))
+            KomaClient::with_limits(body_server(5000, false).await, None, limits(2000, 1000))
                 .unwrap();
         let err = c_chunked.get_bytes("/p").await.unwrap_err();
-        assert!(matches!(err, CatalogError::TooLarge { limit: 1000 }), "{err:?}");
-        let ok = SuwayomiClient::with_limits(body_server(800, true).await, None, limits(2000, 1000))
+        assert!(
+            matches!(err, CatalogError::TooLarge { limit: 1000 }),
+            "{err:?}"
+        );
+        let ok = KomaClient::with_limits(body_server(800, true).await, None, limits(2000, 1000))
             .unwrap();
         assert_eq!(ok.get_bytes("/p").await.unwrap().len(), 800);
     }

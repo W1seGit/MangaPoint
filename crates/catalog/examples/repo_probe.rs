@@ -3,7 +3,7 @@
 //!
 //!   cargo run -p catalog --example repo_probe -- <work-dir> <url> [<url>...]
 //!
-//! `<work-dir>` must already hold a provisioned Suwayomi (run `smoke` once).
+//! `<work-dir>` must already hold a provisioned Koma (run `smoke` once).
 
 use catalog::provision::locate_install;
 use catalog::{RunningServer, ServerConfig};
@@ -18,18 +18,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into();
     let urls: Vec<String> = args.collect();
 
-    let install = locate_install(&work.join("suwayomi")).or_else(|_| {
+    let install = locate_install(&work.join("koma")).or_else(|_| {
         locate_install(
             &work
-                .join("suwayomi")
-                .join(format!("suwayomi-{}", catalog::release::VERSION_TAG)),
+                .join("koma")
+                .join(format!("koma-{}", catalog::release::VERSION_TAG)),
         )
     })?;
     let config = ServerConfig {
         install,
         // PROBE_DATA lets you start from a brand-new data folder each time.
         data_dir: work.join(std::env::var("PROBE_DATA").unwrap_or_else(|_| "probe-data".into())),
-        browser_support: false,
     };
     let server = RunningServer::start(&config).await?;
     for url in &urls {

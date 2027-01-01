@@ -1,7 +1,7 @@
 //! Live timing of MangaPoint's own downloader on a real series, to compare
 //! with another tool on the same chapters.
 //!
-//!   cargo run -p pipeline --example live_compare -- <suwayomi-dir> <data-dir> <source name> "<title>" <first> <last> <chapters> <pages> [ultra|save|full]
+//!   cargo run -p pipeline --example live_compare -- <koma-dir> <data-dir> <source name> "<title>" <first> <last> <chapters> <pages> [ultra|save|full]
 //!
 //! Downloads chapters numbered `first..=last` of the first search result
 //! whose title contains `<title>` into a temporary library, with the given
@@ -19,7 +19,7 @@ use std::time::Instant;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 8 {
-        return Err("usage: live_compare <suwayomi-dir> <data-dir> <source> <title> <first> <last> <chapters> <pages>".into());
+        return Err("usage: live_compare <koma-dir> <data-dir> <source> <title> <first> <last> <chapters> <pages>".into());
     }
     let parent = PathBuf::from(&args[0]);
     let data = PathBuf::from(&args[1]);
@@ -27,12 +27,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (first, last): (f64, f64) = (args[4].parse()?, args[5].parse()?);
     let (chapters, pages): (usize, usize) = (args[6].parse()?, args[7].parse()?);
 
-    let install = locate_install(&parent.join(format!("suwayomi-{VERSION_TAG}")))
+    let install = locate_install(&parent.join(format!("koma-{VERSION_TAG}")))
         .or_else(|_| locate_install(&parent))?;
     let server = RunningServer::start(&ServerConfig {
         install,
         data_dir: data,
-        browser_support: false,
     })
     .await?;
     let client = &server.client;

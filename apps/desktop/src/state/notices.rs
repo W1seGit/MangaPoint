@@ -6,11 +6,6 @@ use dioxus::prelude::*;
 /// What a confirmation dialog does when accepted.
 #[derive(Clone, PartialEq, Debug)]
 pub enum ModalAction {
-    /// Turn on browser support, then install the built-in source with this id (if any).
-    EnableBrowser {
-        then_install: Option<String>,
-    },
-    DisableBrowser,
     RemoveExtension(String),
     /// Take series out of the library, deleting what was downloaded for them
     /// (exported files are kept).

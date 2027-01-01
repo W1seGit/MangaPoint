@@ -24,7 +24,6 @@ enum Dialog {
     Recommended,
     Store,
     Remove(String, String),
-    Browser,
 }
 
 pub struct Manager {
@@ -34,7 +33,6 @@ pub struct Manager {
     pub failure: Option<String>,
     dialog: Dialog,
     closing: Option<Instant>,
-    install_after: Option<Action>,
     store: Entity<InputState>,
     search: Entity<InputState>,
     reset: bool,
@@ -82,7 +80,6 @@ impl Manager {
             failure: None,
             dialog: Default::default(),
             closing: None,
-            install_after: None,
             language: String::new(),
             languages: vec![],
             choosing: None,
@@ -99,7 +96,6 @@ impl Manager {
         self.dialog = Dialog::Closed;
         self.closing = None;
         self.choosing = None;
-        self.install_after = None;
         self.adult = false;
     }
     pub fn showing(&self) -> bool {
@@ -135,21 +131,6 @@ impl Point {
         let _ = self
             .tx
             .try_send((Command::Extensions(action), CancelFlag::new()));
-    }
-    pub fn enable_source_browser(&mut self) {
-        let after = self.manager.install_after.take();
-        self.manager.close();
-        if let Some(action) = after {
-            self.extension(action);
-        }
-    }
-    fn install_extension(&mut self, action: Action, needs_browser: bool) {
-        if needs_browser && !self.settings.browser_support {
-            self.ask_browser();
-            self.manager.install_after = Some(action);
-        } else {
-            self.extension(action)
-        }
     }
     fn add_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.manager.store.read(cx).value();
@@ -231,10 +212,6 @@ impl Point {
             self.manager.testing.extend(ids);
         }
     }
-    pub(super) fn ask_browser(&mut self) {
-        self.manager.dialog = Dialog::Browser;
-    }
-
     pub fn sources_view(&self, sticky: f32, cx: &Context<Self>) -> Div {
         if self.boot != BootState::Ready {
             return self.engine_starting();
@@ -359,7 +336,7 @@ impl Point {
                 wording::verdict_label(t.verdict),
                 match t.verdict {
                     Verdict::Pass => 0x7fd18b,
-                    Verdict::NeedsBrowser => WARN,
+                    Verdict::UnsupportedWebView => WARN,
                     _ => BAD,
                 },
             )
@@ -423,14 +400,8 @@ impl Point {
                     .line_height(px(17.))
                     .text_color(rgb(BAD))
                     .opacity(0.9)
-                    .child(t.message.clone()),
+                    .child(t.summary().to_owned()),
             );
-            if t.verdict == Verdict::NeedsBrowser && !self.settings.browser_support {
-                actions = actions.child(
-                    button(cx, "Turn on browser support", false, |s, _| s.ask_browser())
-                        .text_size(px(13.)),
-                );
-            }
         }
         let id = src.id.clone();
         let source = src.name.clone();
@@ -492,7 +463,6 @@ impl Point {
         let m = &self.manager;
         match &m.dialog {
             Dialog::Closed => None,
-            Dialog::Browser => Some(self.browser_confirmation(cx)),
             Dialog::Remove(pkg, name) => {
                 let pkg = pkg.clone();
                 Some(

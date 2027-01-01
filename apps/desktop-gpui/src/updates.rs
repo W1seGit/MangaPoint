@@ -311,7 +311,7 @@ impl Point {
                 s.save_settings();
             },
         );
-        let engine = format!("Suwayomi {}", catalog::release::VERSION_TAG);
+        let engine = format!("Koma {}", catalog::release::VERSION_TAG);
         let engine = self.updates.port.map_or_else(
             || engine.clone(),
             |port| format!("{engine}, running on this computer only (port {port})."),

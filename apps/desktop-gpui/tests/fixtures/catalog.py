@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disposable local Suwayomi test double for the headless desktop checks.
+"""Disposable local Koma test double for the headless desktop checks.
 
 Installed only under a temporary profile. Speaks HTTP to the unmodified Rust
 client, including the server's per-launch Basic authentication. No internet,
@@ -223,6 +223,9 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     assert setting("ip") == "127.0.0.1"
+    assert setting("authMode") == "BASIC_AUTH"
+    for key in ("kcefEnabled", "webUIEnabled", "initialOpenInBrowserEnabled", "systemTrayEnabled"):
+        assert setting(key) == "false"
     root = Path(setting("rootDir"))
     record = root / "fixture-installed.json"
     if record.exists():

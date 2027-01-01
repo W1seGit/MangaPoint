@@ -1,7 +1,7 @@
 //! Starting, stopping and restarting the local catalog server.
 
 use crate::state::{paths, AppState, BootState, Services};
-use catalog::{browser, RunningServer};
+use catalog::RunningServer;
 use dioxus::prelude::*;
 use library::Choice;
 use mangapoint_desktop_core::{
@@ -20,8 +20,7 @@ static SERVER: Mutex<Option<RunningServer>> = Mutex::new(None);
 
 /// Bumped at every boot, so a watchdog from an earlier boot knows to stop.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-/// One start of the engine at a time: the watchdog's restart, "Try again" and
-/// the browser switches must not each start one.
+/// Serialize manual retries with automatic restarts.
 static BOOTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Set once the app is closing, so nothing starts an engine after that.
 static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -71,7 +70,7 @@ async fn boot_with(state: AppState, install: bool, first_message: &str) {
             // Make sure the default extension store is known.
             if let Some(client) = state.client() {
                 let mut sources = state.sources.read().clone();
-                let was_added = sources.default_store_added;
+                let was_added = sources.wasm_store_added;
                 let result = SourceManager::new(&*client)
                     .ensure_default_store(&mut sources)
                     .await;
@@ -79,7 +78,7 @@ async fn boot_with(state: AppState, install: bool, first_message: &str) {
                 s.set(sources);
                 state.save_sources();
                 match result {
-                    Ok(()) if !was_added => info!("Added the default source catalog (Keiyoushi)"),
+                    Ok(()) if !was_added => info!("Added the default source catalog (WASM Sources)"),
                     Ok(()) => {}
                     Err(e) => state.error(format!("Could not add the source catalog: {e}")),
                 }
@@ -148,12 +147,10 @@ async fn watch_engine(state: AppState, generation: u64) {
 
 async fn start(state: AppState) -> Result<Services, String> {
     let mut boot = state.boot;
-    let browser = state.ui.settings.read().browser_support;
-    let server = engine::start_engine(paths(), browser, |phase| boot.set(phase)).await?;
+    let server = engine::start_engine(paths(), |phase| boot.set(phase)).await?;
     let services = Services {
         client: Arc::new(server.client.clone()),
         port: server.port,
-        data_dir: paths().server_data_dir(),
     };
     *SERVER.lock().unwrap() = Some(server);
     Ok(services)
@@ -189,31 +186,6 @@ pub fn keep_instance_lock(lock: InstanceLock) {
 
 fn release_instance_lock() {
     INSTANCE_LOCK.lock().unwrap().take();
-}
-
-/// Turn browser support on and restart the server so it downloads and uses it.
-pub async fn enable_browser(state: AppState) {
-    info!("Turning on browser support; restarting the catalog server");
-    let mut settings = state.ui.settings;
-    settings.write().browser_support = true;
-    state.save_settings();
-    boot(state, true).await;
-}
-
-/// Turn browser support off and delete the downloaded runtime.
-pub async fn disable_browser(state: AppState) {
-    info!("Turning off browser support and deleting its files");
-    let mut settings = state.ui.settings;
-    settings.write().browser_support = false;
-    state.save_settings();
-    stop_running().await;
-    let dir = paths().server_data_dir();
-    let freed = browser::size_on_disk(&dir);
-    match browser::remove(&dir) {
-        Ok(()) => info!("Removed browser support ({} MB freed)", freed / 1_000_000),
-        Err(e) => state.error(format!("Could not remove browser support: {e}")),
-    }
-    boot(state, true).await;
 }
 
 /// Install a built-in source. Returns whether it was installed.

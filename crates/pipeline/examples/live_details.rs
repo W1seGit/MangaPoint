@@ -1,6 +1,6 @@
 //! Live check of the series-details query.
 //!
-//!   cargo run -p pipeline --example live_details -- <suwayomi-dir> <data-dir> <source name> "<title>"
+//!   cargo run -p pipeline --example live_details -- <koma-dir> <data-dir> <source name> "<title>"
 //!
 //! Finds the series on the source, then asks for its details through one of
 //! its chapters, the way the Library does for a series downloaded long ago.
@@ -14,15 +14,14 @@ use std::path::PathBuf;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 4 {
-        return Err("usage: live_details <suwayomi-dir> <data-dir> <source> <title>".into());
+        return Err("usage: live_details <koma-dir> <data-dir> <source> <title>".into());
     }
     let parent = PathBuf::from(&args[0]);
-    let install = locate_install(&parent.join(format!("suwayomi-{VERSION_TAG}")))
+    let install = locate_install(&parent.join(format!("koma-{VERSION_TAG}")))
         .or_else(|_| locate_install(&parent))?;
     let server = RunningServer::start(&ServerConfig {
         install,
         data_dir: PathBuf::from(&args[1]),
-        browser_support: false,
     })
     .await?;
     let client = &server.client;

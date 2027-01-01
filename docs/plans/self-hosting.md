@@ -24,7 +24,7 @@ a NAS or a small VPS. It is theirs alone: there is no account with us and no ser
 | Question | Decision |
 |---|---|
 | One user or several? | **One user for now, with sign-in.** Every stored record and every API route carries a user id from the start (always the one user today), so more users can be added later without changing the data or the API. |
-| How is it installed? | **Two ways:** a single command (`curl … \| sh` on Linux/macOS, a `winget`/PowerShell one-liner on Windows) that installs the binary and its Java runtime, and a **Docker** image (`docker run -v mangapoint:/data -p 8686:8686 mangapoint/server`, plus a `compose.yaml`). |
+| How is it installed? | **Two ways:** a single command (`curl … \| sh` on Linux/macOS, a `winget`/PowerShell one-liner on Windows) that installs the binary and Koma Server, and a **Docker** image (`docker run -v mangapoint:/data -p 8686:8686 mangapoint/server`, plus a `compose.yaml`). |
 | What does deleting do? | **A delete reaches every linked place.** Each book or series has a home: on this device or on the server. Deleting something removes it where it lives and from every client's library list. A copy on a device that is only a download of a server book can be removed from the device without deleting it from the server ("Remove download" against "Forget"). |
 | Local and server downloads | **Kept apart, and synced.** Downloads and imports made in the desktop app stay on that computer. Downloads made on the server stay on the server. The desktop app can push its local library list and reading state to the server and pull the server's, so both know about everything. Pages only move when the user asks (download a server book to the device, or upload a local book to the server). |
 | The official site and the server | **Sync only, all client-side.** The site never asks the server to search or download. It sends and receives the reading state, from the browser, over HTTPS. |
@@ -34,9 +34,9 @@ a NAS or a small VPS. It is theirs alone: there is no account with us and no ser
 These crates already have no UI and can be used from a server or a command line as they are:
 
 - `crates/catalog`:
-  - fetches the Suwayomi engine and checks it (`provision.rs`);
+  - fetches the Koma engine and checks it (`provision.rs`);
   - starts and stops it (`RunningServer`);
-  - talks to it (`SuwayomiClient`);
+  - talks to it (`KomaClient`);
   - defines the `Catalog` trait the rest of the code uses, so another engine could stand in.
 - `crates/sources`: installing and checking sources, and the stores they come from.
 - `crates/search`: asking every source at once (`search_stream`), grouping, ranking and merging chapters.
@@ -56,7 +56,7 @@ Before a server can exist, the parts that run the engine and the downloads have 
 desktop window:
 
 1. **A new `crates/engine`**, taken out of the desktop app:
-   - **the engine supervisor:** starting, watching and restarting Suwayomi, and the one-copy-per-data-folder lock.
+   - **the engine supervisor:** starting, watching and restarting Koma, and the one-copy-per-data-folder lock.
      It moves from `apps/desktop/src/backend.rs`, minus the Dioxus `spawn` and `AppState` signals.
    - **the download queue:** already plain data (`apps/desktop/src/queue/`).
    - **the queue runner:** `apps/desktop/src/ui/work/download.rs` and `ui/work/mod.rs`, which now read and write
@@ -143,10 +143,10 @@ needs a token. Every route works for "the signed-in user", so a second user is a
 
 ## Installing and running
 
-- **One command.** It installs `mangapoint-server` and the `mangapoint` tool, finds or installs a Java runtime for
-  the engine, makes the data folder, asks for the user's password and starts the service (systemd on Linux,
+- **One command.** It installs `mangapoint-server` and the `mangapoint` tool, installs Koma,
+  makes the data folder, asks for the user's password and starts the service (systemd on Linux,
   launchd on macOS, a Windows service). The same command upgrades.
-- **Docker.** One image with Java, and a volume for the data folder (`/data`, the `AppPaths` root). A
+- **Docker.** One image with Koma, and a volume for the data folder (`/data`, the `AppPaths` root). A
   `compose.yaml` comes with a reverse proxy commented in.
 - **One process per data folder.** The engine's instance lock already enforces it. The desktop app and a server on
   the same computer keep different data folders and sync like any two clients.
@@ -166,4 +166,4 @@ needs a token. Every route works for "the signed-in user", so a second user is a
 - Upload a local book to the server: the whole file, or only the pages?
 - Should a server copy of a download count against device storage in the desktop app's numbers?
 - How long are tombstones kept?
-- Is the Java runtime bundled in the one-command install, or installed from the system's packages?
+- Should the server allow APK extensions that require the optional Java bridge?

@@ -193,7 +193,7 @@ fn Splash(message: String, percent: Option<u8>) -> Element {
             p { class: "muted", "{message}" }
             ProgressBar { fraction }
             p { class: "muted small", style: "margin-top: 16px",
-                "The first start downloads the catalog engine (about 340 MB). This only happens once."
+                "The first start downloads Koma (about 26 MB). This only happens once."
             }
         }
     }
@@ -385,13 +385,6 @@ fn DesktopConfirmation() -> Element {
 fn run_action(state: AppState, action: ModalAction) {
     spawn_forever(async move {
         match action {
-            ModalAction::EnableBrowser { then_install } => {
-                backend::enable_browser(state).await;
-                if let Some(id) = then_install {
-                    backend::install_default(state, &id).await;
-                }
-            }
-            ModalAction::DisableBrowser => backend::disable_browser(state).await,
             ModalAction::RemoveSeries { series_ids } => {
                 work::remove_from_library(state, series_ids)
             }
@@ -445,18 +438,6 @@ fn run_action(state: AppState, action: ModalAction) {
                 }
             }
         }
-    });
-}
-
-/// Ask before turning on browser support. Used wherever a source needs it.
-pub fn ask_enable_browser(state: AppState, then_install: Option<String>) {
-    state.ask(Modal {
-        title: "Turn on browser support?".into(),
-        body: catalog::browser::ENABLE_PROMPT.into(),
-        confirm: "Turn on".into(),
-        cancel: "Not now".into(),
-        danger: false,
-        action: ModalAction::EnableBrowser { then_install },
     });
 }
 

@@ -21,15 +21,11 @@ pub struct Panel {
     entered: Option<Instant>,
     refresh_limits: [bool; 2],
     export_location: Option<Entity<InputState>>,
-    browser_size: Option<u64>,
-    measuring: Option<Task<()>>,
 }
 impl Panel {
     pub fn reset(&mut self) {
         self.scroll = ScrollHandle::new();
         self.section = None;
-        self.measuring = None;
-        self.browser_size = None;
     }
 }
 
@@ -55,22 +51,6 @@ impl Point {
                     field.set_value(value.to_string(), window, cx)
                 });
             }
-        }
-        if !self.settings.browser_support || self.boot != BootState::Ready {
-            panel.measuring = None;
-            panel.browser_size = None;
-        } else if section == 2 && panel.browser_size.is_none() && panel.measuring.is_none() {
-            let data = service::paths().server_data_dir();
-            panel.measuring = Some(cx.spawn(async move |view, cx| {
-                let bytes = cx
-                    .background_executor()
-                    .spawn(async move { catalog::browser::size_on_disk(&data) })
-                    .await;
-                let _ = view.update(cx, |s, cx| {
-                    s.preferences.browser_size = Some(bytes);
-                    cx.notify();
-                });
-            }));
         }
     }
     pub fn settings_view(&mut self, h: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {

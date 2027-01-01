@@ -273,9 +273,9 @@ mod tests {
     }
 
     #[test]
-    fn sources_needing_browser_support_sink_to_the_bottom() {
+    fn unsupported_webview_sources_sink_to_the_bottom() {
         let mut h = HealthDb::default();
-        h.record_test("a", "A", test_record(Verdict::NeedsBrowser, 100));
+        h.record_test("a", "A", test_record(Verdict::UnsupportedWebView, 100));
         // `a` has by far the most chapters and is the freshest, yet is unusable.
         let ranked = order(&h, &[(("a", 1), en(900, 1)), (("b", 2), en(10, 300))], &[]);
         assert_eq!(

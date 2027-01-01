@@ -1,9 +1,9 @@
 //! One background owner for the local catalog. Library and reader commands
-//! remain available while Java starts or while the browser is downloading.
+//! remain available during Koma startup and catalog migration.
 use crate::service::Event;
 use anyhow::{Context, Result};
 use async_channel::Sender;
-use catalog::{RunningServer, SuwayomiClient, browser};
+use catalog::{KomaClient, RunningServer};
 use library::{AppPaths, JsonFile, SetupStep, SourceState};
 use mangapoint_desktop_core::{
     self as core, BootState, MAX_RESTARTS, RESTART_ERROR, RESTART_WINDOW, RestartBudget,
@@ -12,17 +12,10 @@ use mangapoint_desktop_core::{
 use std::time::Instant;
 use tokio::{sync::watch, task::JoinHandle};
 
-#[derive(Clone, Copy)]
-struct Request {
-    generation: u64,
-    browser: bool,
-    remove_browser: bool,
-}
-
-type Connection = Option<(u64, Result<SuwayomiClient, String>)>;
+type Connection = Option<(u64, Result<KomaClient, String>)>;
 
 pub struct Engine {
-    request: watch::Sender<Request>,
+    request: watch::Sender<u64>,
     connection: watch::Receiver<Connection>,
     task: JoinHandle<()>,
 }
@@ -38,11 +31,7 @@ impl Engine {
         let auto = auto
             && !(std::env::var_os("MANGAPOINT_NATIVE_SMOKE").is_some()
                 && std::env::var_os("MANGAPOINT_HOME").is_some());
-        let (request, rx) = watch::channel(Request {
-            generation: u64::from(auto),
-            browser: settings.browser_support,
-            remove_browser: false,
-        });
+        let (request, rx) = watch::channel(u64::from(auto));
         let (tx, connection) = watch::channel(None);
         let task = tokio::task::spawn_local(supervise(paths, events, rx, tx, WATCH_INTERVAL));
         Self {
@@ -52,16 +41,12 @@ impl Engine {
         }
     }
 
-    pub fn start(&self, browser: bool) {
-        self.request.send_modify(|r| {
-            r.generation += 1;
-            r.remove_browser = r.browser && !browser;
-            r.browser = browser;
-        });
+    pub fn start(&self) {
+        self.request.send_modify(|generation| *generation += 1);
     }
 
-    pub fn current(&self) -> Option<SuwayomiClient> {
-        let latest = self.request.borrow().generation;
+    pub fn current(&self) -> Option<KomaClient> {
+        let latest = *self.request.borrow();
         match self.connection.borrow().as_ref() {
             Some((id, Ok(client))) if *id == latest => Some(client.clone()),
             _ => None,
@@ -69,10 +54,9 @@ impl Engine {
     }
 
     /// Snapshot the connection request without borrowing the worker while
-    /// Java starts. If browser support is toggled again in the meantime, the
-    /// next generation also satisfies the pending request.
-    pub fn client(&self) -> impl Future<Output = Result<SuwayomiClient>> + use<> {
-        let latest = self.request.borrow().generation;
+    /// Koma starts. A newer generation also satisfies the pending request.
+    pub fn client(&self) -> impl Future<Output = Result<KomaClient>> + use<> {
+        let latest = *self.request.borrow();
         let mut connection = self.connection.clone();
         async move {
             anyhow::ensure!(latest > 0, "Install the catalog engine to use sources.");
@@ -93,7 +77,7 @@ impl Engine {
 async fn supervise(
     paths: AppPaths,
     events: Sender<Event>,
-    mut request: watch::Receiver<Request>,
+    mut request: watch::Receiver<u64>,
     connection: watch::Sender<Connection>,
     interval: std::time::Duration,
 ) {
@@ -101,12 +85,12 @@ async fn supervise(
         let _ = events.try_send(Event::Boot(phase));
     };
     let mut budget = RestartBudget::new();
-    if request.borrow().generation == 0 && request.changed().await.is_err() {
+    if *request.borrow() == 0 && request.changed().await.is_err() {
         return;
     }
     let mut crashed = false;
     loop {
-        let options = *request.borrow_and_update();
+        let generation = *request.borrow_and_update();
         connection.send_replace(None);
         report(BootState::Starting {
             message: if crashed {
@@ -119,15 +103,7 @@ async fn supervise(
         });
         let launch = async {
             core::stop_leftover_servers(&paths.server_data_dir()).await;
-            if options.remove_browser
-                && !crashed
-                && let Err(e) = browser::remove(&paths.server_data_dir())
-            {
-                let _ = events.try_send(Event::Warning(format!(
-                    "Could not remove browser support: {e}"
-                )));
-            }
-            let server = core::start_engine(&paths, options.browser, report).await?;
+            let server = core::start_engine(&paths, report).await?;
             if let Err(e) = add_store(&paths, &server).await {
                 let _ = events.try_send(Event::Warning(format!(
                     "Could not add the source catalog: {e}"
@@ -148,7 +124,7 @@ async fn supervise(
         };
         let failure = match result {
             Ok(mut server) => {
-                connection.send_replace(Some((options.generation, Ok(server.client.clone()))));
+                connection.send_replace(Some((generation, Ok(server.client.clone()))));
                 let _ = events.try_send(Event::CatalogPort(server.port));
                 report(BootState::Ready);
                 loop {
@@ -178,7 +154,7 @@ async fn supervise(
             }
             Err(error) => error,
         };
-        connection.send_replace(Some((options.generation, Err(failure.clone()))));
+        connection.send_replace(Some((generation, Err(failure.clone()))));
         tracing::error!("{failure}");
         report(BootState::Failed(failure));
         if request.changed().await.is_err() {
@@ -191,7 +167,7 @@ async fn supervise(
 async fn add_store(paths: &AppPaths, server: &RunningServer) -> Result<()> {
     let file = JsonFile::<SourceState>::new(paths.sources_file());
     let mut state = file.load();
-    if !state.default_store_added {
+    if !state.wasm_store_added {
         sources::SourceManager::new(&server.client)
             .ensure_default_store(&mut state)
             .await?;
@@ -207,12 +183,10 @@ mod tests {
 
     fn fixture(paths: &AppPaths) {
         let install = paths
-            .suwayomi_dir()
-            .join(format!("suwayomi-{}", catalog::release::VERSION_TAG));
-        fs::create_dir_all(install.join("bin")).unwrap();
-        fs::write(install.join("bin/Suwayomi-Server.jar"), []).unwrap();
-        fs::create_dir_all(install.join("jre/bin")).unwrap();
-        let program = install.join("jre/bin/java");
+            .koma_dir()
+            .join(format!("koma-{}", catalog::release::VERSION_TAG));
+        fs::create_dir_all(&install).unwrap();
+        let program = install.join("koma-server");
         fs::write(&program, include_bytes!("../tests/fixtures/catalog.py")).unwrap();
         fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -230,7 +204,7 @@ mod tests {
                 tokio::task::yield_now().await;
                 assert!(rx.is_empty());
                 engine.stop().await;
-                assert!(!paths.suwayomi_dir().exists());
+                assert!(!paths.koma_dir().exists());
             })
             .await;
     }
@@ -303,11 +277,7 @@ mod tests {
         let paths = AppPaths::new(temp.path());
         fixture(&paths);
         let (events, rx) = async_channel::unbounded();
-        let (request, commands) = watch::channel(Request {
-            generation: 1,
-            browser: false,
-            remove_browser: false,
-        });
+        let (request, commands) = watch::channel(1);
         let (tx, connection) = watch::channel(None);
         let task = tokio::spawn(supervise(
             paths.clone(),
@@ -329,7 +299,7 @@ mod tests {
             assert!(
                 JsonFile::<SourceState>::new(paths.sources_file())
                     .load()
-                    .default_store_added
+                    .wasm_store_added
             );
             fs::write(paths.server_data_dir().join("fixture.stop"), []).unwrap();
         }
@@ -340,7 +310,7 @@ mod tests {
         assert!(engine.current().is_none());
         assert!(engine.client().await.is_err());
         let old = pid();
-        engine.start(false);
+        engine.start();
         assert_eq!(wait_for_boot(&rx).await, BootState::Ready);
         assert_ne!(old, pid());
         let live = pid();

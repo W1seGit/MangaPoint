@@ -3,8 +3,7 @@
 
 use catalog::provision::Progress;
 use catalog::release::{current_asset, VERSION_TAG};
-use catalog::server::read_tail;
-use catalog::{browser, provision, RunningServer, ServerConfig};
+use catalog::{provision, RunningServer, ServerConfig};
 use library::AppPaths;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -103,29 +102,29 @@ impl RestartBudget {
     }
 }
 
+pub const ENGINE_DESCRIPTION: &str = "MangaPoint uses Koma to search and download chapters. The engine is a one-time download of about 26 MB from GitHub and runs locally while MangaPoint is open. Recommended sources use WebAssembly. APK sources also download a Java bridge.";
+
 pub const RESTART_ERROR: &str =
     "The catalog engine keeps stopping, so it was not restarted again. \
     Its log is in the data folder under server-data/logs. Try again, \
     and if it keeps happening restart the app or your computer.";
 
 pub fn installed(paths: &AppPaths) -> bool {
-    provision::locate_install(&paths.suwayomi_dir().join(format!("suwayomi-{VERSION_TAG}"))).is_ok()
+    provision::locate_install(&paths.koma_dir().join(format!("koma-{VERSION_TAG}"))).is_ok()
 }
 
-/// Start one engine. Polling the browser download ends with this future, so a
-/// delayed progress report can never overwrite the final ready or failed state.
+/// Provision Koma, start it on loopback, and wait for an authenticated response.
 pub async fn start_engine(
     paths: &AppPaths,
-    browser_support: bool,
     mut report: impl FnMut(BootState),
 ) -> Result<RunningServer, String> {
     let asset = current_asset().map_err(|e| e.to_string())?;
 
-    info!("Checking for the catalog engine (Suwayomi {VERSION_TAG})");
+    info!("Checking for the catalog engine (Koma {VERSION_TAG})");
     let mut last_percent = 255u8;
     let mut logged_quarter = 255u64;
     let mut downloaded = false;
-    let install = provision(&paths.suwayomi_dir(), &asset, |p| {
+    let install = provision(&paths.koma_dir(), &asset, |p| {
         let (message, percent) = match p {
             Progress::Downloading {
                 done,
@@ -169,53 +168,18 @@ pub async fn start_engine(
         info!("Catalog engine already installed");
     }
 
-    let browser_on = browser_support && browser::supported();
     let config = ServerConfig {
         install,
         data_dir: paths.server_data_dir(),
-        browser_support: browser_on,
     };
-    let needs_browser_download = browser_on && !browser::is_installed(&config.data_dir);
-    if needs_browser_download {
-        info!("Starting the catalog server; browser support is on, so it will download about 270 MB first");
-    } else {
-        info!(
-            "Starting the catalog server (browser support {})",
-            if browser_on { "on" } else { "off" }
-        );
-    }
     report(BootState::Starting {
-        message: if needs_browser_download {
-            "Starting, and downloading browser support (about 270 MB)…".into()
-        } else {
-            "Starting the catalog engine…".into()
-        },
+        message: "Starting the catalog engine…".into(),
         percent: None,
     });
-
-    // While the server starts it may download browser support; show how far along it is.
-    let log = config.data_dir.join("logs").join("mangapoint-server.log");
     let started_at = Instant::now();
-    let server = RunningServer::start(&config);
-    tokio::pin!(server);
-    let mut last = None;
-    let server = loop {
-        tokio::select! {
-            result = &mut server => break result,
-            _ = tokio::time::sleep(Duration::from_millis(800)), if browser_on => {
-                if let Some(p) = browser::download_progress(&read_tail(&log, 4096)) {
-                    if last != Some(p.percent) {
-                        last = Some(p.percent);
-                        report(BootState::Starting {
-                            message: format!("Downloading browser support… {}%", p.percent),
-                            percent: Some(p.percent),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    .map_err(|e| format!("The catalog engine did not start: {e}"))?;
+    let server = RunningServer::start(&config)
+        .await
+        .map_err(|e| format!("The catalog engine did not start: {e}"))?;
     info!(
         "Catalog server ready on 127.0.0.1:{} after {:.1}s (local only, password protected)",
         server.port,
@@ -227,7 +191,7 @@ pub async fn start_engine(
 
 const ROOT_DIR_ARG: &str = "-Dsuwayomi.tachidesk.config.server.rootDir=";
 
-/// Is this command line a Suwayomi server using `data_dir`?
+/// Is this our Koma process (or a leftover legacy server) using `data_dir`?
 ///
 /// Matching on the command line (rather than a remembered process id) finds
 /// a server left behind however the last run ended, and cannot be fooled by
@@ -240,12 +204,20 @@ fn is_our_server(cmd: &[String], data_dir: &str) -> bool {
             p.trim_end_matches('/').to_owned()
         }
     };
-    cmd.windows(2).any(|args| {
+    let koma = cmd.first().is_some_and(|exe| {
+        matches!(
+            exe.rsplit(['/', '\\']).next(),
+            Some("koma-server" | "koma-server.exe")
+        )
+    });
+    let legacy = cmd.windows(2).any(|args| {
         args[0] == "-jar" && args[1].rsplit(['/', '\\']).next() == Some("Suwayomi-Server.jar")
-    }) && cmd.iter().any(|a| {
-        a.strip_prefix(ROOT_DIR_ARG)
-            .is_some_and(|dir| norm(dir) == norm(data_dir))
-    })
+    });
+    (koma || legacy)
+        && cmd.iter().any(|a| {
+            a.strip_prefix(ROOT_DIR_ARG)
+                .is_some_and(|dir| norm(dir) == norm(data_dir))
+        })
 }
 
 /// A catalog server left over from an earlier run (a crash, or Ctrl+C in the
@@ -466,6 +438,20 @@ mod tests {
     }
 
     const DATA: &str = r"C:\Users\me\AppData\Roaming\MangaPoint\server-data";
+
+    #[test]
+    fn recognises_koma_only_with_the_right_profile() {
+        let root = format!("{ROOT_DIR_ARG}{DATA}");
+        for exe in [
+            "koma-server",
+            r"C:\apps\koma-server.exe",
+            "/opt/koma-server",
+        ] {
+            assert!(is_our_server(&cmd(&[exe, &root]), DATA));
+            assert!(!is_our_server(&cmd(&[exe, &root]), "elsewhere"));
+        }
+        assert!(!is_our_server(&cmd(&["other-koma-server", &root]), DATA));
+    }
 
     #[test]
     fn protect_both_desktop_apps_and_only_match_the_exact_jar() {

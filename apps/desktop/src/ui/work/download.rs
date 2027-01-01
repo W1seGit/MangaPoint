@@ -677,7 +677,7 @@ pub fn prioritize_batch(state: AppState, id: u64) {
 pub(super) async fn order_sources(
     state: AppState,
     batch_id: u64,
-    client: &catalog::SuwayomiClient,
+    client: &catalog::KomaClient,
     requests: Vec<pipeline::ChapterRequest>,
     names: &HashMap<String, String>,
     cancel: &pipeline::CancelFlag,

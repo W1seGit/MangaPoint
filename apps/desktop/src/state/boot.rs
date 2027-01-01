@@ -1,7 +1,6 @@
 //! How the app is starting up, the catalog server it runs, and getting a newer version.
 
-use catalog::SuwayomiClient;
-use std::path::PathBuf;
+use catalog::KomaClient;
 use std::sync::Arc;
 
 pub use mangapoint_desktop_core::BootState;
@@ -9,9 +8,8 @@ pub use mangapoint_desktop_core::BootState;
 /// The running catalog server.
 #[derive(Clone)]
 pub struct Services {
-    pub client: Arc<SuwayomiClient>,
+    pub client: Arc<KomaClient>,
     pub port: u16,
-    pub data_dir: PathBuf,
 }
 
 /// Where getting a newer version has got to.

@@ -158,7 +158,6 @@ impl Point {
             let mut cards = row().items_stretch().gap(px(12.));
             for &d in chunk {
                 let id = d.id;
-                let requires = d.requires == sources::Requires::Browser;
                 let header = row().child(avatar(d.name, 44., SUB)).child(
                     col()
                         .gap_0()
@@ -166,18 +165,12 @@ impl Point {
                         .child(name(d.name))
                         .child(small(extensions::host_of(d.site)).line_height(px(15.))),
                 );
-                let footer = row()
-                    .gap(px(8.))
-                    .when(requires, |el| {
-                        el.child(pill("Needs browser support", WARN, false))
-                    })
-                    .child(div().flex_1())
-                    .child(install(
-                        cx,
-                        format!("recommended-{id}"),
-                        true,
-                        move |s, _| s.install_extension(Action::Recommended(id), requires),
-                    ));
+                let footer = row().gap(px(8.)).child(div().flex_1()).child(install(
+                    cx,
+                    format!("recommended-{id}"),
+                    true,
+                    move |s, _| s.extension(Action::Recommended(id)),
+                ));
                 let content = col()
                     .size_full()
                     .p(px(14.))
@@ -317,8 +310,6 @@ impl Point {
         for (i, &key) in m.shown.iter().enumerate() {
             let ext = &m.extensions[key];
             let pkg = ext.pkg_name.clone();
-            let requires = sources::defaults::find_by_pkg(&pkg)
-                .is_some_and(|d| d.requires == sources::Requires::Browser);
             results = results.child(
                 row()
                     .id(("extension", key))
@@ -337,7 +328,7 @@ impl Point {
                         cx,
                         format!("install-extension-{i}"),
                         false,
-                        move |s, _| s.install_extension(Action::Install(pkg.clone()), requires),
+                        move |s, _| s.extension(Action::Install(pkg.clone())),
                     )),
             );
         }

@@ -619,7 +619,7 @@ impl Point {
                     .child(div().mb(px(10.)).child(message.clone()))
                     .child(self.engine_meter().mt(px(18.)))
                     .child(div().mt(px(16.)).mb(px(10.)).text_size(px(12.47)).line_height(px(18.))
-                        .child("The first start downloads the catalog engine (about 340 MB). This only happens once."));
+                        .child("The first start downloads Koma (about 26 MB). This only happens once."));
             }
             _ => unreachable!("the shell or onboarding displays other startup states"),
         }

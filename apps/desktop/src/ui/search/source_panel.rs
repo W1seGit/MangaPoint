@@ -73,7 +73,7 @@ pub(super) fn SourcePanel(
                                 if source.adult { Chip { text: "18+", kind: Some("warn".to_string()) } }
                                 {match verdict {
                                     Some(Verdict::Pass) => rsx! { Chip { text: "works", kind: Some("ok".to_string()) } },
-                                    Some(Verdict::NeedsBrowser) | Some(Verdict::NeedsFlareSolverr) => rsx! { Chip { text: "needs help", kind: Some("warn".to_string()) } },
+                                    Some(Verdict::UnsupportedWebView) | Some(Verdict::NeedsFlareSolverr) => rsx! { Chip { text: "needs help", kind: Some("warn".to_string()) } },
                                     Some(Verdict::Failed) => rsx! { Chip { text: "not working", kind: Some("bad".to_string()) } },
                                     None => rsx! {},
                                 }}

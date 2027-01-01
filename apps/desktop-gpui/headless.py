@@ -365,10 +365,8 @@ def fullscreen(runtime, env):
 def install_fixture(profile):
     release = (ROOT / "crates/catalog/src/release.rs").read_text()
     tag = re.search('VERSION_TAG: &str = "([^"]+)"', release)[1]
-    install = profile / "suwayomi" / f"suwayomi-{tag}"
-    (install / "bin").mkdir(parents=True)
-    (install / "bin/Suwayomi-Server.jar").touch()
-    program = install / "jre/bin/java"
+    install = profile / "koma" / f"koma-{tag}"
+    program = install / "koma-server"
     program.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).parent / "tests/fixtures/catalog.py", program)
     program.chmod(0o700)
@@ -875,17 +873,6 @@ def settings_walk(name, profile, click, type_keys, capture, env, reopen=False):
     time.sleep(0.8)
     capture("downloads-reopened" if reopen else "downloads")
     if not reopen:
-        # Open the confirmation only. Never install a browser in this test.
-        click(950, 787)
-        time.sleep(0.6)
-        capture("browser-confirmation")
-        panel = pixels_in(env, 717, 340, 1, 220)
-        rows = [i for i, (r, g, b) in enumerate(zip(*[iter(panel)] * 3))
-                if abs(r - 59) < 4 and abs(g - 47) < 4 and abs(b - 42) < 4]
-        if not rows or not 178 <= rows[-1] - rows[0] + 1 <= 186:
-            raise RuntimeError(f"{name} did not display a two-line browser prompt")
-        type_keys("-k", "Escape")
-        time.sleep(0.5)
         click(983, 185)
         time.sleep(0.6)
         capture("advanced")
@@ -911,7 +898,14 @@ def settings_walk(name, profile, click, type_keys, capture, env, reopen=False):
         capture("downloads-bottom")
         click(215, 226)
         time.sleep(0.8)
-        click(1010, 446)
+        # The temporary download path can wrap onto a third line. Locate
+        # the off switch between the two folder buttons before clicking it.
+        track = pixels_in(env, 1010, 422, 1, 66)
+        rows = [422 + i for i in range(66)
+                if track[3*i:3*i+3] == bytes.fromhex("45362e")]
+        if not 20 <= len(rows) <= 26:
+            raise RuntimeError(f"{name} missing Ask each time switch")
+        click(1010, rows[len(rows) // 2])
         time.sleep(0.6)
         capture("files")
         click(222, 336)
@@ -923,7 +917,9 @@ def settings_walk(name, profile, click, type_keys, capture, env, reopen=False):
     want = dict(speed="Custom", custom_chapters=7, custom_pages=35,
                 spread_sources=True, race_sources=True)
     fields = dict(page_quality="Full", ask_download_folder=True,
-                  browser_support=False, animations="Snappy")
+                  animations="Snappy")
+    if "browser_support" in data:
+        raise RuntimeError(f"{name} persisted the obsolete browser setting")
     for expected, stored in [(want, data["download"]), (fields, data)]:
         for key, value in expected.items():
             if stored.get(key) != value:
@@ -1206,7 +1202,7 @@ def sources_walk(name, profile, click, type_keys, capture, env):
     click(892, 497)
     snap("removed")
     state = json.loads((profile / "sources.json").read_text())
-    if (not state["default_store_added"]
+    if (not state["wasm_store_added"]
             or state["choices"] != {"all.mangadex": "Skip", "en.mangapill": "Install"}
             or state["custom_stores"] != [store]
             or state["custom_extensions"] != ["eu.kanade.tachiyomi.extension.en.garden"]):
@@ -1307,7 +1303,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                 sp.run(["grim", output / f"{name}-consent.png"], env=isolated,
                        check=True, timeout=5)
                 check_colors(isolated, [(241, 607, "aa8d7e"), (1260, 850, "1e1916")])
-            if any((profile / "suwayomi").rglob("*.jar")):
+            if (profile / "koma").exists():
                 raise RuntimeError(f"{name} installed an engine without consent")
         if catalog:
             install_fixture(profile)

@@ -604,12 +604,9 @@ fn setup_preserves_progress_and_device_defaults(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn recommended_install_excludes_browser_skipped_and_missing_sources() {
+fn recommended_install_excludes_skipped_missing_and_installed_sources() {
     let mut offer = sources::Offer {
-        default: sources::DEFAULTS
-            .iter()
-            .find(|d| d.requires == sources::Requires::Nothing)
-            .unwrap(),
+        default: &sources::DEFAULTS[0],
         available: true,
         installed: false,
         choice: None,
@@ -623,14 +620,6 @@ fn recommended_install_excludes_browser_skipped_and_missing_sources() {
     offer.available = true;
     offer.choice = Some(library::Choice::Skip);
     assert!(!super::service::recommended_offer(&offer));
-    offer.choice = None;
-    if let Some(browser) = sources::DEFAULTS
-        .iter()
-        .find(|d| d.requires == sources::Requires::Browser)
-    {
-        offer.default = browser;
-        assert!(!super::service::recommended_offer(&offer));
-    }
 }
 
 fn add_readers(s: &mut Point) {
@@ -5401,13 +5390,7 @@ fn settings_sections_share_layout_and_keep_navigation_in_reach(cx: &mut TestAppC
     click(cx, "settings-2");
     let custom = cx.debug_bounds("speed-Advanced").unwrap();
     assert!((f32::from(custom.center().y) - 183.).abs() <= 2.);
-    let browser = cx.debug_bounds("browser-support");
-    if catalog::browser::supported() {
-        assert!(browser.is_some());
-        click(cx, "browser-support");
-        click(cx, "browser-cancel");
-        cx.update(|_, cx| assert!(!view.read(cx).settings.browser_support));
-    }
+    assert!(cx.debug_bounds("browser-support").is_none());
     click(cx, "speed-Advanced");
     assert!(cx.debug_bounds("speed-warning").is_some());
     let chapters = cx.debug_bounds("limit-0").unwrap();
@@ -5507,25 +5490,6 @@ fn export_directory_can_be_selected_and_copied_but_not_typed_over(cx: &mut TestA
                 Some(std::path::Path::new(path))
             );
         });
-    }
-}
-
-#[gpui::test]
-fn browser_setting_waits_for_confirmation_in_both_directions(cx: &mut TestAppContext) {
-    if !catalog::browser::supported() {
-        return;
-    }
-    let (view, cx) = app(cx);
-    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
-    click(cx, "dock-Settings");
-    click(cx, "settings-2");
-    for enabled in [false, true] {
-        click(cx, "browser-support");
-        click(cx, "browser-cancel");
-        cx.update(|_, cx| assert_eq!(view.read(cx).settings.browser_support, enabled));
-        click(cx, "browser-support");
-        click(cx, "browser-confirm");
-        cx.update(|_, cx| assert_ne!(view.read(cx).settings.browser_support, enabled));
     }
 }
 

@@ -563,8 +563,6 @@ pub struct Settings {
     pub advanced_conversion: bool,
     pub conversion: ConversionSettings,
     pub export: ExportSettings,
-    /// Allow Suwayomi's embedded Chromium (needed by a few sources).
-    pub browser_support: bool,
     /// How much of each page is kept when it is downloaded.
     pub page_quality: PageQuality,
     /// Show a system notification when a download or an export finishes.
@@ -634,7 +632,6 @@ impl Default for Settings {
             advanced_conversion: false,
             conversion: ConversionSettings::default(),
             export: ExportSettings::default(),
-            browser_support: false,
             page_quality: PageQuality::Save,
             notifications: true,
             update_check: true,
@@ -951,7 +948,7 @@ mod tests {
         assert_eq!(s.conversion.contrast, 55);
         assert_eq!(s.conversion.overlap_percent, 8);
         assert_eq!(s.conversion.dither, Dither::FloydSteinberg);
-        assert!(!s.browser_support, "browser support is opt-in");
+        assert!(serde_json::to_value(&s).unwrap().get("browser_support").is_none());
         assert!(
             s.search_excluded_sources.is_empty(),
             "every source is searched until the user says otherwise"

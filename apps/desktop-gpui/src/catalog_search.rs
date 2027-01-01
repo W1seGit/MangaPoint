@@ -357,7 +357,7 @@ pub struct Lookup {
 impl Lookup {
     pub async fn load(
         mut self,
-        client: catalog::SuwayomiClient,
+        client: catalog::KomaClient,
         chapters: Vec<(String, i64)>,
         events: Sender<Event>,
         worker: async_channel::WeakSender<super::service::Request>,

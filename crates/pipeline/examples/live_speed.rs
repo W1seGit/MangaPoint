@@ -1,9 +1,9 @@
 //! Live measurement: how many page downloads can run at once?
 //!
-//!   cargo run -p pipeline --example live_speed -- <suwayomi-parent-dir> <data-dir> <source-id>...
+//!   cargo run -p pipeline --example live_speed -- <koma-parent-dir> <data-dir> <source-id>...
 //!
 //! For each source it takes the first popular series, then downloads one
-//! fresh chapter per concurrency level (so Suwayomi's own page cache cannot
+//! fresh chapter per concurrency level (so Koma's own page cache cannot
 //! flatter later runs) and reports pages per second and any errors. A last
 //! run downloads three chapters at once.
 
@@ -62,16 +62,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let parent: PathBuf = args
         .next()
-        .ok_or("usage: live_speed <suwayomi-dir> <data-dir> <source-id>...")?
+        .ok_or("usage: live_speed <koma-dir> <data-dir> <source-id>...")?
         .into();
     let data: PathBuf = args.next().ok_or("missing data dir")?.into();
     let source_ids: Vec<String> = args.collect();
-    let install = locate_install(&parent.join(format!("suwayomi-{VERSION_TAG}")))
+    let install = locate_install(&parent.join(format!("koma-{VERSION_TAG}")))
         .or_else(|_| locate_install(&parent))?;
     let config = ServerConfig {
         install,
         data_dir: data,
-        browser_support: false,
     };
     let server = RunningServer::start(&config).await?;
     let client = &server.client;

@@ -36,7 +36,7 @@ pub fn format_date(ms: i64) -> String {
 pub fn verdict_label(v: Verdict) -> &'static str {
     match v {
         Verdict::Pass => "Working",
-        Verdict::NeedsBrowser => "Needs browser support",
+        Verdict::UnsupportedWebView => "Incompatible with Koma",
         Verdict::NeedsFlareSolverr => "Blocked by Cloudflare",
         Verdict::Failed => "Not working",
     }
@@ -109,8 +109,8 @@ mod tests {
     #[test]
     fn wording_helpers() {
         assert_eq!(
-            verdict_label(Verdict::NeedsBrowser),
-            "Needs browser support"
+            verdict_label(Verdict::UnsupportedWebView),
+            "Incompatible with Koma"
         );
         assert_eq!(human_bytes(999), "999 bytes");
         assert_eq!(human_bytes(1_500), "1.5 KB");

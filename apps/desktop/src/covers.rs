@@ -6,7 +6,7 @@
 //! sources the first time. When the same series is on several sources, they
 //! are all asked at once and the first picture to arrive is the one used.
 
-use catalog::SuwayomiClient;
+use catalog::KomaClient;
 use dioxus::desktop::wry::http::{Request, Response};
 use dioxus::desktop::RequestAsyncResponder;
 use sha2::{Digest, Sha256};
@@ -20,7 +20,7 @@ pub const SCHEME: &str = "cover";
 
 /// The catalog server's client, for fetching covers. Kept here because the
 /// answers are given from outside the page's own code.
-static CLIENT: RwLock<Option<Arc<SuwayomiClient>>> = RwLock::new(None);
+static CLIENT: RwLock<Option<Arc<KomaClient>>> = RwLock::new(None);
 
 /// How many covers are fetched from the sources at once.
 static FETCHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
@@ -30,7 +30,7 @@ const CACHE_LIMIT: u64 = 300 * 1024 * 1024;
 const CACHE_KEEP: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// Use this client (or none, when the server stops) for fetching covers.
-pub fn set_client(client: Option<Arc<SuwayomiClient>>) {
+pub fn set_client(client: Option<Arc<KomaClient>>) {
     if let Ok(mut slot) = CLIENT.write() {
         *slot = client;
     }

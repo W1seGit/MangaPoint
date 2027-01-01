@@ -2,7 +2,7 @@
 
 ## Decision and scope
 
-Target a native GPUI desktop application on Linux, Windows and macOS. Match the current desktop app's appearance, interaction, data and file formats. Keep the Dioxus desktop build available as a reference until the new one passes the same workflows. Ship one desktop UI after cutover. No permanent embedded WebView is needed for the app screens. Preserve any separate browser integration required by sources.
+Target a native GPUI desktop application on Linux, Windows and macOS. Match the current desktop app's appearance, interaction, data and file formats. Keep the Dioxus desktop build available as a reference until the new one passes the same workflows. Ship one desktop UI after cutover. No permanent embedded WebView is needed for the app screens. The Koma catalog runs without a browser.
 
 Keep both websites as they are. The browser app in `apps/web` uses Dioxus, OPFS, IndexedDB and workers. The landing page in `apps/site` consumes shared CSS, fonts and generated art. Preserve the asset paths, the site art test and both build scripts. [GPUI 0.3](https://docs.rs/crate/gpui/0.3.0) supports WebAssembly, so a shared GPUI browser UI is a possible later project. It would need its own mobile, keyboard, accessibility, storage, offline and download testing. It is independent of desktop cutover.
 

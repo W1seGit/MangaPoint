@@ -462,7 +462,9 @@ impl Point {
             let included = !self.settings.search_excluded_sources.contains(&id);
             let verdict = f.health.latest(&id).map(|t| match t.verdict {
                 Verdict::Pass => ("works", 0x7fd18b),
-                Verdict::NeedsBrowser | Verdict::NeedsFlareSolverr => ("needs help", 0xe3b341),
+                Verdict::UnsupportedWebView | Verdict::NeedsFlareSolverr => {
+                    ("needs help", 0xe3b341)
+                }
                 Verdict::Failed => ("not working", 0xf08585),
             });
             let tag = |text: &'static str, color: u32| {

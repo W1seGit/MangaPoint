@@ -1,6 +1,6 @@
 //! First-run choices, installed sources and custom extension stores.
 
-use crate::defaults::{self, DefaultSource, KEIYOUSHI_INDEX};
+use crate::defaults::{self, DefaultSource, WASM_INDEX};
 use catalog::{Catalog, CatalogError, Extension, Source};
 use library::{Choice, SourceState};
 use std::time::Duration;
@@ -52,11 +52,11 @@ impl<'a, C: Catalog> SourceManager<'a, C> {
         Self { catalog }
     }
 
-    /// Add the Keiyoushi store the first time. Safe to call on every start.
+    /// Add the WASM Sources store the first time. Safe to call on every start.
     pub async fn ensure_default_store(&self, state: &mut SourceState) -> Result<(), SourcesError> {
-        if !state.default_store_added {
-            self.catalog.add_extension_store(KEIYOUSHI_INDEX).await?;
-            state.default_store_added = true;
+        if !state.wasm_store_added {
+            self.catalog.add_extension_store(WASM_INDEX).await?;
+            state.wasm_store_added = true;
         }
         Ok(())
     }
@@ -262,8 +262,8 @@ mod tests {
         let mut st = SourceState::default();
         m.ensure_default_store(&mut st).await.unwrap();
         m.ensure_default_store(&mut st).await.unwrap();
-        assert_eq!(c.stores(), vec![KEIYOUSHI_INDEX.to_string()]);
-        assert!(st.default_store_added);
+        assert_eq!(c.stores(), vec![WASM_INDEX.to_string()]);
+        assert!(st.wasm_store_added);
     }
 
     #[tokio::test]

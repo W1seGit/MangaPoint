@@ -10,5 +10,5 @@ pub mod details;
 pub mod manager;
 
 pub use check::{check_source, test_many, CheckOptions};
-pub use defaults::{DefaultSource, Requires, DEFAULTS};
+pub use defaults::{DefaultSource, DEFAULTS};
 pub use manager::{InstalledSource, Offer, SourceManager, SourcesError};

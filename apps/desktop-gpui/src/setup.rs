@@ -40,7 +40,6 @@ pub struct Setup {
     added: Option<Instant>,
     pub list: ScrollHandle,
     pub(super) focus: bool,
-    pub browser_prompt: Option<&'static str>,
 }
 impl Setup {
     pub fn new(step: SetupStep) -> Self {
@@ -54,7 +53,6 @@ impl Setup {
             added: None,
             list: ScrollHandle::new(),
             focus: step == SetupStep::Reader,
-            browser_prompt: None,
         }
     }
     pub fn active(&self) -> bool {
@@ -174,7 +172,6 @@ impl Point {
             self.save();
         }
         self.setup.step = next;
-        self.setup.browser_prompt = None;
         self.setup.focus = next == SetupStep::Reader;
         self.status.clear();
         let previous_ms = self.sprite_time();
@@ -219,12 +216,8 @@ impl Point {
                 .child(heading("The engine is ready"))
                 .child(help("Nothing more to install.")),
             _ => {
-                let folder = service::paths().suwayomi_dir().display().to_string();
-                let text = concat!(
-                    "MangaPoint finds manga and downloads chapters through a helper program, the catalog engine (Suwayomi). ",
-                    "Searching and downloading cannot work without it. It is a one-time 340 MB download from GitHub, ",
-                    "kept in MangaPoint’s own folder, that only runs while the app is open."
-                );
+                let folder = service::paths().koma_dir().display().to_string();
+                let text = mangapoint_desktop_core::ENGINE_DESCRIPTION;
                 body.child(heading("Install the catalog engine"))
                     .child(help(text).max_w(px(484.)).id("engine-location").tooltip(
                         move |w, cx| {
@@ -245,7 +238,6 @@ impl Point {
     fn setup_offer(&self, offer: &sources::Offer, cx: &Context<Self>) -> Stateful<Div> {
         let source = offer.default;
         let id = source.id;
-        let browser = source.requires == sources::Requires::Browser;
         let title = row()
             .gap(px(10.))
             .flex_wrap()
@@ -256,9 +248,6 @@ impl Point {
                     .line_height(px(18.))
                     .child(source.name),
             )
-            .when(browser, |el| {
-                el.child(chip("needs browser support", 0xe3b341))
-            })
             .when(offer.installed, |el| el.child(chip("installed", 0x7fd18b)))
             .when(
                 offer.choice == Some(library::Choice::Skip) && !offer.installed,
@@ -289,11 +278,7 @@ impl Point {
                         if s.busy {
                             return;
                         }
-                        if browser && !s.settings.browser_support {
-                            s.setup.browser_prompt = Some(id);
-                        } else {
-                            s.send(Command::Sources(Some((id.into(), true))), "Installing…");
-                        }
+                        s.send(Command::Sources(Some((id.into(), true))), "Installing…");
                     })
                     .debug_selector(move || format!("setup-install-{id}"))
                     .gap(px(8.))
@@ -488,8 +473,8 @@ impl Point {
                 .child(self.engine_step(cx)),
             SetupStep::Sources => {
                 let intro = concat!(
-                    "Sources are the websites MangaPoint searches. Pick the ones you want; you can change this any time in Sources. ",
-                    "These all passed our full test (search, chapters and page images) when we last checked."
+                    "Choose which websites MangaPoint searches. These third-party extensions come from the WASM Sources store. ",
+                    "Install only sources you trust. You can test or remove them any time in Settings."
                 );
                 step_body()
                     .child(illustrations::browsing(ms, 520.).mb(px(14.)))
@@ -523,36 +508,6 @@ impl Point {
         body
     }
 
-    fn setup_browser_prompt(&self, id: &'static str, cx: &Context<Self>) -> Div {
-        self.confirmation(
-            cx,
-            "Turn on browser support?",
-            catalog::browser::ENABLE_PROMPT,
-            modal_actions()
-                .child(modal_button(
-                    cx,
-                    "setup-browser-cancel",
-                    "Not now",
-                    Tone::Normal,
-                    |s, _| s.setup.browser_prompt = None,
-                ))
-                .child(modal_button(
-                    cx,
-                    "setup-browser-confirm",
-                    "Turn on",
-                    Tone::Primary,
-                    move |s, _| {
-                        if s.busy {
-                            return;
-                        }
-                        s.setup.browser_prompt = None;
-                        s.settings.browser_support = true;
-                        s.save_settings();
-                        s.send(Command::Sources(Some((id.into(), true))), "Installing…");
-                    },
-                )),
-        )
-    }
     pub fn onboarding(
         &mut self,
         w: f32,
@@ -666,17 +621,8 @@ impl Point {
             .text_color(rgb(INK))
             .text_size(px(14.5))
             .track_focus(&self.page_focus)
-            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && s.setup.browser_prompt.take().is_some() {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
             .child(stage)
             .child(div().flex().justify_center().child(nav))
-            .when_some(self.setup.browser_prompt, |el, id| {
-                el.child(self.setup_browser_prompt(id, cx))
-            })
     }
 }
 

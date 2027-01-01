@@ -1,7 +1,6 @@
 //! Installed sources: where each comes from and whether it works, with
 //! adding new ones in a dialog. The heading and its buttons stay in view.
 
-use super::ask_enable_browser;
 use super::widgets::{open_link, EmptyState, EngineStarting, Icon, Loading};
 use crate::backend;
 use crate::logic::{ago, plural, verdict_label};
@@ -12,7 +11,7 @@ use dioxus::prelude::*;
 use library::Verdict;
 use mangapoint_desktop_core::extensions::{self, host_of, initial_of, lang_name};
 use sources::defaults::EXTENSION_TRUST_WARNING;
-use sources::{check_source, test_many, CheckOptions, InstalledSource, Requires, SourceManager};
+use sources::{check_source, test_many, CheckOptions, InstalledSource, SourceManager};
 use std::time::Duration;
 use tracing::{info, warn};
 
@@ -32,12 +31,11 @@ pub fn SourcesPage() -> Element {
     let now = now_secs();
     let health = state.health.read().clone();
     let testing = state.testing.read().clone();
-    let browser_on = state.ui.settings.read().browser_support;
 
     let rows: Vec<Element> = match &*installed.read() {
         Some(Some(list)) => list
             .iter()
-            .map(|item| source_card(state, item, &health, &testing, browser_on, now))
+            .map(|item| source_card(state, item, &health, &testing, now))
             .collect(),
         _ => Vec::new(),
     };
@@ -179,7 +177,6 @@ fn AddSources(on_close: EventHandler<()>) -> Element {
                 div { class: "as-grid",
                     for d in missing.iter().copied() {
                         {
-                            let needs_browser = d.requires == Requires::Browser;
                             let id = d.id;
                             rsx! {
                                 div { class: "as-card", key: "{id}",
@@ -192,21 +189,16 @@ fn AddSources(on_close: EventHandler<()>) -> Element {
                                     }
                                     div { class: "muted small as-desc", "{d.description}" }
                                     div { class: "as-card-foot",
-                                        if needs_browser { span { class: "src-status warn", span { class: "dot" } "Needs browser support" } }
                                         span { class: "grow" }
                                         button {
                                             class: "btn primary small",
                                             onclick: move |_| {
-                                                if needs_browser && !state.ui.settings.read().browser_support {
-                                                    ask_enable_browser(state, Some(id.to_string()));
-                                                } else {
-                                                    spawn_forever(async move {
-                                                        if backend::install_default(state, id).await {
-                                                            state.notify("Installed. Press Retest to check it.");
-                                                        }
-                                                        state.bump_sources();
-                                                    });
-                                                }
+                                                spawn_forever(async move {
+                                                    if backend::install_default(state, id).await {
+                                                        state.notify("Installed. Press Retest to check it.");
+                                                    }
+                                                    state.bump_sources();
+                                                });
                                             },
                                             Icon { name: "download", size: 14 }
                                             "Install"
@@ -336,7 +328,6 @@ fn source_card(
     item: &InstalledSource,
     health: &library::HealthDb,
     testing: &std::collections::HashSet<String>,
-    browser_on: bool,
     now: u64,
 ) -> Element {
     let source = item.source.clone();
@@ -351,16 +342,12 @@ fn source_card(
     let name = source.name.clone();
     let site = item.default.map(|d| d.site);
     let description = item.default.map(|d| d.description);
-    let needs_browser = last
-        .as_ref()
-        .is_some_and(|r| r.verdict == Verdict::NeedsBrowser)
-        && !browser_on;
     let (chip_text, chip_kind) = match &last {
         None => ("not tested yet".to_string(), None),
         Some(r) => {
             let kind = match r.verdict {
                 Verdict::Pass => "ok",
-                Verdict::NeedsBrowser => "warn",
+                Verdict::UnsupportedWebView => "warn",
                 _ => "bad",
             };
             (verdict_label(r.verdict).to_string(), Some(kind.to_string()))
@@ -371,7 +358,7 @@ fn source_card(
     let status_text = if is_testing { "Testing…".to_string() } else { chip_text };
     let initial = initial_of(&name);
     // Why it failed, when it did; a source that works has nothing to explain.
-    let why = last.as_ref().filter(|r| r.verdict != Verdict::Pass).map(|r| r.message.clone());
+    let why = last.as_ref().filter(|r| r.verdict != Verdict::Pass).map(|r| r.summary().to_owned());
     let tested = last.as_ref().map(|r| format!("Tested {} · {:.1} s", ago(now, r.at), r.total_ms() as f64 / 1000.0));
 
     rsx! {
@@ -397,9 +384,6 @@ fn source_card(
                 if let Some(text) = why { div { class: "src-why", "{text}" } }
             }
             div { class: "src-actions",
-                if needs_browser {
-                    button { class: "btn small", onclick: move |_| ask_enable_browser(state, None), "Turn on browser support" }
-                }
                 button {
                     class: "btn small icon-btn",
                     title: "Test this source again",

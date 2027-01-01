@@ -8,7 +8,7 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender};
-use catalog::SuwayomiClient;
+use catalog::KomaClient;
 use library::{AppPaths, JsonFile, LibraryDb, LibraryFiles, Settings, SourceState};
 use pipeline::{CancelFlag, ChapterRequest, import};
 use std::{
@@ -206,10 +206,7 @@ pub fn measure_pages(pages: &[PathBuf], cancelled: impl Fn() -> bool) -> Vec<f32
     edges
 }
 pub fn recommended_offer(o: &sources::Offer) -> bool {
-    o.default.requires == sources::Requires::Nothing
-        && o.available
-        && !o.installed
-        && o.choice != Some(library::Choice::Skip)
+    o.available && !o.installed && o.choice != Some(library::Choice::Skip)
 }
 pub type Request = (Command, CancelFlag);
 pub fn paths() -> AppPaths {
@@ -481,10 +478,10 @@ impl Service {
         self.emit(Event::Library(self.db.clone()));
         Ok(())
     }
-    fn connected(&self) -> Option<SuwayomiClient> {
+    fn connected(&self) -> Option<KomaClient> {
         self.engine.as_ref()?.current()
     }
-    fn client(&self) -> impl Future<Output = Result<SuwayomiClient>> + use<> {
+    fn client(&self) -> impl Future<Output = Result<KomaClient>> + use<> {
         let pending = self.engine.as_ref().map(Engine::client);
         async move { pending.context("Catalog is unavailable")?.await }
     }
@@ -844,11 +841,7 @@ impl Service {
             }
             Command::Settings(s) => {
                 JsonFile::new(self.paths.settings_file()).save(&s)?;
-                let restart = self.settings.browser_support != s.browser_support;
                 self.settings = *s;
-                if restart && let Some(engine) = &self.engine {
-                    engine.start(self.settings.browser_support);
-                }
                 Ok(String::new())
             }
             Command::Bookmark(id, key, page, scroll, total, prefs) => {
@@ -1039,7 +1032,7 @@ impl Service {
                 self.engine
                     .as_ref()
                     .context("Catalog is unavailable")?
-                    .start(self.settings.browser_support);
+                    .start();
                 Ok(String::new())
             }
             Command::FinishSources => {

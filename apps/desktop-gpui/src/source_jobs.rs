@@ -86,7 +86,7 @@ async fn update_store(
     let manager = SourceManager::new(client);
     let file = JsonFile::<SourceState>::new(paths.sources_file());
     let mut state = file.load();
-    if !state.default_store_added {
+    if !state.wasm_store_added {
         manager.ensure_default_store(&mut state).await?;
         file.save(&state)?;
     }
@@ -121,7 +121,7 @@ async fn update_store(
 /// cannot overwrite each other's choices. Report completion independently of
 /// the download queue, including when the dialog was closed in the meantime.
 async fn extension_job(
-    client: anyhow::Result<catalog::SuwayomiClient>,
+    client: anyhow::Result<catalog::KomaClient>,
     paths: library::AppPaths,
     events: Sender<Event>,
     action: Action,

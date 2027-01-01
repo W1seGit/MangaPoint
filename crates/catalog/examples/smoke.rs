@@ -1,22 +1,19 @@
-//! Live end-to-end check against a real Suwayomi (needs network).
+//! Live end-to-end check against a real Koma (needs network).
 //!
-//!   cargo run -p catalog --example smoke -- <work-dir> [--browser]
+//!   cargo run -p catalog --example smoke -- <work-dir> [--engine-only | <source-suffix>]
 //!
-//! Provisions Suwayomi into `<work-dir>/suwayomi`, starts it with data in
+//! Provisions Koma into `<work-dir>/koma`, starts it with data in
 //! `<work-dir>/data`, installs the starter sources and, for each, runs the
 //! checks a source needs to pass: popular list, search, chapter list, page
 //! list, and fetching one real page image.
 
-use catalog::browser;
 use catalog::release::current_asset;
 use catalog::{provision, Browse, CatalogError, Progress, RunningServer, ServerConfig};
 use std::path::PathBuf;
 use std::time::Instant;
 
-/// Keiyoushi's extension store index, added with `addExtensionStore`.
-/// (The old `extensionRepos` setting is deprecated and rewrites GitHub URLs
-/// to a stub `index.min.json` with two entries.)
-const STORE: &str = "https://github.com/keiyoushi/extensions/raw/repo/index.pb";
+/// Signed WebAssembly store used by the desktop apps.
+const STORE: &str = "https://wasm-sources.github.io/extensions/index.json";
 
 /// (display name, extension package suffix)
 const STARTERS: &[(&str, &str)] = &[
@@ -29,10 +26,6 @@ const STARTERS: &[(&str, &str)] = &[
     ("MangaKatana", "en.mangakatana"),
     ("Asura Scans", "en.asurascans"),
     ("Flame Comics", "en.flamecomics"),
-    // Expected to need the browser / FlareSolverr:
-    ("Comikey", "all.comikey"),
-    ("Manganato", "en.manganelo"),
-    ("Mangakakalot", "en.mangakakalot"),
 ];
 
 #[tokio::main]
@@ -47,14 +40,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let work: PathBuf = args
         .next()
-        .ok_or("usage: smoke <work-dir> [--browser]")?
+        .ok_or("usage: smoke <work-dir> [--engine-only | <source-suffix>]")?
         .into();
-    let browser_on = args.any(|a| a == "--browser");
 
-    println!("== provisioning Suwayomi");
+    let only = args.next();
+    let work = std::path::absolute(work)?;
+    println!("== provisioning Koma");
     let asset = current_asset()?;
     let mut last_pct = 101;
-    let install = provision(&work.join("suwayomi"), &asset, |p| match p {
+    let install = provision(&work.join("koma"), &asset, |p| match p {
         Progress::Downloading {
             done,
             total: Some(t),
@@ -70,13 +64,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ => {}
     })
     .await?;
-    println!("   java: {}", install.java.display());
+    println!("   binary: {}", install.executable.display());
 
-    println!("== starting server (browser support: {browser_on})");
+    println!("== starting server");
     let config = ServerConfig {
         install,
         data_dir: work.join("data"),
-        browser_support: browser_on,
     };
     let t = Instant::now();
     let server = RunningServer::start(&config).await?;
@@ -89,6 +82,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         t.elapsed().as_secs_f32()
     );
 
+    assert_eq!(info.name, "Koma-Server");
+    assert_eq!(info.version, catalog::release::VERSION_TAG);
+    let settings: serde_json::Value = server
+        .client
+        .query("{ settings { kcefEnabled } }")
+        .await?;
+    assert_eq!(settings["settings"]["kcefEnabled"], false);
     println!("== security checks");
     let anon = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{}/api/graphql", server.port))
@@ -101,25 +101,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         401,
         "server must reject unauthenticated requests"
     );
-    println!(
-        "   kcefEnabled in server = {}",
-        server.client.kcef_enabled().await?
-    );
-    println!(
-        "   browser runtime on disk: {}",
-        browser::is_installed(&config.data_dir)
-    );
-
     println!("== extensions");
     server.client.add_extension_store(STORE).await?;
     let extensions = server.client.fetch_extensions().await?;
     println!("   {} extensions available from the repo", extensions.len());
-    // Suwayomi reports a repo it cannot read as an empty list, not an error.
+    // Koma reports a repo it cannot read as an empty list, not an error.
     assert!(
         extensions.len() > 100,
         "the extension repo did not load; see the server log"
     );
     for (name, suffix) in STARTERS {
+        if only.as_deref().is_some_and(|s| s != *suffix) {
+            continue;
+        }
         let pkg = format!("eu.kanade.tachiyomi.extension.{suffix}");
         if extensions.iter().any(|e| e.pkg_name == pkg) {
             server.client.install_extension(&pkg).await?;
@@ -129,9 +123,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let sources = server.client.list_sources().await?;
 
+    if only.as_deref() == Some("--engine-only") {
+        server.stop().await?;
+        return Ok(());
+    }
     println!("== per-source check (popular -> search -> chapters -> pages -> image)");
     let mut passed = 0;
     for (name, suffix) in STARTERS {
+        if only.as_deref().is_some_and(|s| s != *suffix) {
+            continue;
+        }
         // Match the source by its extension: sources are named after it.
         let pkg_name = extensions
             .iter()
@@ -154,21 +155,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!("\n{passed} sources passed");
-
-    if browser_on {
-        println!(
-            "browser runtime on disk after run: {} ({:.0} MB)",
-            browser::is_installed(&config.data_dir),
-            browser::size_on_disk(&config.data_dir) as f64 / 1e6
-        );
-    } else {
-        println!(
-            "browser runtime on disk after run: {}",
-            browser::is_installed(&config.data_dir)
-        );
-    }
     server.stop().await?;
-    println!("server stopped");
+    if passed == 0 {
+        return Err("No sources passed".into());
+    }
+
     Ok(())
 }
 
@@ -230,7 +221,7 @@ async fn check_source(server: &RunningServer, source_id: &str) -> Result<String,
 
 fn describe(e: &CatalogError) -> String {
     match e {
-        CatalogError::NeedsBrowser => "needs browser support (as designed)".into(),
+        CatalogError::UnsupportedWebView => "incompatible WebView source".into(),
         CatalogError::NeedsFlareSolverr => "needs FlareSolverr (as designed)".into(),
         other => other.to_string(),
     }

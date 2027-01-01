@@ -210,9 +210,9 @@ impl From<CatalogError> for StepError {
 /// Turn a failure into a verdict and a sentence a person can act on.
 fn explain(err: &StepError, step: &str) -> (Verdict, String) {
     match err {
-        StepError::Catalog(CatalogError::NeedsBrowser) => (
-            Verdict::NeedsBrowser,
-            "This source needs browser support. Turn it on in Settings, then retest.".into(),
+        StepError::Catalog(CatalogError::UnsupportedWebView) => (
+            Verdict::UnsupportedWebView,
+            TestRecord::WEBVIEW_MESSAGE.into(),
         ),
         StepError::Catalog(CatalogError::NeedsFlareSolverr) => (
             Verdict::NeedsFlareSolverr,
@@ -332,12 +332,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn needs_browser_and_flaresolverr_are_reported_as_such() {
+    async fn webview_and_flaresolverr_are_reported_as_such() {
         let c = healthy();
-        c.fail_source("s", Fault::NeedsBrowser);
+        c.fail_source("s", Fault::UnsupportedWebView);
         let r = check_source(&c, &source("s"), &CheckOptions::default()).await;
-        assert_eq!(r.verdict, Verdict::NeedsBrowser);
-        assert!(r.message.contains("Settings"));
+        assert_eq!(r.verdict, Verdict::UnsupportedWebView);
+        assert!(r.message.contains("Koma"));
+        assert!(!r.message.contains("Settings"));
 
         c.fail_source("s", Fault::NeedsFlareSolverr);
         let r = check_source(&c, &source("s"), &CheckOptions::default()).await;

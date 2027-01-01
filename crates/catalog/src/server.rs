@@ -1,6 +1,6 @@
-//! Starting and stopping the bundled Suwayomi process.
+//! Starting and stopping the bundled Koma process.
 
-use crate::client::{Credentials, SuwayomiClient};
+use crate::client::{Credentials, KomaClient};
 use crate::error::{CatalogError, Result};
 use crate::provision::Install;
 use std::path::{Path, PathBuf};
@@ -16,17 +16,14 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
     pub install: Install,
-    /// Suwayomi's data directory (database, extensions, downloads, logs).
+    /// Koma's data directory (database, extensions, downloads, logs).
     pub data_dir: PathBuf,
-    /// Whether to allow the embedded Chromium. Off by default; see
-    /// [`crate::browser`].
-    pub browser_support: bool,
 }
 
 /// A running server plus a client already connected to it.
 pub struct RunningServer {
     child: Child,
-    pub client: SuwayomiClient,
+    pub client: KomaClient,
     pub port: u16,
     pub log_path: PathBuf,
     pub data_dir: PathBuf,
@@ -45,8 +42,12 @@ impl RunningServer {
         let log_path = config.data_dir.join("logs").join("mangapoint-server.log");
         let log = std::fs::File::create(&log_path)?;
 
-        let mut cmd = Command::new(&config.install.java);
-        cmd.args(java_args(config, port, &credentials))
+        let mut cmd = Command::new(&config.install.executable);
+        migrate_legacy_catalog(&mut cmd, &config.data_dir)?;
+        // Koma treats PORT as a higher priority than its command line.
+        cmd.env_remove("PORT")
+            .env_remove("JAVA_TOOL_OPTIONS")
+            .args(server_args(config, port, &credentials))
             .current_dir(&config.install.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone()?))
@@ -59,7 +60,7 @@ impl RunningServer {
         }
         let mut child = cmd.spawn()?;
 
-        let client = SuwayomiClient::new(format!("http://127.0.0.1:{port}"), Some(credentials))?;
+        let client = KomaClient::new(format!("http://127.0.0.1:{port}"), Some(credentials))?;
         let waited = wait_until_ready(&client, START_TIMEOUT, PROBE_TIMEOUT, || {
             match child.try_wait()? {
                 Some(status) => Err(CatalogError::ServerExited(
@@ -83,7 +84,7 @@ impl RunningServer {
         })
     }
 
-    /// Stop the server. Suwayomi has no shutdown API, so this ends the
+    /// Stop the server. Koma has no shutdown API, so this ends the
     /// process; its database tolerates that.
     pub async fn stop(mut self) -> Result<()> {
         self.child.kill().await?;
@@ -117,7 +118,7 @@ impl RunningServer {
 /// left of `total`), so a server that accepts but never answers cannot make
 /// this run longer than `total`.
 pub(crate) async fn wait_until_ready(
-    client: &SuwayomiClient,
+    client: &KomaClient,
     total: Duration,
     probe: Duration,
     mut check_alive: impl FnMut() -> Result<()>,
@@ -136,14 +137,46 @@ pub(crate) async fn wait_until_ready(
         if ping.await.is_ok() {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(500).min(left)).await;
+        tokio::time::sleep(Duration::from_millis(100).min(left)).await;
     }
 }
 
-fn java_args(config: &ServerConfig, port: u16, credentials: &Credentials) -> Vec<String> {
+/// Koma imports the old H2 database in read-only mode on first launch.
+/// Only that one import needs the H2 driver and JRE from the previous
+/// MangaPoint installation. Never start a second catalog process.
+fn migrate_legacy_catalog(cmd: &mut Command, data: &Path) -> Result<()> {
+    if !data.join("database.mv.db").try_exists()? || data.join("database.turso.db").try_exists()? {
+        return Ok(());
+    }
+    let Some(profile) = data.parent() else {
+        return Ok(());
+    };
+    let old = profile.join("suwayomi/suwayomi-v2.4.2366");
+    let jar = old.join("bin/Suwayomi-Server.jar");
+    if jar.is_file() {
+        cmd.env("H2_JAR", jar);
+        for dir in [old.join("jre/bin"), old.join("jre/Contents/Home/bin")] {
+            if dir
+                .join(if cfg!(windows) { "java.exe" } else { "java" })
+                .is_file()
+            {
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                let parts = std::iter::once(dir).chain(std::env::split_paths(&path));
+                cmd.env(
+                    "PATH",
+                    std::env::join_paths(parts).map_err(std::io::Error::other)?,
+                );
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+// Koma accepts this compatibility prefix for command-line overrides.
+fn server_args(config: &ServerConfig, port: u16, credentials: &Credentials) -> Vec<String> {
     let set = |key: &str, value: &str| format!("{CONFIG_PREFIX}.{key}={value}");
     vec![
-        "--enable-native-access=ALL-UNNAMED".into(),
         set("rootDir", &config.data_dir.display().to_string()),
         // Loopback only: never reachable from the network.
         set("ip", "127.0.0.1"),
@@ -152,13 +185,12 @@ fn java_args(config: &ServerConfig, port: u16, credentials: &Credentials) -> Vec
         set("initialOpenInBrowserEnabled", "false"),
         set("systemTrayEnabled", "false"),
         set("webUIEnabled", "false"),
-        set("kcefEnabled", &config.browser_support.to_string()),
+        // Override old server.conf values as well as Koma's compatibility defaults.
+        set("kcefEnabled", "false"),
         // Without a password any local program or web page could drive it.
         set("authMode", "BASIC_AUTH"),
         set("authUsername", &credentials.username),
         set("authPassword", &credentials.password),
-        "-jar".into(),
-        config.install.jar.display().to_string(),
     ]
 }
 
@@ -194,15 +226,13 @@ pub fn read_tail(path: &Path, max_bytes: usize) -> String {
 mod tests {
     use super::*;
 
-    fn config(browser: bool) -> ServerConfig {
+    fn config() -> ServerConfig {
         ServerConfig {
             install: Install {
                 dir: "/i".into(),
-                java: "/i/jre/bin/java".into(),
-                jar: "/i/bin/Suwayomi-Server.jar".into(),
+                executable: "/i/koma-server".into(),
             },
             data_dir: "/data".into(),
-            browser_support: browser,
         }
     }
 
@@ -215,22 +245,43 @@ mod tests {
 
     #[test]
     fn server_is_loopback_only_and_password_protected() {
-        let args = java_args(&config(false), 4000, &creds());
+        let args = server_args(&config(), 4000, &creds());
         let has = |s: &str| args.iter().any(|a| a.ends_with(s));
         assert!(has("server.ip=127.0.0.1"));
         assert!(has("server.port=4000"));
         assert!(has("server.authMode=BASIC_AUTH"));
         assert!(has("server.webUIEnabled=false"));
+        assert!(has("server.initialOpenInBrowserEnabled=false"));
         assert!(has("server.systemTrayEnabled=false"));
-        assert_eq!(args[args.len() - 2], "-jar");
+        assert!(has("server.kcefEnabled=false"));
+        assert!(args.iter().all(|a| a.starts_with(CONFIG_PREFIX)));
     }
 
     #[test]
-    fn browser_support_follows_the_setting() {
-        let off = java_args(&config(false), 1, &creds());
-        let on = java_args(&config(true), 1, &creds());
-        assert!(off.iter().any(|a| a.ends_with("kcefEnabled=false")));
-        assert!(on.iter().any(|a| a.ends_with("kcefEnabled=true")));
+    fn old_h2_driver_is_only_exposed_for_the_first_import() {
+        let root =
+            std::env::temp_dir().join(format!("koma-migration-{}", random_password().unwrap()));
+        let data = root.join("server-data");
+        let old = root.join("suwayomi/suwayomi-v2.4.2366/bin");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir(&data).unwrap();
+        let jar = old.join("Suwayomi-Server.jar");
+        std::fs::write(&jar, []).unwrap();
+        let driver = || {
+            let mut command = Command::new("koma-server");
+            migrate_legacy_catalog(&mut command, &data).unwrap();
+            command
+                .as_std()
+                .get_envs()
+                .find(|(k, _)| *k == "H2_JAR")
+                .and_then(|(_, v)| v.map(PathBuf::from))
+        };
+        assert_eq!(driver(), None);
+        std::fs::write(data.join("database.mv.db"), []).unwrap();
+        assert_eq!(driver(), Some(jar));
+        std::fs::write(data.join("database.turso.db"), []).unwrap();
+        assert_eq!(driver(), None);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
@@ -244,7 +295,7 @@ mod tests {
                 held.push(s);
             }
         });
-        let client = SuwayomiClient::new(format!("http://127.0.0.1:{port}"), None).unwrap();
+        let client = KomaClient::new(format!("http://127.0.0.1:{port}"), None).unwrap();
         let started = Instant::now();
         let err = wait_until_ready(
             &client,
@@ -255,15 +306,22 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, CatalogError::StartTimeout(_)), "{err:?}");
-        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
     async fn waiting_stops_when_the_process_has_died() {
-        let client = SuwayomiClient::new("http://127.0.0.1:1", None).unwrap();
-        let err = wait_until_ready(&client, Duration::from_secs(30), Duration::from_secs(1), || {
-            Err(CatalogError::ServerExited("1".into(), "log".into()))
-        })
+        let client = KomaClient::new("http://127.0.0.1:1", None).unwrap();
+        let err = wait_until_ready(
+            &client,
+            Duration::from_secs(30),
+            Duration::from_secs(1),
+            || Err(CatalogError::ServerExited("1".into(), "log".into())),
+        )
         .await
         .unwrap_err();
         assert!(matches!(err, CatalogError::ServerExited(..)));

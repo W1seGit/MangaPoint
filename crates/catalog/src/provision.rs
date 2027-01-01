@@ -1,4 +1,4 @@
-//! Getting a verified copy of Suwayomi onto disk.
+//! Getting a verified copy of Koma onto disk.
 //!
 //! The archive is downloaded from the official GitHub release, hashed while
 //! it streams, and compared with the digest pinned in [`crate::release`].
@@ -14,13 +14,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
-/// A usable Suwayomi install.
+/// A usable Koma install.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Install {
-    /// Directory holding `bin/` and `jre/`.
     pub dir: PathBuf,
-    pub java: PathBuf,
-    pub jar: PathBuf,
+    pub executable: PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,16 +29,16 @@ pub enum Progress {
     Done,
 }
 
-/// Install Suwayomi under `root` if it is not already there, and return it.
+/// Install Koma under `root` if it is not already there, and return it.
 ///
-/// Layout: `root/suwayomi-<tag>/` for the install, `root/downloads/` for
+/// Layout: `root/koma-<tag>/` for the install, `root/downloads/` for
 /// the temporary archive (deleted after a successful extraction).
 pub async fn provision(
     root: &Path,
     asset: &Asset,
     mut progress: impl FnMut(Progress),
 ) -> Result<Install> {
-    let target = root.join(format!("suwayomi-{VERSION_TAG}"));
+    let target = root.join(format!("koma-{VERSION_TAG}"));
     if let Ok(install) = locate_install(&target) {
         progress(Progress::Done);
         return Ok(install);
@@ -205,7 +203,10 @@ async fn download_attempt(
             hasher.update(&buffer[..read]);
         }
         done = have;
-        tokio::fs::OpenOptions::new().append(true).open(part).await?
+        tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(part)
+            .await?
     } else {
         tokio::fs::File::create(part).await?
     };
@@ -268,7 +269,10 @@ fn extract_zip<R: io::Read + io::Seek>(reader: R, dest: &Path) -> Result<()> {
             .map_err(|e| CatalogError::Archive(e.to_string()))?;
         // `enclosed_name` is None for absolute paths and `..` traversal.
         let relative = entry.enclosed_name().ok_or_else(|| {
-            CatalogError::Archive(format!("unsafe path in archive: {}", String::from_utf8_lossy(entry.name_raw())))
+            CatalogError::Archive(format!(
+                "unsafe path in archive: {}",
+                String::from_utf8_lossy(entry.name_raw())
+            ))
         })?;
         debug_assert!(relative
             .components()
@@ -293,21 +297,22 @@ fn extract_zip<R: io::Read + io::Seek>(reader: R, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Find `bin/Suwayomi-Server.jar` and the bundled Java within `dir`
-/// (looking at most two folders deep, since archives add a top-level folder).
+/// Releases contain the native executable in a single top-level directory.
 pub fn locate_install(dir: &Path) -> Result<Install> {
-    let bad =
-        |what: &str| CatalogError::BadInstall(format!("{what} not found under {}", dir.display()));
+    let name = if cfg!(windows) {
+        "koma-server.exe"
+    } else {
+        "koma-server"
+    };
     let root = candidate_roots(dir)
         .into_iter()
-        .find(|r| r.join("bin").join("Suwayomi-Server.jar").is_file())
-        .ok_or_else(|| bad("bin/Suwayomi-Server.jar"))?;
-    let jar = root.join("bin").join("Suwayomi-Server.jar");
-    let java = find_java(&root.join("jre")).ok_or_else(|| bad("bundled Java (jre/bin/java)"))?;
+        .find(|root| root.join(name).is_file())
+        .ok_or_else(|| {
+            CatalogError::BadInstall(format!("{name} not found under {}", dir.display()))
+        })?;
     Ok(Install {
+        executable: root.join(name),
         dir: root,
-        java,
-        jar,
     })
 }
 
@@ -317,17 +322,6 @@ fn candidate_roots(dir: &Path) -> Vec<PathBuf> {
         out.extend(entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
     }
     out
-}
-
-fn find_java(jre: &Path) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "java.exe" } else { "java" };
-    let direct = jre.join("bin").join(name);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    // macOS bundles keep the runtime under Contents/Home.
-    let mac = jre.join("Contents").join("Home").join("bin").join(name);
-    mac.is_file().then_some(mac)
 }
 
 #[cfg(test)]
@@ -394,16 +388,18 @@ mod tests {
     #[test]
     fn locate_install_finds_nested_layout() {
         let dir = temp_dir("locate");
-        let root = dir.join("Suwayomi-Server-x");
-        fs::create_dir_all(root.join("bin")).unwrap();
-        fs::create_dir_all(root.join("jre/bin")).unwrap();
-        fs::write(root.join("bin/Suwayomi-Server.jar"), b"").unwrap();
-        let java = if cfg!(windows) { "java.exe" } else { "java" };
-        fs::write(root.join("jre/bin").join(java), b"").unwrap();
+        let root = dir.join("koma-server-release");
+        fs::create_dir_all(&root).unwrap();
+        let name = if cfg!(windows) {
+            "koma-server.exe"
+        } else {
+            "koma-server"
+        };
+        fs::write(root.join(name), b"").unwrap();
         let found = locate_install(&dir).unwrap();
         assert_eq!(found.dir, root);
         assert!(matches!(
-            locate_install(&dir.join("jre")),
+            locate_install(&dir.join("missing")),
             Err(CatalogError::BadInstall(_))
         ));
         let _ = fs::remove_dir_all(dir);
@@ -414,7 +410,10 @@ mod tests {
     async fn flaky_server(body: Vec<u8>, bad: usize, stall: bool) -> (String, Arc<AtomicUsize>) {
         use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://127.0.0.1:{}/f", listener.local_addr().unwrap().port());
+        let url = format!(
+            "http://127.0.0.1:{}/f",
+            listener.local_addr().unwrap().port()
+        );
         let hits = Arc::new(AtomicUsize::new(0));
         let h = hits.clone();
         tokio::spawn(async move {
@@ -432,7 +431,11 @@ mod tests {
                         .and_then(|r| r.parse().ok())
                         .unwrap_or(0);
                     let rest = &body[start..];
-                    let status = if start > 0 { "206 Partial Content" } else { "200 OK" };
+                    let status = if start > 0 {
+                        "206 Partial Content"
+                    } else {
+                        "200 OK"
+                    };
                     let head = format!(
                         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         rest.len()

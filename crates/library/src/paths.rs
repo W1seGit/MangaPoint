@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 /// ├── sources.json
 /// ├── health.json
 /// ├── jobs.json
-/// ├── suwayomi/        the provisioned server (reinstallable)
-/// ├── server-data/     Suwayomi's database, extensions, logs
+/// ├── koma/            the provisioned server (reinstallable)
+/// ├── server-data/     Koma's database, extensions, logs
 /// ├── cache/pages/     downloaded page images for unfinished jobs
 /// └── exports/         default output folder
 /// ```
@@ -60,8 +60,8 @@ impl AppPaths {
     pub fn jobs_file(&self) -> PathBuf {
         self.root.join("jobs.json")
     }
-    pub fn suwayomi_dir(&self) -> PathBuf {
-        self.root.join("suwayomi")
+    pub fn koma_dir(&self) -> PathBuf {
+        self.root.join("koma")
     }
     pub fn server_data_dir(&self) -> PathBuf {
         self.root.join("server-data")
@@ -118,7 +118,7 @@ mod tests {
             p.sources_file(),
             p.health_file(),
             p.jobs_file(),
-            p.suwayomi_dir(),
+            p.koma_dir(),
             p.server_data_dir(),
             p.page_cache_dir(),
             p.default_export_dir(),

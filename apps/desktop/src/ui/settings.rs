@@ -1,13 +1,10 @@
 //! Preferences.
 
-use super::ask_enable_browser;
-
 use super::readers::ReadersEditor;
 use super::widgets::{Icon, SettingRow, Toggle};
 use crate::logic::{human_bytes, plural};
-use crate::state::{paths, AppState, BootState, Modal, ModalAction, Page, SettingsSection};
+use crate::state::{paths, AppState, Page, SettingsSection};
 use crate::updates::{self, UpdateState, VERSION};
-use catalog::browser;
 use dioxus::prelude::*;
 use library::{DownloadLimits, DownloadSpeed, PageQuality};
 
@@ -27,26 +24,6 @@ pub fn SettingsPage() -> Element {
     let s = state.ui.settings.read().clone();
     let limits = s.download.limits();
     let services = state.services.read().clone();
-    // Walking the runtime folder takes a while, so it is done once in the
-    // background and again when browser support or the server changes, never
-    // while the page is drawn.
-    // The memo only changes when browser support, the server's folder or the
-    // server starting changes, so unrelated settings changes do not walk the
-    // folder again.
-    let browser_dir = use_memo(move || {
-        let enabled = state.ui.settings.read().browser_support;
-        let starting = matches!(*state.boot.read(), BootState::Starting { .. });
-        let dir = state.services.read().as_ref().map(|sv| sv.data_dir.clone());
-        dir.filter(|_| enabled && !starting)
-    });
-    let browser_size = use_resource(move || async move {
-        let dir = browser_dir()?;
-        tokio::task::spawn_blocking(move || browser::size_on_disk(&dir))
-            .await
-            .ok()
-    });
-    let on_macos = !browser::supported();
-    let starting = matches!(*state.boot.read(), BootState::Starting { .. });
     let (series_count, chapter_count, library_bytes) = {
         let library = state.library.read();
         (
@@ -193,39 +170,6 @@ pub fn SettingsPage() -> Element {
                                 onchange: move |on: bool| update(|s, v| s.download.keep_color = v == "true", on.to_string()),
                             }
                         }
-                        Group { title: "Browser" }
-                        SettingRow {
-                            label: "Browser support",
-                            help: if on_macos {
-                                "Not available on macOS.".to_string()
-                            } else if s.browser_support {
-                                match *browser_size.read() {
-                                    Some(Some(bytes)) => {
-                                        format!("On, using {} of disk space.", human_bytes(bytes))
-                                    }
-                                    _ => "On.".to_string(),
-                                }
-                            } else {
-                                "A few sources need a real web browser. Turning this on downloads about 270 MB, once.".to_string()
-                            },
-                            if on_macos {
-                            } else if s.browser_support {
-                                button {
-                                    class: "btn danger", disabled: starting,
-                                    onclick: move |_| state.ask(Modal {
-                                        title: "Remove browser support?".into(),
-                                        body: browser::REMOVE_WARNING.into(),
-                                        confirm: "Remove it".into(),
-                                        cancel: "Keep it".into(),
-                                        danger: true,
-                                        action: ModalAction::DisableBrowser,
-                                    }),
-                                    "Remove…"
-                                }
-                            } else {
-                                button { class: "btn", disabled: starting, onclick: move |_| ask_enable_browser(state, None), "Turn on…" }
-                            }
-                        }
                         Group { title: "Library" }
                         SettingRow {
                             label: "Your library",
@@ -355,8 +299,8 @@ pub fn SettingsPage() -> Element {
                         SettingRow {
                             label: "Catalog engine",
                             note: match &services {
-                                Some(sv) => format!("Suwayomi {}, running on this computer only (port {}).", catalog::release::VERSION_TAG, sv.port),
-                                None => format!("Suwayomi {}", catalog::release::VERSION_TAG),
+                                Some(sv) => format!("Koma {}, running on this computer only (port {}).", catalog::release::VERSION_TAG, sv.port),
+                                None => format!("Koma {}", catalog::release::VERSION_TAG),
                             },
                         }
                         SettingRow { label: "Your data", note: paths().root().display().to_string(),

@@ -33,7 +33,7 @@ pub use workspace::*;
 
 use crate::logic::SearchSort;
 use crate::queue::DownloadQueue;
-use catalog::SuwayomiClient;
+use catalog::KomaClient;
 use dioxus::prelude::*;
 use library::{ExportsDb, HealthDb, JsonFile, LibraryDb, PresetsDb, Settings, SourceState, SpeedDb};
 use mangapoint_ui::host::UiState;
@@ -154,12 +154,7 @@ impl AppState {
         };
         Self {
             ui: UiState::new(settings),
-            engine_installed: catalog::provision::locate_install(
-                &paths()
-                    .suwayomi_dir()
-                    .join(format!("suwayomi-{}", catalog::release::VERSION_TAG)),
-            )
-            .is_ok(),
+            engine_installed: mangapoint_desktop_core::installed(paths()),
             boot: sig(BootState::Starting {
                 message: "Starting…".into(),
                 percent: None,
@@ -208,7 +203,7 @@ impl AppState {
         }
     }
 
-    pub fn client(&self) -> Option<Arc<SuwayomiClient>> {
+    pub fn client(&self) -> Option<Arc<KomaClient>> {
         self.services.read().as_ref().map(|s| s.client.clone())
     }
 

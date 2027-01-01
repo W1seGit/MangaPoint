@@ -152,7 +152,7 @@ pub fn Onboarding() -> Element {
 fn EngineStep() -> Element {
     let state = use_context::<AppState>();
     let boot = state.boot.read().clone();
-    let folder = crate::state::paths().suwayomi_dir().display().to_string();
+    let folder = crate::state::paths().koma_dir().display().to_string();
     rsx! {
         div { class: "engine-step",
             Walking {}
@@ -160,10 +160,7 @@ fn EngineStep() -> Element {
                 BootState::NeedsEngine => rsx! {
                     h1 { "Install the catalog engine" }
                     p { class: "muted", title: "{folder}",
-                        "MangaPoint finds manga and downloads chapters through a helper program, the catalog engine (Suwayomi). "
-                        "Searching and downloading cannot work without it. "
-                        "It is a one-time 340 MB download from GitHub, kept in MangaPoint\u{2019}s own folder, "
-                        "that only runs while the app is open."
+                        {mangapoint_desktop_core::ENGINE_DESCRIPTION}
                     }
                     button { class: "btn primary big", style: "margin-top: 22px",
                         onclick: move |_| spawn_forever(backend::boot(state, true)),

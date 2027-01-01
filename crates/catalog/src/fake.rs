@@ -10,7 +10,7 @@ use std::sync::Mutex;
 /// How a fake source should misbehave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
-    NeedsBrowser,
+    UnsupportedWebView,
     NeedsFlareSolverr,
     Http(u16),
     Other,
@@ -19,7 +19,7 @@ pub enum Fault {
 impl Fault {
     fn error(self) -> CatalogError {
         match self {
-            Fault::NeedsBrowser => CatalogError::NeedsBrowser,
+            Fault::UnsupportedWebView => CatalogError::UnsupportedWebView,
             Fault::NeedsFlareSolverr => CatalogError::NeedsFlareSolverr,
             Fault::Http(c) => CatalogError::SourceHttp(c),
             Fault::Other => CatalogError::Graphql("boom".into()),

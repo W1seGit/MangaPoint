@@ -10,9 +10,18 @@ The native build has its own profile next to the original app's profile. On Linu
 
 Before exporting, the worker writes the selected chapters, grouping, destination and removable-drive identity to `export_job.json`. An interrupted export returns paused in Tasks. Resume checks a known drive again before writing. Removing one item preserves the other series. The conversion and download queues have independent pause controls.
 
+## Catalog engine
+
+Koma runs on loopback with a fresh password per launch and its WebUI disabled.
+The default [WASM Sources store](https://github.com/wasm-sources/extensions) supplies signed WebAssembly builds. The first APK installed from another store can cause Koma to download a Java runtime and compatibility bridge. Sources that need a WebView are unsupported.
+
+On upgrade, leave the previous installation in place. Koma reads `server-data/database.mv.db` with the existing H2 driver and Java runtime once and creates `server-data/database.turso.db`. MangaPoint leaves the original database, old binaries and any old Chromium files on disk. Your downloaded books, reading positions and queues stay in the same profile.
+
+Run `cargo run --locked -p catalog --example smoke -- /tmp/koma-check --engine-only` to verify provisioning, authentication and the real store without installing sources. Use an empty directory for a fresh check.
+
 ## Using this build
 
-On a fresh profile, setup walks through engine installation, optional sources and reader selection. Installation starts only when you click Install the engine. Expect a download of about 340 MB. Completed profiles automatically repair a missing engine on startup. Once installed, the engine starts in the background and local books stay available. If it exits, the supervisor allows three automatic restarts in ten minutes before offering a manual retry. Reopen setup with `cargo run --locked -p mangapoint-gpui -- --onboarding`.
+On a fresh profile, setup walks through engine installation, optional sources and reader selection. Installation starts only when you click Install the engine. The Koma Server download is about 26 MB. Completed profiles automatically repair a missing engine on startup. Once installed, the engine starts in the background and local books stay available. If it exits, the supervisor allows three automatic restarts in ten minutes before offering a manual retry. Reopen setup with `cargo run --locked -p mangapoint-gpui -- --onboarding`.
 
 - In Library, choose files or a folder, or drop them onto the library. Review titles, covers and chapters, combine books, then confirm the import. To add to an imported series, open it and choose Add pages. A matching chapter number starts out skipped. You can append, replace or keep both copies.
 - The reader scrolls through a chapter continuously. Use Page Up and Page Down for larger steps, Home and End for the chapter boundaries and the bracket keys to change chapters. Use + and − to zoom, 0 to reset, H to toggle controls, F11 for fullscreen and Escape to close a panel or go back. Settings → Preferences can save or load reading progress for imported books in the website’s `.mpstate` format.
@@ -120,7 +129,7 @@ Use `--devices` to edit linked dimensions, color, formats, transfer methods, and
 
 Use `--files` to compare the file chooser requests through a private session bus. This check needs `dbus-daemon` and Python with PyGObject (Gio and GLib). A test portal returns paths inside the temporary profile or cancels. It checks import, cover, folder and reading-state dialogs, including their titles, file filters, and initial folders. It reloads website progress from JSON and checks that saving preserves a book absent from the local library.
 
-Use `--settings` to cancel the browser prompt, enter custom speed limits, change mixing and image quality, scroll to Files and switch animation styles. It checks the saved values and rendered controls on restart.
+Use `--settings` to enter custom speed limits, change mixing and image quality, scroll to Files and switch animation styles. It checks the saved values and rendered controls on restart.
 
 Use `--updates` to run About against a temporary loopback server. This skips a release, finds it again with a manual check, rejects a corrupt file, retries, and checks the exact saved bytes. The test intercepts the file manager handoff and never launches an installer. Other walkthroughs disable update checks and notifications.
 

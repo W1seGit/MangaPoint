@@ -1,6 +1,5 @@
 //! First run: choose which sources to install.
 
-use super::ask_enable_browser;
 use mangapoint_ui::art::mascot::BrowsingScene;
 use super::widgets::{Chip, Icon, Loading};
 use crate::backend;
@@ -8,7 +7,7 @@ use crate::state::spawn_forever;
 use crate::state::{AppState, Page};
 use dioxus::prelude::*;
 use library::Choice;
-use sources::{Requires, SourceManager};
+use sources::SourceManager;
 
 /// The sources step is done: whatever was not answered counts as skipped.
 /// Going Back and Next again changes nothing the second time, so nothing is
@@ -50,7 +49,7 @@ pub fn Setup(#[props(default = false)] onboarding: bool) -> Element {
         match &*offers.peek() {
             Some(Some(list)) => list
                 .iter()
-                .filter(|o| o.default.requires == Requires::Nothing && o.available && !o.installed && o.choice != Some(Choice::Skip))
+                .filter(|o| o.available && !o.installed && o.choice != Some(Choice::Skip))
                 .map(|o| o.default.id)
                 .collect(),
             _ => Vec::new(),
@@ -89,7 +88,6 @@ pub fn Setup(#[props(default = false)] onboarding: bool) -> Element {
             .iter()
             .map(|o| {
                 let id = o.default.id;
-                let needs_browser = o.default.requires == Requires::Browser;
                 let installed = o.installed;
                 let skipped = o.choice == Some(Choice::Skip) && !installed;
                 rsx! {
@@ -97,7 +95,6 @@ pub fn Setup(#[props(default = false)] onboarding: bool) -> Element {
                         div { class: "src-main",
                             div { class: "row wrap",
                                 strong { class: "src-name", "{o.default.name}" }
-                                if needs_browser { Chip { text: "needs browser support", kind: Some("warn".to_string()) } }
                                 if installed { Chip { text: "installed", kind: Some("ok".to_string()) } }
                                 if skipped { Chip { text: "skipped" } }
                                 if !o.available { Chip { text: "not offered right now", kind: Some("bad".to_string()) } }
@@ -109,15 +106,10 @@ pub fn Setup(#[props(default = false)] onboarding: bool) -> Element {
                                 button {
                                     class: "btn primary small",
                                     onclick: move |_| {
-                                        let browser_off = !state.ui.settings.read().browser_support;
-                                        if needs_browser && browser_off {
-                                            ask_enable_browser(state, Some(id.to_string()));
-                                        } else {
-                                            spawn_forever(async move {
-                                                backend::install_default(state, id).await;
-                                                state.bump_sources();
-                                            });
-                                        }
+                                        spawn_forever(async move {
+                                            backend::install_default(state, id).await;
+                                            state.bump_sources();
+                                        });
                                     },
                                     Icon { name: "download", size: 15 }
                                     "Install"
@@ -145,8 +137,8 @@ pub fn Setup(#[props(default = false)] onboarding: bool) -> Element {
             }
             h1 { "Choose your sources" }
             p { class: "muted",
-                "Sources are the websites MangaPoint searches. Pick the ones you want; you can change this any time in Sources. "
-                "These all passed our full test (search, chapters and page images) when we last checked."
+                "Choose which websites MangaPoint searches. These third-party extensions come from the WASM Sources store. "
+                "Install only sources you trust. You can test or remove them any time in Settings."
             }
         }
         div { class: "setup-tools",

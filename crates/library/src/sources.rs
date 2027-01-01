@@ -16,8 +16,9 @@ pub enum Choice {
 pub struct SourceState {
     /// True once the first-run source questions were answered.
     pub onboarding_done: bool,
-    /// True once the default extension store was added to the server.
-    pub default_store_added: bool,
+    /// Kept distinct from the legacy `default_store_added` flag so an
+    /// upgraded profile can discover WASM packages for existing sources.
+    pub wasm_store_added: bool,
     /// Answers for the built-in list, keyed by the default's id (`en.mangapill`).
     pub choices: BTreeMap<String, Choice>,
     /// Extension stores the user added themselves.
@@ -39,6 +40,16 @@ impl SourceState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_catalog_gets_wasm_without_losing_decisions() {
+        let s: SourceState = serde_json::from_str(
+            r#"{"default_store_added":true,"choices":{"en.mangapill":"Skip"}}"#,
+        )
+        .unwrap();
+        assert!(!s.wasm_store_added);
+        assert_eq!(s.choices["en.mangapill"], Choice::Skip);
+    }
 
     #[test]
     fn unanswered_lists_only_missing_ids() {

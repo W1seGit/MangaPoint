@@ -1,55 +1,7 @@
 //! Settings rows for downloads and the local catalog runtime.
 use super::*;
-use catalog::browser;
 
 impl Point {
-    pub(crate) fn browser_confirmation(&self, cx: &Context<Self>) -> Div {
-        let enabled = self.settings.browser_support;
-        let (title, message, cancel, confirm, tone) = if enabled {
-            (
-                "Remove browser support?",
-                browser::REMOVE_WARNING,
-                "Keep it",
-                "Remove it",
-                Tone::Danger,
-            )
-        } else {
-            (
-                "Turn on browser support?",
-                browser::ENABLE_PROMPT,
-                "Not now",
-                "Turn on",
-                Tone::Primary,
-            )
-        };
-        let actions = modal_actions()
-            .child(modal_button(
-                cx,
-                "browser-cancel",
-                cancel,
-                Tone::Normal,
-                |s, _| s.manager.close(),
-            ))
-            .child(modal_button(
-                cx,
-                "browser-confirm",
-                confirm,
-                tone,
-                move |s, _| {
-                    if s.busy || matches!(s.boot, BootState::Starting { .. }) {
-                        return;
-                    }
-                    s.preferences.browser_size = None;
-                    s.preferences.measuring = None;
-                    s.settings.browser_support = !enabled;
-                    s.save_settings();
-                    s.enable_source_browser();
-                    s.refresh_search_sources();
-                },
-            ));
-        self.confirmation(cx, title, message, actions)
-    }
-
     fn step_limit(&mut self, i: usize, delta: f32) {
         let d = &mut self.settings.download;
         let (field, max) = if i == 0 {
@@ -100,41 +52,6 @@ impl Point {
                 cx.stop_propagation();
                 cx.notify()
             }))
-    }
-
-    fn browser_setting(&self, cx: &Context<Self>) -> Div {
-        let enabled = self.settings.browser_support;
-        if !browser::supported() {
-            return settings_row(
-                "Browser support",
-                Some("Not available on macOS."),
-                None,
-                div(),
-            );
-        }
-        let starting = matches!(self.boot, BootState::Starting { .. });
-        let (label, tip) = if enabled {
-            let size = self.preferences.browser_size.map_or_else(
-                || "On.".to_owned(),
-                |bytes| format!("On, using {} of disk space.", wording::human_bytes(bytes)),
-            );
-            ("Remove…", size)
-        } else {
-            ("Turn on…","A few sources need a real web browser. Turning this on downloads about 270 MB, once.".to_owned())
-        };
-        let control = modal_button(
-            cx,
-            "browser-support",
-            label,
-            if enabled { Tone::Danger } else { Tone::Normal },
-            |s, _| {
-                if !matches!(s.boot, BootState::Starting { .. }) {
-                    s.ask_browser()
-                }
-            },
-        )
-        .disabled_on(starting, BG);
-        settings_row("Browser support", Some(&tip), None, control)
     }
 
     fn speed_settings(&self, cx: &Context<Self>) -> Div {
@@ -306,8 +223,6 @@ impl Point {
                 None,
                 color.aria_label("Keep colors (uses more space)"),
             ))
-            .child(group("Browser", false))
-            .child(self.browser_setting(cx))
             .child(group("Library", false))
             .child(settings_row("Your library", None, Some(total), open))
     }

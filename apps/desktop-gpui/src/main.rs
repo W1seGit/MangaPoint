@@ -705,7 +705,6 @@ impl Point {
             matches!(self.page, Settings | Sources) && matches!(page, Settings | Sources);
         if page != Sources && (page != Settings || self.ui.section != 1) {
             self.manager.close();
-            self.setup.browser_prompt = None;
         }
         if page != Search {
             self.finder.dismiss();

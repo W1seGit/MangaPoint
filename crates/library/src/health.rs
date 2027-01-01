@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Verdict {
     Pass,
-    /// Works only with browser support turned on.
-    NeedsBrowser,
+    /// WebView extensions cannot run under Koma. Read old health records too.
+    #[serde(alias = "NeedsBrowser")]
+    UnsupportedWebView,
     /// Needs a FlareSolverr service for Cloudflare.
     NeedsFlareSolverr,
     #[default]
@@ -38,6 +39,18 @@ pub struct TestRecord {
 }
 
 impl TestRecord {
+    pub const WEBVIEW_MESSAGE: &'static str =
+        "This source requires a WebView, which Koma does not support. Choose another source.";
+
+    /// Old tests told readers to enable a setting that no longer exists.
+    pub fn summary(&self) -> &str {
+        if self.verdict == Verdict::UnsupportedWebView {
+            Self::WEBVIEW_MESSAGE
+        } else {
+            &self.message
+        }
+    }
+
     pub fn total_ms(&self) -> u64 {
         self.steps.iter().map(|s| s.ms).sum()
     }
@@ -62,7 +75,7 @@ pub struct SourceRecord {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HealthDb {
-    /// Keyed by Suwayomi source id.
+    /// Keyed by catalog source id.
     pub sources: BTreeMap<String, SourceRecord>,
 }
 
@@ -99,7 +112,7 @@ impl HealthDb {
         };
         if matches!(
             rec.history.last().map(|r| r.verdict),
-            Some(Verdict::NeedsBrowser | Verdict::NeedsFlareSolverr)
+            Some(Verdict::UnsupportedWebView | Verdict::NeedsFlareSolverr)
         ) {
             return 0.0;
         }
@@ -148,6 +161,14 @@ mod tests {
     }
 
     #[test]
+    fn legacy_browser_results_show_current_guidance() {
+        let old: TestRecord = serde_json::from_str(
+            r#"{"verdict":"NeedsBrowser","message":"Turn it on in Settings."}"#,
+        ).unwrap();
+        assert_eq!(old.summary(), TestRecord::WEBVIEW_MESSAGE);
+    }
+
+    #[test]
     fn unknown_sources_are_neutral() {
         assert_eq!(HealthDb::default().score("x"), 0.5);
     }
@@ -164,14 +185,14 @@ mod tests {
     }
 
     #[test]
-    fn sources_needing_browser_or_flaresolverr_score_zero() {
+    fn unsupported_webview_or_flaresolverr_sources_score_zero() {
         let mut db = HealthDb::default();
         db.record_test("a", "A", rec(Verdict::Pass, 1));
-        db.record_test("a", "A", rec(Verdict::NeedsBrowser, 1));
+        db.record_test("a", "A", rec(Verdict::UnsupportedWebView, 1));
         assert_eq!(db.score("a"), 0.0);
         db.record_test("b", "B", rec(Verdict::NeedsFlareSolverr, 1));
         assert_eq!(db.score("b"), 0.0);
-        // Fixing it (browser turned on) and retesting recovers the score.
+        // A passing test after an extension update recovers the score.
         db.record_test("a", "A", rec(Verdict::Pass, 1));
         assert!(db.score("a") > 0.0);
     }

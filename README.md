@@ -257,11 +257,12 @@ On 1.0.1 or earlier, which cannot check for updates, update once by hand: see
 The first start walks you through three steps:
 
 1. **Engine.** MangaPoint finds manga through the open-source
-   [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) server. Press Install
-   and it downloads a pinned, checksum-verified copy with its own Java into
-   MangaPoint's data folder. Nothing is installed system-wide.
-2. **Sources.** Pick the sources to search. The recommended ones can be installed
-   with one button.
+   [Koma Server](https://github.com/koma-reader/koma-server). Install downloads a
+   pinned, checksum-verified binary (about 26 MB) into MangaPoint's data folder.
+2. **Sources.** Choose which third-party extensions you trust. The recommended
+   sources come from the signed [WASM Sources store](https://github.com/wasm-sources/extensions)
+   and run without Java. Installing APKs from other stores can download a
+   Java runtime and compatibility bridge. Koma cannot use WebView sources.
 3. **Reader.** Search for your reader or type a name and a screen size.
 
 ### Use it
@@ -366,7 +367,7 @@ through the app with real mouse events.
 ## How it works
 
 ```
- Search ─► Suwayomi (local server, loopback only) ─► sources
+ Search ─► Koma (local server, loopback only) ─► sources
               │
  Download queue ──► page files on disk ──► converter ──► XTC / XTCH / EPUB / CBZ ──► folder · USB · Wi-Fi
 ```
@@ -382,7 +383,7 @@ through the app with real mouse events.
 | `crates/pipeline` | Downloads, conversion and export targets |
 | `crates/web-engine` | The website's import and export engine (WebAssembly) |
 | `crates/device-profiles` | The catalog of readers |
-| `crates/catalog` | Installs and talks to the Suwayomi server |
+| `crates/catalog` | Installs and talks to Koma Server |
 | `crates/sources` | Source and extension management, health checks |
 | `crates/search` | Fan-out search, grouping, ranking, chapter merging |
 | `crates/library` | Settings, library, presets and exports on disk |
@@ -419,8 +420,8 @@ in the [changelog](CHANGELOG.md).
 ## Responsible use
 
 MangaPoint is a tool for reading content on your own devices. It does not host
-or provide any manga. Sources are third-party extensions made for Suwayomi;
-what they offer, and whether you may download it, depends on the source and your
+or provide any manga. Sources are third-party extensions.
+What they offer, and whether you may download it, depends on the source and your
 country's law. You are responsible for how you use it. Please support the
 creators and licensed releases where you can.
 
@@ -430,7 +431,9 @@ which devices it works with.
 
 ## Acknowledgements
 
-- [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) and the
+- [Koma Server](https://github.com/koma-reader/koma-server),
+  [WASM Sources](https://github.com/wasm-sources/extensions),
+  [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) and the
   Mihon/Tachiyomi extension community, which make the sources possible.
 - [CrossPoint](https://github.com/crosspoint-reader/crosspoint-reader), the
   open firmware for the Xteink readers.

@@ -26,7 +26,7 @@ fn global_gate() -> Arc<Semaphore> {
 /// Why a source gave no results, in terms the UI can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailKind {
-    NeedsBrowser,
+    UnsupportedWebView,
     NeedsFlareSolverr,
     Timeout,
     Other,
@@ -117,7 +117,7 @@ pub(crate) fn search_stream_gated<'a, C: Catalog>(
 
 fn fail_kind(err: &CatalogError) -> FailKind {
     match err {
-        CatalogError::NeedsBrowser => FailKind::NeedsBrowser,
+        CatalogError::UnsupportedWebView => FailKind::UnsupportedWebView,
         CatalogError::NeedsFlareSolverr => FailKind::NeedsFlareSolverr,
         _ => FailKind::Other,
     }
@@ -178,7 +178,7 @@ pub fn record_health(health: &mut HealthDb, event: &SearchEvent) {
         SearchEvent::Failed {
             source, kind, ms, ..
         } => {
-            if !matches!(kind, FailKind::NeedsBrowser | FailKind::NeedsFlareSolverr) {
+            if !matches!(kind, FailKind::UnsupportedWebView | FailKind::NeedsFlareSolverr) {
                 health.record_use(&source.id, false, *ms);
             }
         }
@@ -312,7 +312,7 @@ mod tests {
     async fn one_failing_source_does_not_stop_the_others() {
         let c = catalog();
         c.fail_source("b", Fault::Http(500));
-        c.fail_source("c", Fault::NeedsBrowser);
+        c.fail_source("c", Fault::UnsupportedWebView);
         let (state, _) = run(&c, &["a", "b", "c"]).await;
         assert!(state.is_finished());
         assert_eq!(state.candidates().len(), 2); // only source a answered
@@ -322,7 +322,7 @@ mod tests {
             .map(|(s, k)| (s.id.as_str(), *k))
             .collect();
         assert!(kinds.contains(&("b", FailKind::Other)));
-        assert!(kinds.contains(&("c", FailKind::NeedsBrowser)));
+        assert!(kinds.contains(&("c", FailKind::UnsupportedWebView)));
     }
 
     #[tokio::test]

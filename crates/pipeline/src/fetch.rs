@@ -221,7 +221,7 @@ mod tests {
         assert!(is_retryable(&CatalogError::SourceHttp(429)));
         assert!(!is_retryable(&CatalogError::SourceHttp(404)));
         assert!(!is_retryable(&CatalogError::SourceHttp(403)));
-        assert!(!is_retryable(&CatalogError::NeedsBrowser));
+        assert!(!is_retryable(&CatalogError::UnsupportedWebView));
         assert!(!is_retryable(&CatalogError::NeedsFlareSolverr));
     }
 

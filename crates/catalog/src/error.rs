@@ -28,16 +28,16 @@ pub enum CatalogError {
     UnsupportedPlatform(String),
     #[error("could not unpack the download: {0}")]
     Archive(String),
-    #[error("the Suwayomi install is incomplete: {0}")]
+    #[error("the Koma install is incomplete: {0}")]
     BadInstall(String),
     #[error("the server did not become ready within {0:?}")]
     StartTimeout(Duration),
     #[error("the server stopped during start-up ({0}); see the log at {1}")]
     ServerExited(String, String),
 
-    /// The source needs the built-in browser (Chromium), which is turned off.
-    #[error("this source needs browser support, which is turned off")]
-    NeedsBrowser,
+    /// Koma cannot run extensions that need a WebView.
+    #[error("this source requires a WebView and is incompatible with Koma")]
+    UnsupportedWebView,
     /// The source is behind a Cloudflare challenge that needs FlareSolverr.
     #[error("this source is protected by Cloudflare and needs a FlareSolverr service")]
     NeedsFlareSolverr,
@@ -63,11 +63,11 @@ impl From<reqwest::Error> for CatalogError {
 
 pub type Result<T> = std::result::Result<T, CatalogError>;
 
-/// Turn a GraphQL error message from Suwayomi into a specific error the UI
+/// Turn a GraphQL error message from Koma into a specific error the UI
 /// can act on. The messages are the ones observed from the real server.
 pub fn classify_graphql_error(message: &str) -> CatalogError {
     if message.contains("WebView") || message.contains("CEF is disabled") {
-        return CatalogError::NeedsBrowser;
+        return CatalogError::UnsupportedWebView;
     }
     if message.contains("Cloudflare bypass") {
         return CatalogError::NeedsFlareSolverr;
@@ -91,14 +91,14 @@ mod tests {
             classify_graphql_error(
                 "Exception while fetching data (/fetchChapterPages) : Open chapter in WebView, then try again (token not found)."
             ),
-            CatalogError::NeedsBrowser
+            CatalogError::UnsupportedWebView
         ));
         // Seen from Comikey when the embedded browser is switched off.
         assert!(matches!(
             classify_graphql_error(
                 "Exception while fetching data (/fetchChapterPages) : CEF is disabled"
             ),
-            CatalogError::NeedsBrowser
+            CatalogError::UnsupportedWebView
         ));
         assert!(matches!(
             classify_graphql_error(
