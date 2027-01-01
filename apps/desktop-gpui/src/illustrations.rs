@@ -15,17 +15,68 @@ use drawing as mascot;
 #[path = "../../../crates/ui/src/art/placeholder.rs"]
 mod placeholder;
 
+fn placeholder_svg(nod: bool, blink: bool) -> String {
+    let mut art = placeholder::svg()
+        .replacen("<svg ", r#"<svg width="320" height="480" "#, 1)
+        .replace(
+            if blink {
+                r#"class="look-open""#
+            } else {
+                r#"class="look-blink""#
+            },
+            r#"opacity="0""#,
+        );
+    if nod {
+        art = art.replace(r#"class="m-head""#, r#"transform="translate(0 1)""#);
+    }
+    art
+}
+
 /// A shared GPU image, including while a remote poster is still in flight.
 pub fn placeholder() -> Img {
     static ART: OnceLock<Arc<Image>> = OnceLock::new();
     let art = ART.get_or_init(|| {
-        let svg = placeholder::svg()
-            .replacen("<svg ", r#"<svg width="320" height="480" "#, 1)
-            .replace(r#"class="look-blink""#, r#"opacity="0""#);
-        Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+        Arc::new(Image::from_bytes(
+            ImageFormat::Svg,
+            placeholder_svg(false, false).into_bytes(),
+        ))
     });
     img(art.clone()).size_full().object_fit(ObjectFit::Cover)
 }
+
+/// Cache at most four discrete poses. The asset worker parses each SVG
+/// once while the same texture is reused by every visible poster.
+pub struct PosterSprite;
+
+impl Asset for PosterSprite {
+    type Source = (bool, bool);
+    type Output = Arc<RenderImage>;
+    fn load(
+        (nod, blink): Self::Source,
+        cx: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        let renderer = cx.svg_renderer();
+        async move {
+            renderer
+                .render_single_frame(placeholder_svg(nod, blink).as_bytes(), 1.)
+                .expect("bundled poster illustration")
+        }
+    }
+}
+
+pub fn poster_frame(ms: u64) -> ((bool, bool), u64) {
+    let eyes = ms % 7000;
+    let next = match eyes {
+        0..6441 => 6441,
+        6441..6721 => 6721,
+        _ => 13441,
+    };
+    (
+        (ms % 6000 >= 3000, (6441..6721).contains(&eyes)),
+        (3000 - ms % 3000).min(next - eyes),
+    )
+}
+
 pub fn cover(source: impl Into<ImageSource>) -> Img {
     img(source)
         .object_fit(ObjectFit::Cover)
@@ -438,4 +489,23 @@ pub fn parcel(ms: u64) -> Div {
                     linear_color_stop(rgba(scene::SUB << 8), 1.),
                 )),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::poster_frame;
+
+    #[test]
+    fn missing_cover_wakes_only_at_an_eye_or_head_change() {
+        let mut at = 0;
+        for expected in [3000, 6000, 6441, 6721, 9000, 12000, 13441, 13721, 15000] {
+            let (pose, delay) = poster_frame(at);
+            assert_eq!(at + delay, expected);
+            assert_eq!(poster_frame(expected - 1), (pose, 1));
+            assert_ne!(poster_frame(expected).0, pose);
+            at = expected;
+        }
+        assert_eq!(poster_frame(6441).0, (false, true));
+        assert_eq!(poster_frame(6721).0, (false, false));
+    }
 }

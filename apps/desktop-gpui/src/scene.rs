@@ -273,6 +273,10 @@ pub fn table_filter(
         })
 }
 
+pub fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| gpui_component::tooltip::Tooltip::new(text).build(window, cx)
+}
+
 pub fn field_help(name: &'static str, tip: impl Into<SharedString>) -> Stateful<Div> {
     let tip = tip.into();
     div()
@@ -384,6 +388,8 @@ impl Point {
                     .is_some_and(|rows| rows.is_empty()))
         {
             Some(3000 - ms % 3000)
+        } else if self.page == Library && self.shelf.missing_cover() {
+            Some(illustrations::poster_frame(ms).1)
         } else if self.page == Search && self.finder.submitted.is_empty() {
             Some(if ms < 3000 {
                 3000 - ms

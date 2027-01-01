@@ -65,6 +65,7 @@ python3 apps/desktop-gpui/headless.py --dock
 python3 apps/desktop-gpui/headless.py --catalog
 python3 apps/desktop-gpui/headless.py --keyboard
 python3 apps/desktop-gpui/headless.py --filters
+python3 apps/desktop-gpui/headless.py --library
 python3 apps/desktop-gpui/headless.py --chapters
 python3 apps/desktop-gpui/headless.py --workflow
 python3 apps/desktop-gpui/headless.py --planner
@@ -91,6 +92,8 @@ Use `--dock` to compare both apps at 100% and 150% display scale. It captures al
 Use `--keyboard` to search by typing after launch, open and close Filters, traverse the dock with Shift+Tab, open Library with Space and return with `/`. It checks the visible focus outlines and verifies that Ctrl+K selects the existing query before typing a replacement. In a series it measures the chapter outlines after moving between the first and last rows and checks Space selection and Escape navigation.
 
 Use `--filters` to scroll the filters before searching, narrow and clear the results, dismiss the source panel over a poster, then change and save the enabled sources. The fixture checks the query and the source IDs it receives, including a rerun while the search box holds an unsubmitted draft.
+
+Use `--library` to measure poster lift and press, inspect the menu and information sheet, and filter a mixed selection. It cancels and confirms removal in two temporary libraries, verifies the downloaded files and cached cover are gone, and checks every imported page and the cover again after restart.
 
 Use `--chapters` to hold a slow chapter request open and exercise empty filters, invalid ranges, gaps, a missing source and the offline list. Both apps use a disposable saved series. The check also cancels deletion and verifies the chapter keys and file sizes on disk.
 

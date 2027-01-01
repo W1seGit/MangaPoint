@@ -71,6 +71,10 @@ pub fn field(id: &'static str, label: impl Into<SharedString>, open: bool) -> St
     );
     row()
         .id(id)
+        .role(Role::ComboBox)
+        .aria_expanded(open)
+        .tab_index(0)
+        .focus_visible(button::focus_outline)
         .debug_selector(move || id.into())
         .w_full()
         .h(px(45.))
@@ -110,6 +114,8 @@ pub fn option(
 ) -> Stateful<Div> {
     row()
         .id(id)
+        .role(Role::ListBoxOption)
+        .aria_selected(selected)
         .flex_none()
         .h(px(25.))
         .px(px(4.))

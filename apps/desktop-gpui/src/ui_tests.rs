@@ -6249,3 +6249,54 @@ fn pressing_the_tallest_result_keeps_the_row_height(cx: &mut TestAppContext) {
         advance_frame(cx, 525);
     }
 }
+
+#[gpui::test]
+fn keyboard_library_can_select_and_inspect_an_unhovered_poster(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.go(Page::Library);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "library-filter");
+    press_keys(cx, "tab enter");
+    assert!(
+        cx.debug_bounds("library-Recently added").is_some(),
+        "sort field must receive focus after the filter"
+    );
+    press_keys(cx, "home down enter");
+    assert!(cx.debug_bounds("library-sort-title").is_some());
+    assert!(
+        cx.debug_bounds("library-Recently added").is_none(),
+        "Enter reopened the popup"
+    );
+    press_keys(cx, "tab space");
+    assert!(
+        cx.debug_bounds("library-actions").is_some(),
+        "checking a poster must not depend on the mouse"
+    );
+    press_keys(cx, "space");
+    assert!(cx.debug_bounds("library-actions").is_none());
+    press_keys(cx, "tab enter");
+    assert!(cx.debug_bounds("library-Information").is_some());
+    press_keys(cx, "tab tab enter");
+    assert!(
+        cx.debug_bounds("shelf-done").is_some(),
+        "information should open from the poster's menu"
+    );
+    press_keys(cx, "tab enter");
+    assert!(cx.debug_bounds("shelf-done").is_none());
+    press_keys(cx, "enter");
+    assert!(
+        cx.debug_bounds("library-Information").is_some(),
+        "closing Information restores focus to More"
+    );
+    press_keys(cx, "escape");
+    assert!(cx.debug_bounds("library-Information").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Library);
+}

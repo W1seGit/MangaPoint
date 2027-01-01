@@ -1,5 +1,6 @@
 use super::*;
 use scene::*;
+use shelf::{Tip, poster_tip};
 impl Point {
     fn library(&self, width: f32, cx: &Context<Self>) -> Div {
         let content = col().gap(px(8.)).child(self.library_header(cx));
@@ -131,6 +132,7 @@ impl Point {
         let exported = self.shelf.exported(&id).min(b.chapters.len());
         let count = b.chapters.len();
         let resume = reading_progress::read_button(b, read);
+        let reading = resume.is_some();
         let action = resume
             .as_ref()
             .map_or_else(|| "Download".to_owned(), |b| b.label.clone());
@@ -140,6 +142,12 @@ impl Point {
         let counter = |icon: &'static [u8], value: String, light: bool| {
             let (bg, fg) = if light { (INK, THIRD) } else { (SUB, INK) };
             row()
+                .id(if light { "exported" } else { "downloaded" })
+                .tooltip(tip(if light {
+                    "Chapters exported"
+                } else {
+                    "Chapters downloaded"
+                }))
                 .gap(px(6. * scale))
                 .justify_center()
                 .flex_1()
@@ -205,6 +213,8 @@ impl Point {
             )
             .child(
                 div()
+                    .id("art")
+                    .tooltip(poster_tip(cx, i, Tip::Open))
                     .w_full()
                     .relative()
                     .h(px(height))
@@ -212,7 +222,12 @@ impl Point {
                     .rounded_t(px(25. * scale))
                     .bg(rgb(SUB))
                     .child(card::Cover {
-                        path: files.cover_path(&id),
+                        path: b
+                            .info
+                            .as_ref()
+                            .filter(|info| info.has_cover)
+                            .map(|_| files.cover_path(&id)),
+                        ms: self.sprite_time(),
                         zoom: motion.zoom,
                         radius: 25. * scale,
                     })
@@ -241,6 +256,8 @@ impl Point {
                     .gap(px(10. * scale))
                     .child(
                         div()
+                            .id("title")
+                            .tooltip(poster_tip(cx, i, Tip::Title))
                             .truncate()
                             .text_center()
                             .text_color(rgb(INK))
@@ -265,6 +282,16 @@ impl Point {
                                 }
                             })
                             .effect(button::Effect::Poster)
+                            .aria_label(if reading {
+                                format!("{} {}", action, b.title)
+                            } else {
+                                format!("Download chapters of {}", b.title)
+                            })
+                            .tooltip(poster_tip(
+                                cx,
+                                i,
+                                if reading { Tip::Read } else { Tip::Download },
+                            ))
                             .debug_selector(move || format!("poster-action-{i}"))
                             .font_weight(FontWeight::MEDIUM)
                             .h(px(38. * scale))
@@ -477,6 +504,7 @@ impl Point {
         }
         if self.page == Library {
             self.project_library(cx);
+            self.shelf.focus_menu(&self.dialogs, cx);
             self.shelf.advance(window);
         }
         self.tick(window);

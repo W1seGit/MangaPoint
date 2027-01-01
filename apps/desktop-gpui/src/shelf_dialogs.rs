@@ -4,6 +4,11 @@ impl Point {
     fn info_sheet(&self, book: &service::Book, cx: &Context<Self>) -> Div {
         let close = row()
             .id("shelf-done")
+            .role(Role::Button)
+            .aria_label("Close")
+            .tooltip(tip("Close"))
+            .tab_index(0)
+            .focus_visible(button::focus_outline)
             .debug_selector(|| "shelf-done".into())
             .cursor_pointer()
             .justify_center()
@@ -172,9 +177,13 @@ impl Point {
             format!("Remove {title} from your library?")
         };
         let detail = if downloads {
-            let stay = if bulk { "stay" } else { "stays" };
+            let (stay, object) = if bulk {
+                ("stay", "them")
+            } else {
+                ("stays", "it")
+            };
             format!(
-                "The downloaded chapters ({size}) will be deleted from this computer. The series {stay} in your library, so you can download them again later. Files you already exported are kept."
+                "The downloaded chapters ({size}) will be deleted from this computer. The series {stay} in your library, so you can download {object} again later. Files you already exported are kept."
             )
         } else if bulk {
             if count == 0 {

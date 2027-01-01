@@ -1,6 +1,7 @@
 //! Library presentation and selection. The grid projection changes when data
 //! or filters do, not on each animation frame or scroll event.
 use super::*;
+use gpui_component::FocusTrapElement;
 use illustrations::icon;
 use scene::*;
 use std::collections::{HashMap, HashSet};
@@ -37,6 +38,7 @@ struct LibraryStats {
     counts: HashMap<String, usize>,
     exported: HashSet<String>,
     empty: bool,
+    missing_cover: bool,
     summary: SharedString,
 }
 impl LibraryStats {
@@ -57,8 +59,10 @@ impl LibraryStats {
         let mut total = 0;
         let mut downloaded = 0;
         let mut saved = 0;
+        let mut missing_cover = false;
         for book in db.series.iter().filter(|b| !b.is_sample()) {
             total += book.bytes();
+            missing_cover |= !book.info.as_ref().is_some_and(|i| i.has_cover);
             if book.chapters.is_empty() {
                 saved += 1
             } else {
@@ -81,6 +85,7 @@ impl LibraryStats {
             counts,
             exported,
             empty: downloaded + saved == 0,
+            missing_cover,
             summary: summary.into(),
         }
     }
@@ -97,6 +102,7 @@ pub struct Shelf {
     view: LibraryView,
     sort: LibrarySort,
     menu: Option<Menu>,
+    menu_scope: Option<FocusHandle>,
     dialog: Option<Dialog>,
     pub selected: BTreeSet<String>,
     chosen: Option<Arc<Selection>>,
@@ -119,6 +125,7 @@ impl Shelf {
     pub fn reset(&mut self) {
         self.invalidate();
         self.menu = None;
+        self.menu_scope = None;
         self.dialog = None;
         self.selected.clear()
     }
@@ -130,6 +137,9 @@ impl Shelf {
         self.reflow = None;
         self.indices = None;
         self.chosen = None;
+    }
+    pub fn missing_cover(&self) -> bool {
+        self.stats.as_ref().is_some_and(|s| s.missing_cover)
     }
     pub fn empty(&self) -> bool {
         self.stats.as_ref().is_none_or(|stats| stats.empty)
@@ -169,6 +179,15 @@ impl Shelf {
         self.chosen = None;
         self.selected.clear();
         true
+    }
+    // Virtual poster rows are built after Point's render pass. Register the
+    // menu before the dialog stack is synchronized so Tab stays inside it.
+    pub fn focus_menu(&mut self, layers: &crate::dialogs::FocusLayers, cx: &App) {
+        self.menu_scope = matches!(
+            self.menu,
+            Some(Menu::Book(_) | Menu::Selection | Menu::Import)
+        )
+        .then(|| layers.mount(cx).1);
     }
     pub fn menu_open(&self, id: &str) -> bool {
         matches!(&self.menu,Some(Menu::Book(open)) if open==id)
@@ -216,6 +235,82 @@ mod actions;
 #[path = "shelf_dialogs.rs"]
 mod dialogs;
 
+/// Compute chapter sizes and metadata only if the title is hovered.
+fn title_tip(book: &service::Book, exported: bool) -> String {
+    let count = book.chapters.len();
+    let have = if let Some(total) = book.chapter_total.filter(|&n| n >= count) {
+        format!("{count} of {total}")
+    } else {
+        count.to_string()
+    };
+    let stored = if count == 0 {
+        "-".to_owned()
+    } else {
+        wording::human_bytes(book.bytes())
+    };
+    let mut text = format!("{} · {have} chapters · {stored}", book.title);
+    if let Some(info) = &book.info {
+        for part in std::iter::once(&info.status)
+            .filter(|s| !s.is_empty())
+            .chain(info.genres.iter().take(2))
+        {
+            text.push_str(" · ");
+            text.push_str(part);
+        }
+    }
+    text.push_str(if book.is_imported() {
+        " · Imported"
+    } else if count > 0 {
+        " · Downloaded"
+    } else {
+        " · Saved for later"
+    });
+    if exported {
+        text.push_str(" · Exported");
+    }
+    text
+}
+
+#[derive(Clone, Copy)]
+pub enum Tip {
+    Open,
+    Title,
+    Read,
+    Download,
+}
+
+pub fn poster_tip(
+    cx: &Context<Point>,
+    i: usize,
+    what: Tip,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
+    let point = cx.weak_entity();
+    move |window, cx| {
+        let tip = point
+            .upgrade()
+            .and_then(|point| {
+                let p = point.read(cx);
+                let book = p.db.series.get(i)?;
+                Some(match what {
+                    Tip::Open => format!("Open {}", book.title),
+                    Tip::Title => title_tip(
+                        book,
+                        p.shelf
+                            .stats
+                            .as_ref()
+                            .is_some_and(|s| s.exported.contains(&book.id)),
+                    ),
+                    Tip::Read => format!("Read {} in MangaPoint", book.title),
+                    Tip::Download => format!("Choose chapters of {} to download", book.title),
+                })
+            })
+            .unwrap_or_default();
+        gpui_component::tooltip::Tooltip::new(tip)
+            .max_w((window.viewport_size().width - px(32.)).min(px(640.)))
+            .build(window, cx)
+    }
+}
+
 impl Point {
     fn library_popup(
         &self,
@@ -233,6 +328,17 @@ impl Point {
                 cx.stop_propagation();
                 cx.notify();
             }));
+        let menu = div().relative().child(
+            menu.tab_group()
+                .focus_trap(
+                    "library-menu",
+                    self.shelf
+                        .menu_scope
+                        .as_ref()
+                        .expect("mounted library menu"),
+                )
+                .role(Role::Menu),
+        );
         let anchor = if up {
             Anchor::BottomRight
         } else {
@@ -262,6 +368,10 @@ fn item(
 ) -> Stateful<Div> {
     row()
         .id(name)
+        .role(Role::MenuItem)
+        .aria_label(name)
+        .tab_index(0)
+        .focus_visible(button::focus_outline)
         .debug_selector(move || format!("library-{name}"))
         .w_full()
         .min_h(px(35.))
@@ -393,6 +503,7 @@ impl Point {
                 s.shelf.menu = Some(Menu::Import)
             })
             .debug_selector(|| "import-library".into())
+            .tooltip(tip("Bring in comics, books and pictures you already have"))
             .px(px(18.))
             .h(px(38.))
             .text_size(px(13.775))
@@ -466,6 +577,7 @@ impl Point {
         let open = matches!(self.shelf.menu, Some(Menu::Sort(_)));
         let current = self.shelf.sort;
         let field = select::field("library-sort", current.label(), open)
+            .aria_label("Sort")
             .w(px(161.))
             .on_click(cx.listener(move |s, _, _, cx| {
                 let i = LibrarySort::ALL
@@ -627,6 +739,8 @@ impl Point {
         if self.queue.series_has_work(&b.id) {
             controls = controls.child(
                 row()
+                    .id(("queued", i))
+                    .tooltip(tip("Downloading"))
                     .absolute()
                     .right(px(10.))
                     .top(px(10.))
@@ -654,54 +768,105 @@ impl Point {
                     }]),
             );
         }
-        if motion.check > 0. || motion.hovered() || self.shelf.selecting() {
-            controls = controls.child(
-                row()
-                    .id(("check", i))
-                    .debug_selector(move || format!("check-{i}"))
-                    .absolute()
-                    .top(px(8. * scale))
-                    .left(px(8. * scale))
-                    .opacity(motion.check)
-                    .size(px(32. * scale))
-                    .justify_center()
-                    .rounded(px(10.))
-                    .border_2()
-                    .border_color(rgb(INK))
-                    .bg(rgba(0x161210bb))
-                    .when(checked, |r| r.bg(rgb(INK)).child(icon("check", DARK, 14.)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.shelf.toggle(&id);
-                        cx.notify()
-                    })),
-            )
-        }
-        if motion.more > 0. || motion.hovered() || open {
-            controls = controls.child(
-                row()
-                    .id(("more", i))
-                    .debug_selector(move || format!("more-{i}"))
-                    .absolute()
-                    .top(px(8. * scale))
-                    .right(px(8. * scale))
-                    .opacity(motion.more)
-                    .size(px(32. * scale))
-                    .justify_center()
-                    .rounded_full()
-                    .bg(rgba(if open { 0x161210ff } else { 0x161210cc }))
-                    .hover(|r| r.bg(rgb(DARK)))
-                    .child(icon("ellipsis", INK, 16.))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.shelf.menu = Some(Menu::Book(more.clone()));
-                        cx.notify()
-                    })),
-            )
-        }
+        // The original poster controls are tabbable even before the pointer
+        // enters the cover. Reveal them on keyboard focus too.
+        controls = controls.child(
+            row()
+                .id(("check", i))
+                .role(Role::CheckBox)
+                .aria_label(if checked { "Deselect" } else { "Select" })
+                .tooltip(tip(if checked { "Deselect" } else { "Select" }))
+                .aria_toggled(checked.into())
+                .tab_index(0)
+                .focus_visible(|el| button::focus_outline(el).opacity(1.))
+                .when(
+                    motion.check > 0. || motion.hovered() || self.shelf.selecting(),
+                    |el| el.debug_selector(move || format!("check-{i}")),
+                )
+                .absolute()
+                .top(px(8. * scale))
+                .left(px(8. * scale))
+                .opacity(motion.check)
+                .size(px(32. * scale))
+                .justify_center()
+                .rounded(px(10.))
+                .border_2()
+                .border_color(rgb(INK))
+                .bg(rgba(0x161210bb))
+                .when(checked, |r| r.bg(rgb(INK)).child(icon("check", DARK, 14.)))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.shelf.toggle(&id);
+                    cx.notify()
+                })),
+        );
+        controls = controls.child(
+            row()
+                .id(("more", i))
+                .role(Role::Button)
+                .aria_label(format!("More actions for {}", b.title))
+                .aria_expanded(open)
+                .tooltip(tip("More actions"))
+                .tab_index(0)
+                .focus_visible(|el| button::focus_outline(el).opacity(1.))
+                .debug_selector(move || format!("more-{i}"))
+                .absolute()
+                .top(px(8. * scale))
+                .right(px(8. * scale))
+                .opacity(motion.more)
+                .size(px(32. * scale))
+                .justify_center()
+                .rounded_full()
+                .bg(rgba(if open { 0x161210ff } else { 0x161210cc }))
+                .hover(|r| r.bg(rgb(DARK)))
+                .child(icon("ellipsis", INK, 16.))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.shelf.menu = Some(Menu::Book(more.clone()));
+                    cx.notify()
+                })),
+        );
         if open {
             controls = controls.child(self.card_menu(b, width, cx))
         }
         controls
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{service, title_tip};
+
+    #[test]
+    fn poster_title_has_storage_context_even_for_saved_and_imported_books() {
+        let mut book = service::Book {
+            title: "Sky Garden".into(),
+            chapter_total: Some(12),
+            info: Some(library::SeriesInfo {
+                status: "Ongoing".into(),
+                genres: vec!["Fantasy".into(), "Drama".into(), "Adventure".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            title_tip(&book, false),
+            "Sky Garden · 0 of 12 chapters · - · Ongoing · Fantasy · Drama · Saved for later"
+        );
+        book.chapters.push(library::DownloadedChapter {
+            bytes: 450,
+            ..Default::default()
+        });
+        assert_eq!(
+            title_tip(&book, true),
+            "Sky Garden · 1 of 12 chapters · 450 bytes · Ongoing · Fantasy · Drama · Downloaded · Exported"
+        );
+        book.info = None;
+        book.chapter_total = Some(0);
+        book.imported = Some(Default::default());
+        assert_eq!(
+            title_tip(&book, false),
+            "Sky Garden · 1 chapters · 450 bytes · Imported"
+        );
     }
 }

@@ -24,7 +24,7 @@ impl FocusLayers {
         self.visible.get() > 0
     }
 
-    fn mount(&self, cx: &App) -> (usize, FocusHandle) {
+    pub fn mount(&self, cx: &App) -> (usize, FocusHandle) {
         let i = self.visible.get();
         self.visible.set(i + 1);
         let mut scopes = self.scopes.borrow_mut();

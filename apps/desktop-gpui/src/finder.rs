@@ -632,6 +632,11 @@ impl Point {
             }
         })
         .effect(button::Effect::Save { saved: in_library })
+        .tooltip(tip(if in_library {
+            "It is in your library"
+        } else {
+            "Keep it in your library without opening it"
+        }))
         .debug_selector(move || format!("save-result-{i}"))
         .w_full()
         .px_0()
@@ -658,6 +663,10 @@ impl Point {
         });
         let card = col()
             .id(("result", i))
+            .role(Role::Button)
+            .aria_label(hit.title.clone())
+            .tab_index(0)
+            .focus_visible(button::focus_outline)
             .debug_selector(move || format!("result-{i}"))
             .gap_0()
             .w(px(width * scale))

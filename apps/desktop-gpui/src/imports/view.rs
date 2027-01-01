@@ -159,8 +159,7 @@ fn placement(
         }
     };
     let field = select::field("import-place", PLACEMENTS[value], selected.is_some()).on_click(
-        cx.listener(move |s, _, w, cx| {
-            w.focus(&s.page_focus, cx);
+        cx.listener(move |s, _, _, cx| {
             s.review.choice = Some(Choice {
                 book: id,
                 chapter: i,

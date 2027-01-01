@@ -997,7 +997,7 @@ def devices_walk(name, profile, click, type_keys, capture, env):
     return before
 
 
-def dock_walk(name, click, capture, env, address, tool, scale):
+def dock_walk(name, click, capture, env, hold, scale):
     """Exercise real pointer states, including the pressed frame before release."""
     def strip():
         # Even logical dimensions also give integral bounds at 150%.
@@ -1059,19 +1059,12 @@ def dock_walk(name, click, capture, env, address, tool, scale):
         measurements[page + "-idle"] = idle
         measurements[page + "-hover"] = hovered
         if page == "Library":
-            with socket.socket(socket.AF_UNIX) as client:
-                client.connect(str(address))
-                with running([tool, str(x), "863", "hold"], stdin=client, env=env,
-                             stdout=sp.PIPE) as press:
-                    if not select.select([press.stdout], [], [], 4)[0] or press.stdout.readline() != b"pressed\n":
-                        raise RuntimeError("No press from the private pointer")
-                    pressed = icon(x)
-                    capture("dock-pressed")
-                    if max(pressed[:2]) >= max(hovered[:2]) or pressed[3] <= hovered[3]:
-                        raise RuntimeError(f"{name} did not contract the pressed icon")
-                    measurements["Library-pressed"] = pressed
-                    if press.wait(timeout=4) != 0:
-                        raise RuntimeError("Private press failed")
+            with hold(x, 863):
+                pressed = icon(x)
+                capture("dock-pressed")
+                if max(pressed[:2]) >= max(hovered[:2]) or pressed[3] <= hovered[3]:
+                    raise RuntimeError(f"{name} did not contract the pressed icon")
+                measurements["Library-pressed"] = pressed
         else:
             click(x, 863)
         time.sleep(1.35)
@@ -1226,6 +1219,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     planner = scenario == "planner"
     imported = scenario == "imported"
     keyboard = scenario == "keyboard"
+    library = scenario == "library"
     chapters = scenario == "chapters"
     filters = scenario == "filters"
     review = scenario == "review"
@@ -1236,7 +1230,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     sources = scenario == "sources"
     onboarding = scenario == "onboarding"
     dock = scenario == "dock"
-    start_in_app = chapters or keyboard or filters or review or imported or export or updates or settings or devices or sources or dock
+    start_in_app = library or chapters or keyboard or filters or review or imported or export or updates or settings or devices or sources or dock
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -1262,6 +1256,10 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                 "color_screens_checked": True} if onboarding else {}),
             **({"export": {"output_dir": str(profile / "local-export")}} if export else {}),
         }))
+        if library:
+            from runpy import run_path
+            shelf = run_path(str(Path(__file__).parent / "tests/fixtures/library.py"))
+            shelf["seed"](profile, seed_import)
         if chapters:
             from runpy import run_path
             chapter_test = run_path(str(Path(__file__).parent / "tests/fixtures/chapters.py"))
@@ -1316,6 +1314,18 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                     sp.run([tool, str(x), str(y), *map(str, gesture)], stdin=client, env=isolated,
                            check=True, timeout=5)
 
+            @contextlib.contextmanager
+            def hold(x, y):
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.connect(str(address))
+                    with running([tool, str(x), str(y), "hold"], stdin=client, env=isolated,
+                                 stdout=sp.PIPE) as press:
+                        if not select.select([press.stdout], [], [], 4)[0] or press.stdout.readline() != b"pressed\n":
+                            raise RuntimeError("No press from the private pointer")
+                        yield
+                        if press.wait(timeout=4) != 0:
+                            raise RuntimeError("Private press failed")
+
             def type_keys(*args):
                 # libwayland takes ownership of this already-connected socket.
                 with socket.socket(socket.AF_UNIX) as client:
@@ -1333,7 +1343,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                 print(f"Captured {name} {page}", flush=True)
 
             if dock:
-                measurements = dock_walk(name, click, capture, isolated, address, tool, scale)
+                measurements = dock_walk(name, click, capture, isolated, hold, scale)
                 if reference_dock is not None:
                     compare_dock(reference_dock, measurements, scale)
                 reference_dock = measurements
@@ -1367,6 +1377,13 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                     if not 0.88 <= ratio <= 1.12:
                         raise RuntimeError("Text weight or placement differs from the original")
                 reference_coverage = coverage
+            elif library:
+                remaining = shelf["walk"](
+                    name, profile, click, type_keys, capture,
+                    lambda points: check_colors(isolated, points),
+                    lambda *box: pixels_in(isolated, *box), hold,
+                )
+                displayed = pixels_in(isolated, 50, 250, 165, 180)
             elif chapters:
                 chapter_test["exercise"](
                     profile, click, type_keys, capture,
@@ -1447,7 +1464,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
             if catalog:
                 (profile / "server-data/fixture.stop").touch()
 
-        if imported or review or settings or onboarding:
+        if library or imported or review or settings or onboarding:
             # Restart the normal binary against this exact disposable profile.
             # The same poster must be visible from disk with no cache present.
             time.sleep(0.4)
@@ -1473,6 +1490,11 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                 click(720, 863)
                 time.sleep(1.5)
                 capture("reopened-library")
+                if library:
+                    ids = [b["id"] for b in json.loads((profile / "library.json").read_text())["series"]]
+                    if ids != ["my-import"] or shelf["files"](profile / "offline/my-import") != remaining:
+                        raise RuntimeError(f"{name} did not restore the surviving import")
+                    check_colors(isolated, [(377, 350, "1e1916")])
                 if displayed != pixels_in(isolated, 50, 250, 165, 180):
                     raise RuntimeError(f"{name} showed a different cover after restart")
                 click(144, 346)
@@ -1508,6 +1530,7 @@ def main():
         "original": "Compare color previews and original-quality CBZ and PDF exports",
         "editor": "Apply crop, zoom and shading edits and compare the exported pages",
         "export": "Compare local XTC exports from the two real editors",
+        "library": "Compare poster motion, filtering and deletion with a mixed library",
         "chapters": "Exercise loading, empty results, partial sources and saved chapters offline",
         "keyboard": "Check typing, keyboard activation and the dock with both binaries",
         "filters": "Check filter panels, source persistence and actual search requests",

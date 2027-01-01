@@ -176,17 +176,25 @@ impl Card {
 /// change the source rectangle on its existing atlas tile at paint time.
 #[derive(IntoElement)]
 pub struct Cover {
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
+    pub ms: u64,
     pub zoom: f32,
     pub radius: f32,
 }
 impl RenderOnce for Cover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let path = Resource::Path(self.path.into());
-        let Some(Ok(data)) = window.use_asset::<ImgResourceLoader>(&path, cx) else {
-            return illustrations::placeholder()
-                .rounded_t(px(self.radius))
-                .into_any_element();
+        let image = self.path.and_then(|path| {
+            window
+                .use_asset::<ImgResourceLoader>(&Resource::Path(path.into()), cx)?
+                .ok()
+        });
+        let Some(data) = image.or_else(|| {
+            let pose = illustrations::poster_frame(self.ms).0;
+            window
+                .use_asset::<illustrations::PosterSprite>(&pose, cx)
+                .or_else(|| window.get_asset::<illustrations::PosterSprite>(&(false, false), cx))
+        }) else {
+            return div().size_full().into_any_element();
         };
         if data.frame_count() != 1 {
             // Let GPUI drive the frame timing of animated artwork.
