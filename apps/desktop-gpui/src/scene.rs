@@ -61,6 +61,56 @@ pub(super) fn ease(t: f32, control: [f32; 4]) -> f32 {
     }
     cubic(lo, y1, y2)
 }
+/// Animate a scalar for the lifetime of the enclosing GPUI element. A new
+/// target starts at the current presentation value, including mid-gesture.
+/// No task, timer, or retained entry is required when the control disappears.
+pub fn animate_value(
+    key: &'static str,
+    target: f32,
+    seconds: f32,
+    curve: [f32; 4],
+    window: &mut Window,
+    cx: &App,
+) -> f32 {
+    struct Track {
+        from: f32,
+        to: f32,
+        start: Instant,
+    }
+    let now = cx.background_executor().now();
+    window.with_global_id(key.into(), |id, window| {
+        window.with_element_state(id, |old: Option<Track>, window| {
+            let mut state = old.unwrap_or(Track {
+                from: target,
+                to: target,
+                start: now,
+            });
+            let t = now.duration_since(state.start).as_secs_f32() / seconds;
+            let value = if t >= 1. || state.from == state.to {
+                state.to
+            } else {
+                state.from + (state.to - state.from) * ease(t, curve)
+            };
+            if target != state.to {
+                state = Track {
+                    from: value,
+                    to: target,
+                    start: now,
+                };
+            }
+            if state.from != state.to && now.duration_since(state.start).as_secs_f32() < seconds {
+                window.request_animation_frame();
+            }
+            (value, state)
+        })
+    })
+}
+
+pub fn mix_color(from: u32, to: u32, amount: f32) -> Rgba {
+    rgb(from).blend(rgba(
+        (to << 8) | (255. * amount.clamp(0., 1.)).round() as u32,
+    ))
+}
 pub fn row() -> Div {
     div().flex().items_center().gap_3()
 }
@@ -115,12 +165,15 @@ pub fn button_base(
             cx.notify()
         }))
 }
-pub fn field_help(name: &'static str, tip: &'static str) -> Stateful<Div> {
+pub fn field_help(name: &'static str, tip: impl Into<SharedString>) -> Stateful<Div> {
+    let tip = tip.into();
     div()
         .id(name)
         .flex_none()
         .child(illustrations::icon("circle-help", 0x817f7f, 15.))
-        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip).build(window, cx))
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
 }
 pub fn setting_field(name: &'static str, tip: &'static str, control: impl IntoElement) -> Div {
     row()

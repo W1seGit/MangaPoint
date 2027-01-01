@@ -4405,3 +4405,139 @@ fn startup_update_waits_for_work_and_manual_checks_include_skipped_versions(
     click(cx, "update-done");
     assert!(cx.debug_bounds("update-offer").is_none());
 }
+
+#[gpui::test]
+fn settings_sections_share_layout_and_keep_navigation_in_reach(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Settings");
+    click(cx, "settings-2");
+    let custom = cx.debug_bounds("speed-Advanced").unwrap();
+    assert!((f32::from(custom.center().y) - 183.).abs() <= 2.);
+    let browser = cx.debug_bounds("browser-support");
+    if catalog::browser::supported() {
+        assert!(browser.is_some());
+        click(cx, "browser-support");
+        click(cx, "browser-cancel");
+        cx.update(|_, cx| assert!(!view.read(cx).settings.browser_support));
+    }
+    click(cx, "speed-Advanced");
+    assert!(cx.debug_bounds("speed-warning").is_some());
+    let chapters = cx.debug_bounds("limit-0").unwrap();
+    assert!((f32::from(chapters.size.width) - 440.).abs() < 1.);
+    assert!((f32::from(chapters.center().y) - 248.).abs() <= 2.);
+    click(cx, "limit-0");
+    cx.simulate_keystrokes("ctrl-a 7 enter");
+    click(cx, "limit-1");
+    cx.simulate_keystrokes("ctrl-a 3 5 enter");
+    cx.update(|_, cx| {
+        let d = &view.read(cx).settings.download;
+        assert_eq!((d.custom_chapters, d.custom_pages), (7, 35));
+    });
+    reveal(cx, "settings-page", "settings-library");
+    let top = cx.debug_bounds("settings-0").unwrap().top();
+    assert!((f32::from(top) - 64.).abs() <= 2., "sticky nav {top:?}");
+    click(cx, "settings-3");
+    assert!((f32::from(cx.debug_bounds("settings-0").unwrap().top()) - 127.).abs() <= 2.);
+    assert!(cx.debug_bounds("settings-library").is_none());
+    assert!(cx.debug_bounds("download-location").is_some());
+    click(cx, "settings-4");
+    assert!(cx.debug_bounds("reading-state-save").is_some());
+    assert!(cx.debug_bounds("reading-state-load").is_some());
+    click(cx, "animations-clean");
+    cx.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).settings.animations,
+            library::Animations::Clean
+        )
+    });
+}
+
+#[gpui::test]
+fn settings_switch_animates_in_place_and_can_be_reversed(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Settings");
+    click(cx, "settings-2");
+    let position = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("spread-sources-knob")
+            .expect("native toggle knob")
+            .left()
+            - cx.debug_bounds("spread-sources").unwrap().left()
+    };
+    let advance = |cx: &mut VisualTestContext, ms| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    };
+    assert_eq!(position(cx), px(2.));
+    click(cx, "spread-sources");
+    cx.update(|_, cx| assert!(view.read(cx).settings.download.spread_sources));
+    advance(cx, 50);
+    let moving = position(cx);
+    assert!(moving > px(2.) && moving < px(22.), "{moving:?}");
+    click(cx, "spread-sources");
+    assert!((position(cx) - moving).abs() < px(0.5));
+    advance(cx, 290);
+    assert_eq!(position(cx), px(2.));
+    click(cx, "spread-sources");
+    advance(cx, 270);
+    assert_eq!(position(cx), px(22.));
+}
+
+#[gpui::test]
+fn export_directory_can_be_selected_and_copied_but_not_typed_over(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Settings");
+    click(cx, "settings-3");
+    for path in [
+        "/sample/a very long folder containing exported chapters",
+        "/sample/next",
+    ] {
+        cx.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                s.settings.export.output_dir = Some(path.into());
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        click(cx, "export-location");
+        cx.simulate_keystrokes("ctrl-a x ctrl-a ctrl-c");
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(path)
+            );
+            assert_eq!(
+                view.read(cx).settings.export.output_dir.as_deref(),
+                Some(std::path::Path::new(path))
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn browser_setting_waits_for_confirmation_in_both_directions(cx: &mut TestAppContext) {
+    if !catalog::browser::supported() {
+        return;
+    }
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Settings");
+    click(cx, "settings-2");
+    for enabled in [false, true] {
+        click(cx, "browser-support");
+        click(cx, "browser-cancel");
+        cx.update(|_, cx| assert_eq!(view.read(cx).settings.browser_support, enabled));
+        click(cx, "browser-support");
+        click(cx, "browser-confirm");
+        cx.update(|_, cx| assert_ne!(view.read(cx).settings.browser_support, enabled));
+    }
+}

@@ -94,6 +94,7 @@ fn quantity(n: usize, name: &str) -> String {
 
 struct Point {
     updates: updates::State,
+    preferences: preferences::Panel,
     setup: setup::Setup,
     close_prompt: Option<lifecycle::ClosePrompt>,
     review: imports::Review,
@@ -356,6 +357,7 @@ impl Point {
         }
         Self {
             updates: Default::default(),
+            preferences: Default::default(),
             setup: setup::Setup::new(settings.setup_step),
             review: Default::default(),
             page_focus: cx.focus_handle(),
@@ -732,6 +734,7 @@ impl Point {
         self.ui.hidden = false;
 
         if !same_settings {
+            self.preferences.reset();
             self.started = Instant::now();
         }
         if !self.busy {

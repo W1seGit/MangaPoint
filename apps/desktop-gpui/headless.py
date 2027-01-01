@@ -640,7 +640,70 @@ def update_dialog(name, profile, click, capture, fixture):
     capture("startup-checks")
 
 
-def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False, export=False, editor=False, original=False, updates=False):
+def settings_walk(name, profile, click, type_keys, capture, env, reopen=False):
+    """Exercise controls through both applications using the same coordinates."""
+    click(1386, 865)
+    time.sleep(1)
+    click(221, 238)
+    time.sleep(0.8)
+    capture("downloads-reopened" if reopen else "downloads")
+    if not reopen:
+        # Open the confirmation only. Never install a browser in this test.
+        click(950, 787)
+        time.sleep(0.6)
+        capture("browser-confirmation")
+        panel = pixels_in(env, 717, 340, 1, 220)
+        rows = [i for i, (r, g, b) in enumerate(zip(*[iter(panel)] * 3))
+                if abs(r - 59) < 4 and abs(g - 47) < 4 and abs(b - 42) < 4]
+        if not rows or not 178 <= rows[-1] - rows[0] + 1 <= 186:
+            raise RuntimeError(f"{name} did not display a two-line browser prompt")
+        type_keys("-k", "Escape")
+        time.sleep(0.5)
+        click(983, 185)
+        time.sleep(0.6)
+        capture("advanced")
+        for y, value in [(248, "7"), (311, "35")]:
+            click(734, y)
+            type_keys("-M", "ctrl", "-k", "a", "-m", "ctrl", value, "-k", "Return")
+            time.sleep(0.35)
+        click(1003, 480)
+        click(1003, 546)
+        click(953, 782)
+        time.sleep(0.6)
+        capture("custom")
+    # Verify both toggles and the selected quality from rendered pixels as
+    # well as checking the settings file after the original process exits.
+    for x, y in [(980, 467), (980, 533), (885, 769)]:
+        pixels = pixels_in(env, x, y, 46, 26)
+        if sum(abs(r - 170) < 5 and abs(g - 141) < 5 and abs(b - 126) < 5
+               for r, g, b in zip(*[iter(pixels)] * 3)) < 550:
+            raise RuntimeError(f"{name} did not display the selected value at {x},{y}")
+    if not reopen:
+        click(791, 475, "scroll", 8)
+        time.sleep(0.8)
+        capture("downloads-bottom")
+        click(215, 226)
+        time.sleep(0.8)
+        click(1010, 446)
+        time.sleep(0.6)
+        capture("files")
+        click(222, 336)
+        time.sleep(0.8)
+        click(914, 300)
+        time.sleep(0.7)
+        capture("preferences")
+    data = json.loads((profile / "settings.json").read_text())
+    want = dict(speed="Custom", custom_chapters=7, custom_pages=35,
+                spread_sources=True, race_sources=True)
+    fields = dict(page_quality="Full", ask_download_folder=True,
+                  browser_support=False, animations="Snappy")
+    for expected, stored in [(want, data["download"]), (fields, data)]:
+        for key, value in expected.items():
+            if stored.get(key) != value:
+                raise RuntimeError(f"{name} saved {key} as {stored.get(key)!r}, expected {value!r}")
+
+
+def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False, export=False, editor=False, original=False, updates=False, settings=False):
     export = export or editor or original
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
@@ -655,9 +718,9 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
         profile = runtime / name
         profile.mkdir()
         (profile / "settings.json").write_text(json.dumps({
-            "setup_step": "Done" if imported or export or updates else "Reader", "update_check": False, "notifications": False,
+            "setup_step": "Done" if imported or export or updates or settings else "Reader", "update_check": False, "notifications": False,
             **({"library_dir": str(profile / "offline"), "ask_download_folder": planner,
-                "page_quality": "Save"} if workflow or planner or imported or export else {}),
+                "page_quality": "Save"} if workflow or planner or imported or export or settings else {}),
             **({"export": {"output_dir": str(profile / "local-export")}} if export else {}),
         }))
         if imported or export:
@@ -707,7 +770,9 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                        check=True, timeout=5)
                 print(f"Captured {name} {page}", flush=True)
 
-            if updates:
+            if settings:
+                settings_walk(name, profile, click, type_keys, capture, isolated)
+            elif updates:
                 update_dialog(name, profile, click, capture, release)
             elif export:
                 result, coverage = export_book(name, profile, click, type_keys, capture, isolated, editor, original)
@@ -728,7 +793,7 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                 displayed = pixels_in(isolated, 50, 250, 165, 180)
             else:
                 capture("setup")
-            for page, x, y, active in [] if imported or export or updates else [
+            for page, x, y, active in [] if imported or export or updates or settings else [
                 ("search", 1260, 854, 652), ("library", 720, 863, 720),
                 ("tasks", 1300, 863, 1317), ("settings", 1370, 863, 1385),
                 ("export", 788, 863, 788)
@@ -770,7 +835,7 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
             if catalog:
                 (profile / "server-data/fixture.stop").touch()
 
-        if imported:
+        if imported or settings:
             # Restart the normal binary against this exact disposable profile.
             # The same poster must be visible from disk with no cache present.
             time.sleep(0.4)
@@ -781,6 +846,10 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                 time.sleep(2)
                 fullscreen(runtime, isolated)
                 time.sleep(1)
+                if settings:
+                    settings_walk(name, profile, click, type_keys, capture, isolated, reopen=True)
+                    (profile / "server-data/fixture.stop").touch()
+                    continue
                 click(720, 863)
                 time.sleep(1.5)
                 capture("reopened-library")
@@ -800,6 +869,8 @@ def main():
     parser.add_argument("--catalog", action="store_true",
                         help="Include offline catalog search and chapters in the comparison")
     paths = parser.add_mutually_exclusive_group()
+    paths.add_argument("--settings", action="store_true",
+                       help="Change downloads, files and animation settings and check on restart")
     paths.add_argument("--updates", action="store_true",
                        help="Test skipped updates, failed verification and retry on loopback")
     paths.add_argument("--original", action="store_true",
@@ -815,7 +886,7 @@ def main():
     paths.add_argument("--workflow", action="store_true",
                         help="Also download, read and upgrade a chapter in both temporary profiles")
     args = parser.parse_args()
-    if args.workflow or args.planner or args.imported or args.export or args.editor or args.original or args.updates:
+    if args.workflow or args.planner or args.imported or args.export or args.editor or args.original or args.updates or args.settings:
         args.catalog = True
     if args.catalog:
         args.compare = True
@@ -838,7 +909,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
         with private_display(Path(runtime), output, args.size) as env:
             if args.compare:
-                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported, args.export, args.editor, args.original, args.updates)
+                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported, args.export, args.editor, args.original, args.updates, args.settings)
             else:
                 walkthrough(binary, Path(runtime), output, env)
 

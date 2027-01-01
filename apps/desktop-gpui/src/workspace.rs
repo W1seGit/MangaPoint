@@ -67,7 +67,9 @@ impl Ui {
 mod panels;
 #[path = "send_panel.rs"]
 mod send_panel;
+pub(crate) use inspector::stepper;
 use panels::bar;
+pub(crate) use send_panel::{segment, segments};
 fn export_range(
     input: &str,
     chapters: &[library::DownloadedChapter],

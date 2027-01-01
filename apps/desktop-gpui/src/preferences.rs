@@ -1,5 +1,7 @@
 use super::*;
 use scene::*;
+#[path = "download_settings.rs"]
+mod downloads;
 const SECTIONS: [&str; 6] = [
     "Your reader",
     "Sources",
@@ -8,21 +10,95 @@ const SECTIONS: [&str; 6] = [
     "Preferences",
     "About",
 ];
-fn setting(name: &'static str, control: impl IntoElement) -> Div {
-    row()
-        .flex_wrap()
-        .py_2()
-        .child(div().w(px(142.)).child(name))
-        .child(control)
+use gpui_component::scroll::Scrollbar;
+use illustrations::icon;
+use workspace::{segment, segments, stepper};
+
+#[derive(Default)]
+pub struct Panel {
+    scroll: ScrollHandle,
+    section: Option<usize>,
+    entered: Option<Instant>,
+    refresh_limits: [bool; 2],
+    export_location: Option<Entity<InputState>>,
+    browser_size: Option<u64>,
+    measuring: Option<Task<()>>,
 }
+impl Panel {
+    pub fn reset(&mut self) {
+        self.scroll = ScrollHandle::new();
+        self.section = None;
+        self.measuring = None;
+        self.browser_size = None;
+    }
+}
+
 impl Point {
-    pub fn settings_view(&self, h: f32, cx: &Context<Self>) -> Div {
+    fn sync_preferences(&mut self, section: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = &mut self.preferences;
+        if panel.section != Some(section) {
+            panel.entered = (self.settings.animations == library::Animations::Clean)
+                .then(|| cx.background_executor().now());
+            panel.section = Some(section);
+            panel.export_location = None;
+            panel.scroll.set_offset(point(px(0.), px(0.)));
+        }
+        for (i, dirty) in panel.refresh_limits.iter_mut().enumerate() {
+            if std::mem::take(dirty) {
+                let d = &self.settings.download;
+                let value = if i == 0 {
+                    d.custom_chapters
+                } else {
+                    d.custom_pages
+                };
+                self.limits[i].update(cx, |field, cx| {
+                    field.set_value(value.to_string(), window, cx)
+                });
+            }
+        }
+        if !self.settings.browser_support || self.boot != BootState::Ready {
+            panel.measuring = None;
+            panel.browser_size = None;
+        } else if section == 2 && panel.browser_size.is_none() && panel.measuring.is_none() {
+            let data = service::paths().server_data_dir();
+            panel.measuring = Some(cx.spawn(async move |view, cx| {
+                let bytes = cx
+                    .background_executor()
+                    .spawn(async move { catalog::browser::size_on_disk(&data) })
+                    .await;
+                let _ = view.update(cx, |s, cx| {
+                    s.preferences.browser_size = Some(bytes);
+                    cx.notify();
+                });
+            }));
+        }
+    }
+    pub fn settings_view(&mut self, h: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let section = if self.page == Sources {
             1
         } else {
             self.ui.section
         };
+        self.sync_preferences(section, window, cx);
         let compact = self.library_width <= 1028.;
+        let top = if compact {
+            0.
+        } else {
+            (h * 0.11).clamp(8., 120.)
+        };
+        let scroll = self.preferences.scroll.clone();
+        let gutter = if scroll.max_offset().y > px(0.) {
+            12.
+        } else {
+            0.
+        };
+        // GPUI applies wheel deltas before layout clamps them to the scroll range.
+        // Use the same bounded offset as the content, even on the last wheel step.
+        let sticky_offset = move |handle: &ScrollHandle| {
+            let dy = (-handle.offset().y).clamp(px(0.), handle.max_offset().y.max(px(0.)));
+            (f32::from(dy) + 36. - top).max(0.)
+        };
+        let sticky = sticky_offset(&scroll);
         let mut nav = if compact {
             row().flex_wrap().gap_2()
         } else {
@@ -31,7 +107,9 @@ impl Point {
                 .flex_none()
                 .gap_5()
                 .items_start()
-                .pl(px(6.))
+                .relative()
+                .top(px(sticky))
+                .pl(px(1.))
         };
         for (i, name) in SECTIONS.into_iter().enumerate() {
             nav = nav.child(
@@ -66,76 +144,81 @@ impl Point {
             0 => self.reader_settings(cx),
             1 => self.sources_view(cx),
             2 => self.download_settings(cx),
-            3 => self.file_settings(cx),
-            4 => col()
-            .child(group("Reading state"))
-            .child(preference(
-                "Reading state file",
-                row()
-                    .child(button(cx, "Save", false, |s, cx| {
-                        s.reading_file(true, cx)
-                    }))
-                    .child(button(cx, "Load", false, |s, cx| {
-                        s.reading_file(false, cx)
-                    })),
-            ))
-            .child(div().text_color(rgb(0x817f7f)).child(
-                "Move your reading progress for imported books between MangaPoint and the website.",
-            ))
-                .child(group("Animations"))
-                .child(setting(
-                    "Animation style",
-                    row().children(
-                        [
-                            ("Clean", library::Animations::Clean),
-                            ("Snappy", library::Animations::Snappy),
-                        ]
-                        .into_iter()
-                        .map(|(name, value)| {
-                            button(cx, name, self.settings.animations == value, move |s, _| {
-                                s.settings.animations = value;
-                                s.save()
-                            })
-                        }),
-                    ),
-                ))
-                .child(setting(
-                    "Reader controls",
-                    button(
-                        cx,
-                        if self.settings.reader_bars_always {
-                            "Always visible"
-                        } else {
-                            "Tap to hide"
-                        },
-                        self.settings.reader_bars_always,
-                        |s, _| {
-                            s.settings.reader_bars_always ^= true;
-                            s.save()
-                        },
-                    ),
-                )),
+            3 => self.file_settings(window, cx),
+            4 => self.animation_settings(cx),
             _ => self.about_view(cx),
         };
-        div()
+        let enter = self.preferences.entered.map_or(1., |at| {
+            ease(
+                cx.background_executor()
+                    .now()
+                    .duration_since(at)
+                    .as_secs_f32()
+                    / 0.4,
+                [0.2, 0.8, 0.2, 1.],
+            )
+        });
+        if enter < 1. {
+            window.request_animation_frame();
+        }
+        let content = div()
             .flex()
             .w_full()
             .justify_center()
-            .pt(px(if compact {
-                4.
-            } else {
-                (h * 0.11).clamp(8., 120.)
-            }))
+            .pt(px(28. + top))
+            .pb(px(164.))
+            .pl(px(36.))
+            .pr(px(36. + gutter))
+            .text_size(px(14.5))
+            .line_height(relative(1.5))
             .child(
                 div()
                     .flex()
                     .w_full()
-                    .when(!compact, |e| e.max_w(px(1077.)).pr(px(226.)))
+                    .items_start()
+                    .when(!compact, |el| el.max_w(px(1077.)).pr(px(226.)))
                     .gap(px(if compact { 22. } else { 56. }))
-                    .when(compact, |v| v.flex_col())
+                    .when(compact, |e| e.flex_col())
                     .child(nav)
-                    .child(controls.min_w_0().flex_1()),
+                    .child(
+                        controls
+                            .min_w_0()
+                            .gap_0()
+                            .relative()
+                            .top(px((1. - enter) * 14.))
+                            .opacity(enter)
+                            .when(compact, |el| el.w_full())
+                            .when(!compact, |el| el.flex_1()),
+                    ),
+            );
+        let measured = scroll.clone();
+        let view = cx.weak_entity();
+        div()
+            .relative()
+            .size_full()
+            .on_children_prepainted(move |_, window, cx| {
+                if (measured.max_offset().y > px(0.)) != (gutter > 0.)
+                    || (!compact && (sticky_offset(&measured) - sticky).abs() > 0.5)
+                {
+                    let view = view.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            })
+            .child(
+                div()
+                    .id("settings-page")
+                    .debug_selector(|| "settings-page".into())
+                    .size_full()
+                    .track_scroll(&scroll)
+                    .overflow_y_scroll()
+                    .when(cfg!(target_os = "linux"), |e| e.line_height(px(46.3)))
+                    .child(content),
             )
+            .child(div().absolute().inset_0().child(styled_scrollbar(
+                Scrollbar::vertical(&scroll).id("settings-scroll"),
+            )))
     }
 }
 
@@ -192,26 +275,69 @@ pub fn limit_inputs(
         input
     })
 }
-fn group(name: &'static str) -> Div {
-    div()
-        .mt_3()
-        .pb_1()
-        .text_color(white())
-        .text_size(px(17.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(name)
+fn group(name: &'static str, first: bool) -> Div {
+    label(name.to_ascii_uppercase())
+        .flex_none()
+        .line_height(px(18.))
+        .text_size(px(15.225))
+        .mt(px(if first { 0. } else { 30. }))
+        .mb(px(4.))
 }
-fn preference(name: &'static str, control: impl IntoElement) -> Div {
-    row()
-        .py_2()
-        .gap_3()
-        .flex_wrap()
-        .justify_between()
-        .border_b_1()
-        .border_color(rgb(SUB))
-        .child(div().min_w(px(155.)).flex_1().child(name))
-        .child(control)
+
+fn choices() -> Div {
+    segments().w_full().rounded_full().bg(rgb(DARK))
 }
+
+fn option(
+    cx: &Context<Point>,
+    id: &'static str,
+    title: &'static str,
+    on: bool,
+    change: impl Fn(&mut Point) + 'static,
+) -> Stateful<Div> {
+    segment(cx, id, on, move |s, _| {
+        change(s);
+        s.save_settings();
+    })
+    .px(px(10.))
+    .min_w_auto()
+    .whitespace_nowrap()
+    .child(title)
+}
+
+pub(super) fn action(
+    cx: &Context<Point>,
+    id: &'static str,
+    glyph: &'static str,
+    title: &'static str,
+    primary: bool,
+    run: impl Fn(&mut Point, &mut Context<Point>) + 'static,
+) -> Stateful<Div> {
+    button_base(cx, id, primary, run)
+        .debug_selector(move || id.into())
+        .gap(px(8.))
+        .h(px(38.))
+        .px(px(18.))
+        .text_size(px(13.775))
+        .font_weight(if primary {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .child(icon(glyph, if primary { DARK } else { INK }, 15.))
+        .child(title)
+}
+
+fn settings_action(
+    cx: &Context<Point>,
+    id: &'static str,
+    glyph: &'static str,
+    title: &'static str,
+    action: impl Fn(&mut Point, &mut Context<Point>) + 'static,
+) -> Stateful<Div> {
+    self::action(cx, id, glyph, title, false, action)
+}
+
 fn toggle(
     cx: &Context<Point>,
     id: &'static str,
@@ -220,8 +346,36 @@ fn toggle(
 ) -> Stateful<Div> {
     switch(cx, id, on, move |s, value| {
         action(s, value);
-        s.save();
+        s.save_settings();
     })
+}
+
+#[derive(IntoElement)]
+struct SwitchTrack {
+    id: &'static str,
+    on: bool,
+}
+
+impl RenderOnce for SwitchTrack {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let value = f32::from(self.on);
+        let x = animate_value("position", value, 0.26, [0.3, 1.3, 0.5, 1.], window, cx);
+        let color = animate_value("background", value, 0.22, [0.25, 0.1, 0.25, 1.], window, cx);
+        div()
+            .size_full()
+            .rounded_full()
+            .pl(px(2. + 20. * x))
+            .pt(px(2.))
+            .bg(mix_color(THIRD, INK, color))
+            .child(
+                div()
+                    .debug_selector(move || format!("{}-knob", self.id))
+                    .size(px(20.))
+                    .rounded_full()
+                    .bg(mix_color(0x817f7f, DARK, color))
+                    .when(!self.on, |e| e.group_hover("switch", |e| e.bg(rgb(INK)))),
+            )
+    }
 }
 
 pub fn switch(
@@ -236,124 +390,15 @@ pub fn switch(
         .cursor_pointer()
         .h(px(26.))
         .w(px(46.))
-        .rounded_full()
-        .pl(px(if on { 22. } else { 2. }))
+        .group("switch")
         .flex_none()
-        .pt(px(2.))
-        .items_start()
-        .bg(rgb(if on { INK } else { THIRD }))
-        .child(
-            div()
-                .size(px(20.))
-                .rounded_full()
-                .bg(rgb(if on { DARK } else { 0x817f7f })),
-        )
+        .child(SwitchTrack { id, on })
         .on_click(cx.listener(move |s, _, _, cx| {
             action(s, !on);
             cx.notify()
         }))
 }
 impl Point {
-    fn download_settings(&self, cx: &Context<Self>) -> Div {
-        use DownloadSpeed::*;
-        let d = &self.settings.download;
-        let speeds = row().flex_wrap().gap_1().children(
-            [
-                (Gentle, "Gentle"),
-                (Normal, "Normal"),
-                (Fast, "Fast"),
-                (Ultra, "Ultra"),
-                (Custom, "Advanced"),
-            ]
-            .into_iter()
-            .map(|(speed, name)| {
-                button(cx, name, d.speed == speed, move |s, _| {
-                    s.settings.download.speed = speed;
-                    s.save()
-                })
-                .px_3()
-                .debug_selector(move || format!("speed-{name}"))
-            }),
-        );
-        let mut controls = col()
-            .gap_1()
-            .child(group("Speed"))
-            .child(preference("Download speed", speeds));
-        if d.speed == Custom {
-            for (i, name) in ["Chapters at a time", "Pages in flight"]
-                .into_iter()
-                .enumerate()
-            {
-                controls = controls.child(preference(
-                    name,
-                    div()
-                        .w(px(98.))
-                        .debug_selector(move || format!("limit-{i}"))
-                        .child(Input::new(&self.limits[i])),
-                ));
-            }
-        }
-        let quality = row().gap_1().children(
-            [
-                (PageQuality::Ultra, "Ultra save"),
-                (PageQuality::Save, "Save"),
-                (PageQuality::Full, "Full"),
-            ]
-            .into_iter()
-            .map(|(quality, name)| {
-                button(
-                    cx,
-                    name,
-                    quality == self.settings.page_quality,
-                    move |s, _| {
-                        s.settings.page_quality = quality;
-                        s.save()
-                    },
-                )
-                .debug_selector(move || format!("quality-{name}"))
-            }),
-        );
-        controls
-            .child(group("Mixing sources"))
-            .child(preference(
-                "Share chapters between sources",
-                toggle(cx, "spread-sources", d.spread_sources, |s, v| {
-                    s.settings.download.spread_sources = v
-                }),
-            ))
-            .child(preference(
-                "Race every source",
-                toggle(cx, "race-sources", d.race_sources, |s, v| {
-                    s.settings.download.race_sources = v
-                }),
-            ))
-            .child(
-                div()
-                    .text_color(rgb(0x817f7f))
-                    .text_size(px(13.))
-                    .child("Using multiple sources can mix translations within a series."),
-            )
-            .child(group("Notifications"))
-            .child(preference(
-                "Tell me when something finishes",
-                toggle(cx, "notifications", self.settings.notifications, |s, v| {
-                    s.settings.notifications = v
-                }),
-            ))
-            .child(group("Saved pages"))
-            .child(preference("Page quality", quality))
-            .when(self.settings.page_quality != PageQuality::Full, |el| {
-                el.child(preference(
-                    "Keep colors (uses more space)",
-                    toggle(
-                        cx,
-                        "keep-color",
-                        self.settings.keeps_color_in_downloads(),
-                        |s, v| s.settings.download.keep_color = v,
-                    ),
-                ))
-            })
-    }
     fn set_folder(&mut self, path: PathBuf, export: bool) {
         if export {
             self.settings.export.output_dir = Some(path);
@@ -385,6 +430,11 @@ impl Point {
         };
         cx.spawn(async move |view, cx| {
             if let Some(file) = rfd::AsyncFileDialog::new()
+                .set_title(if export {
+                    "Where should the files go?"
+                } else {
+                    "Where should downloads be kept?"
+                })
                 .set_directory(dir)
                 .pick_folder()
                 .await
@@ -421,78 +471,165 @@ impl Point {
         })
         .detach()
     }
-    fn storage_location(&self, export: bool, cx: &Context<Self>) -> Div {
-        let path = if export {
-            self.settings
-                .export
-                .output_dir
-                .clone()
-                .unwrap_or_else(|| service::paths().default_export_dir())
-        } else {
-            service::files(&service::paths(), &self.settings)
-                .root()
-                .to_path_buf()
-        };
-        row()
-            .gap_2()
-            .w_full()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(path.display().to_string()),
-            )
-            .child(button(cx, "Choose folder…", false, move |s, cx| {
-                s.pick_storage(export, cx)
-            }))
-    }
-    fn file_settings(&self, cx: &Context<Self>) -> Div {
+    fn animation_settings(&self, cx: &Context<Self>) -> Div {
+        let files = row()
+            .gap(px(8.))
+            .child(settings_action(
+                cx,
+                "reading-state-save",
+                "file-down",
+                "Save",
+                |s, cx| s.reading_file(true, cx),
+            ))
+            .child(settings_action(
+                cx,
+                "reading-state-load",
+                "file-up",
+                "Load",
+                |s, cx| s.reading_file(false, cx),
+            ));
+        let styles = choices().children(
+            [
+                ("animations-clean", "Clean", library::Animations::Clean),
+                ("animations-snappy", "Snappy", library::Animations::Snappy),
+            ]
+            .into_iter()
+            .map(|(id, title, style)| {
+                option(cx, id, title, self.settings.animations == style, move |s| {
+                    s.settings.animations = style
+                })
+            }),
+        );
+        let files_help = "Where you are in each book, and which chapters you read, in the same file the website saves (.mpstate). Save one here to carry your places to the website or another computer, and load one to take theirs. Only books you imported from a file are in it, and books imported before this version can be saved only after they are imported again (loading matches them by file name). A file you load keeps the books this library does not have, and brings them back out when you save again.";
+        let animation_help = "Clean fades pages in one part after another. Snappy skips that: pages and menus appear as fast as they can.";
         col()
-            .gap_2()
-            .child(group("Library"))
-            .child(preference(
-                "Your library",
-                format!(
-                    "{} · {}",
-                    quantity(self.db.series.len(), "book"),
-                    wording::human_bytes(self.db.total_bytes())
-                ),
+            .gap_0()
+            .child(group("Reading state", true))
+            .child(settings_row(
+                "Reading state file",
+                Some(files_help),
+                None,
+                files,
             ))
-            .child(group("Exported files"))
-            .child("Save to folder")
+            .child(group("Animations", false))
+            .child(settings_row(
+                "Animation style",
+                Some(animation_help),
+                None,
+                styles,
+            ))
+    }
+
+    fn file_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let export = self
+            .settings
+            .export
+            .output_dir
+            .clone()
+            .unwrap_or_else(|| service::paths().default_export_dir());
+        let downloads = service::files(&service::paths(), &self.settings)
+            .root()
+            .display()
+            .to_string();
+        let folder = export.display().to_string();
+        let location = self.preferences.export_location.get_or_insert_with(|| {
+            cx.new(|cx| InputState::new(window, cx).default_value(folder.clone()))
+        });
+        if location.read(cx).value().as_ref() != folder.as_str() {
+            location.update(cx, |input, cx| input.set_value(folder.clone(), window, cx));
+        }
+        let path = div()
+            .id("export-location")
+            .debug_selector(|| "export-location".into())
+            .flex_1()
+            .min_w_0()
+            .h(px(38.))
+            .bg(rgb(SUB))
+            .rounded(px(13.))
+            .line_height(px(18.))
+            .overflow_hidden()
             .child(
-                div()
-                    .id("export-location")
-                    .child(self.storage_location(true, cx)),
+                Input::new(location)
+                    .appearance(false)
+                    .readonly(true)
+                    .text_size(px(14.5))
+                    .px(px(14.))
+                    .h(px(38.))
+                    .text_color(rgb(INK)),
             )
-            .child(preference(
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(folder.clone()).build(window, cx)
+            });
+        let output = row()
+            .gap(px(8.))
+            .w_full()
+            .child(path)
+            .child(settings_action(
+                cx,
+                "choose-export-folder",
+                "folder-open",
+                "Choose folder…",
+                |s, cx| s.pick_storage(true, cx),
+            ));
+        let reader = settings_action(cx, "go-to-reader", "hard-drive", "Your reader", |s, _| {
+            s.leave_editor(devices::Leave::Section(0))
+        });
+        let location = settings_action(
+            cx,
+            "download-location",
+            "folder-open",
+            "Choose folder…",
+            |s, cx| s.pick_storage(false, cx),
+        );
+        let ask = toggle(
+            cx,
+            "ask-download",
+            self.settings.ask_download_folder,
+            |s, v| s.settings.ask_download_folder = v,
+        );
+        let open = settings_action(
+            cx,
+            "open-download-folder",
+            "folder-open",
+            "Open folder",
+            |s, _| s.send(Command::OpenLibraryFolder, "Opening…"),
+        );
+        let reader_help = "This is managed in the Your reader section: how files get to each reader, and the folder they go into.";
+        let folder_help =
+            "New downloads are kept in this folder. Series you already have stay where they are.";
+        col()
+            .gap_0()
+            .child(group("Exported files", true))
+            .child(settings_row(
+                "Save to folder",
+                Some("Where the files for your reader are made."),
+                None,
+                output,
+            ))
+            .child(settings_row(
                 "Save to reader",
-                button(cx, "Your reader", false, |s, _| {
-                    s.leave_editor(devices::Leave::Section(0))
-                }),
+                Some(reader_help),
+                None,
+                reader,
             ))
-            .child(group("Downloaded chapters"))
-            .child("Download folder")
-            .child(
-                div()
-                    .id("download-location")
-                    .child(self.storage_location(false, cx)),
-            )
-            .child(preference(
+            .child(group("Downloaded chapters", false))
+            .child(settings_row(
+                "Download folder",
+                Some(folder_help),
+                Some(downloads),
+                location,
+            ))
+            .child(settings_row(
                 "Ask each time",
-                toggle(
-                    cx,
-                    "ask-download",
-                    self.settings.ask_download_folder,
-                    |s, v| s.settings.ask_download_folder = v,
-                ),
+                Some("Show where files go whenever you start a download."),
+                None,
+                ask,
             ))
-            .child(preference(
+            .child(settings_row(
                 "Open the downloads folder",
-                button(cx, "Open folder", false, |s, _| {
-                    s.send(Command::OpenLibraryFolder, "Opening…")
-                }),
+                Some("Where the pages you download are kept."),
+                None,
+                open,
             ))
     }
     pub fn ask_download(&mut self, summary: String) {
@@ -661,14 +798,14 @@ pub struct DownloadPrompt {
 
 pub(super) fn settings_row(
     name: &'static str,
-    help: Option<&'static str>,
+    help: Option<&str>,
     note: Option<String>,
     control: impl IntoElement,
 ) -> Div {
     let heading = row()
         .gap(px(6.))
         .child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(name))
-        .when_some(help, |e, tip| e.child(field_help(name, tip)));
+        .when_some(help, |e, tip| e.child(field_help(name, tip.to_owned())));
     let caption = col()
         .flex_1()
         .min_w(px(104.))

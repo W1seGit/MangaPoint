@@ -25,11 +25,11 @@ pub(super) fn stack() -> Div {
     col().gap(px(3.)).p(px(3.)).flex_none()
 }
 
-pub(super) fn segments() -> Div {
+pub(crate) fn segments() -> Div {
     row().gap(px(3.)).p(px(3.)).flex_none()
 }
 
-pub(super) fn segment(
+pub(crate) fn segment(
     cx: &Context<Point>,
     id: &'static str,
     active: bool,

@@ -409,7 +409,7 @@ impl Point {
 }
 
 /// Compact native step buttons used by the numeric fields in the editor.
-pub(super) fn stepper(
+pub(crate) fn stepper(
     cx: &Context<Point>,
     id: &'static str,
     change: impl Fn(&mut Point, f32, &mut Context<Point>) + Copy + 'static,

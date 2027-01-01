@@ -609,22 +609,7 @@ impl Point {
                 body = body.child(self.results_grid(inner, window, cx));
             }
         } else {
-            let content = match self.page {
-                Library => self.library(self.library_width, cx),
-
-                Sources => self.settings_view(h, cx),
-                Settings => self.settings_view(h, cx),
-
-                _ => unreachable!(),
-            };
-            body = body.child(
-                div()
-                    .id(SharedString::from(format!("{:?}", self.page)))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(content),
-            );
+            body = body.p_0().gap_0().child(self.settings_view(h, window, cx));
         }
         root.child(body)
             .when(self.page == Search && self.results_scroll(w, h), |r| {

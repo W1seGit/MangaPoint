@@ -57,7 +57,14 @@ impl Point {
             col()
                 .gap_0()
                 .child(modal_title(title))
-                .child(div().line_height(px(21.)).child(note.into()))
+                .child(
+                    div()
+                        .line_height(px(21.))
+                        // GPUI counts a trailing space when wrapping. Let that
+                        // space hang into the padding, as on the original panels.
+                        .mr(px(-5.))
+                        .child(note.into()),
+                )
                 .child(actions),
         )
     }

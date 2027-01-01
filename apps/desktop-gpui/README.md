@@ -68,6 +68,7 @@ python3 apps/desktop-gpui/headless.py --imported
 python3 apps/desktop-gpui/headless.py --export
 python3 apps/desktop-gpui/headless.py --editor
 python3 apps/desktop-gpui/headless.py --original
+python3 apps/desktop-gpui/headless.py --settings
 python3 apps/desktop-gpui/headless.py --updates
 ```
 
@@ -80,6 +81,8 @@ The runner uses `swaymsg` on the private compositor socket to give both apps the
 Use `--workflow` to also select a chapter, download the five fixture pages, open them in the reader, upgrade to original quality and return with Escape. It checks both profiles for the same chapter key across the replacement and verifies that the last page was saved. The fixture and the downloaded files stay inside the temporary profiles.
 
 Use `--imported` to edit chapter names and numbers, cancel a deletion, rename a local book and make the first page its cover. The runner compares the JPEGs written by both apps byte for byte, then reopens each profile and checks the displayed art. The native details form has the same fields in a wider column so the title and tags stay legible.
+
+Use `--settings` to cancel the browser prompt, enter custom speed limits, change mixing and image quality, scroll to Files and switch animation styles. It checks the saved values and rendered controls on restart.
 
 Use `--updates` to run About against a temporary loopback server. This skips a release, finds it again with a manual check, rejects a corrupt file, retries, and checks the exact saved bytes. The test intercepts the file manager handoff and never launches an installer. Other walkthroughs disable update checks and notifications.
 

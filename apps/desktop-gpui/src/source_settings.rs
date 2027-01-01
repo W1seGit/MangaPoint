@@ -181,6 +181,10 @@ impl Point {
             self.manager.testing.extend(ids);
         }
     }
+    pub(super) fn ask_browser(&mut self) {
+        self.manager.dialog = Dialog::Browser;
+    }
+
     pub fn sources_view(&self, cx: &Context<Self>) -> Div {
         if self.boot != BootState::Ready {
             return self.engine_starting();
@@ -455,26 +459,7 @@ impl Point {
                             ),
                     );
             }
-            Dialog::Browser => {
-                body = body
-                    .w(px(480.))
-                    .child(label("Turn on browser support?"))
-                    .child("The catalog engine will restart on this computer.")
-                    .child(row().justify_end().child(close).child(button(
-                        cx,
-                        "Enable",
-                        true,
-                        |s, _| {
-                            if s.busy {
-                                return;
-                            }
-                            s.manager.close();
-                            s.settings.browser_support = true;
-                            s.save();
-                            s.refresh_search_sources();
-                        },
-                    )));
-            }
+            Dialog::Browser => return Some(self.browser_confirmation(cx)),
             Dialog::Recommended | Dialog::Store => {
                 let store = matches!(m.dialog, Dialog::Store);
                 body = body

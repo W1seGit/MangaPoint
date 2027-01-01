@@ -1,7 +1,6 @@
 //! Version checks and the desktop release offer. HTTP, streaming and checksum
 //! verification run on the catalog runtime without blocking its command loop.
 use super::*;
-use illustrations::icon;
 use mangapoint_desktop_core::updates::{
     self as releases, Applied, Apply, Update, UpdateState, VERSION,
 };
@@ -276,28 +275,7 @@ impl Point {
     }
 }
 
-fn action(
-    cx: &Context<Point>,
-    id: &'static str,
-    glyph: &'static str,
-    title: &'static str,
-    primary: bool,
-    run: impl Fn(&mut Point, &mut Context<Point>) + 'static,
-) -> Stateful<Div> {
-    button_base(cx, id, primary, run)
-        .debug_selector(move || id.into())
-        .gap(px(8.))
-        .h(px(38.))
-        .px(px(18.))
-        .text_size(px(13.775))
-        .font_weight(if primary {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .child(icon(glyph, if primary { DARK } else { INK }, 15.))
-        .child(title)
-}
+use preferences::action;
 
 impl Point {
     pub fn about_view(&self, cx: &Context<Self>) -> Div {
