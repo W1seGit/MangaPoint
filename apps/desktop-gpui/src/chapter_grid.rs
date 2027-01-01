@@ -151,11 +151,10 @@ impl Point {
 }
 
 impl Point {
-    fn empty_chapters(&self, cx: &App) -> Stateful<Div> {
-        let filter = self.series.filter.read(cx).value();
+    fn empty_chapters(&self, slot: Option<usize>, filter: &str) -> Stateful<Div> {
         col()
             .id("chapters-empty")
-            .debug_selector(|| "chapters-empty".into())
+            .debug_selector(move || selector(slot, "chapters-empty"))
             .flex_1()
             .overflow_y_scroll()
             .items_center()
@@ -183,7 +182,20 @@ impl Point {
     }
 }
 impl ChapterGrid<'_> {
-    pub fn render(self, compact: bool, height: f32, cx: &Context<Point>) -> Div {
+    pub fn natural_height(rows: usize) -> f32 {
+        if rows == 0 {
+            247.
+        } else {
+            (36. + 42. * rows as f32).max(220.)
+        }
+    }
+    pub fn render(
+        self,
+        compact: bool,
+        height: f32,
+        filter: &Entity<InputState>,
+        cx: &Context<Point>,
+    ) -> Div {
         let slot = self.slot;
         let rows = self.shown.len();
         let content_height = 36. + 42. * rows as f32;
@@ -226,8 +238,8 @@ impl ChapterGrid<'_> {
                     .when(!overflow, |r| r.rounded_tr(px(12.))),
             )
             .when_else(
-                rows == 0 && slot.is_none(),
-                |t| t.child(self.app.empty_chapters(cx)),
+                rows == 0,
+                |t| t.child(self.app.empty_chapters(slot, &filter.read(cx).value())),
                 |t| t.child(list),
             )
             .when(overflow, |t| {
@@ -243,7 +255,7 @@ impl ChapterGrid<'_> {
     fn status_width(&self, compact: bool) -> f32 {
         if compact {
             145.
-        } else if self.slot.is_some() || self.saved.is_empty() {
+        } else if self.slot.is_some() || self.saved.is_empty() || self.shown.is_empty() {
             130.
         } else if self
             .app

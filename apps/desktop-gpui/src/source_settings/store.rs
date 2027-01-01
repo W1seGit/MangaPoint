@@ -271,15 +271,7 @@ impl Point {
                     ),
             )
             .when(!m.search.read(cx).value().is_empty(), |el| {
-                el.child(clear_search("clear-store-search").on_click(cx.listener(
-                    |s, _, window, cx| {
-                        let search = &s.manager.search;
-                        search.update(cx, |v, cx| v.set_value("", window, cx));
-                        window.focus(&search.focus_handle(cx), cx);
-                        s.manager.filter(cx);
-                        cx.notify();
-                    },
-                )))
+                el.child(clear_search("clear-store-search", &m.search))
             });
         let filters = row()
             .gap(px(10.))

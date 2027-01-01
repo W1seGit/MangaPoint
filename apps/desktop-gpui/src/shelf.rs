@@ -541,21 +541,7 @@ impl Point {
             .child(
                 row()
                     .gap(px(10.))
-                    .child(
-                        div()
-                            .w(px(240.))
-                            .h(px(35.))
-                            .rounded(px(13.))
-                            .px(px(6.))
-                            .bg(rgb(SUB))
-                            .debug_selector(|| "library-filter".into())
-                            .child(
-                                Input::new(&self.filter)
-                                    .appearance(false)
-                                    .cleanable(true)
-                                    .text_color(rgb(INK)),
-                            ),
-                    )
+                    .child(table_filter(&self.filter, "library-filter", false, cx).w(px(240.)))
                     .child(sort),
             )
     }

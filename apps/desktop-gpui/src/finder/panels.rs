@@ -447,14 +447,7 @@ impl Point {
                 ),
             )
             .when(!f.find.read(cx).value().is_empty(), |v| {
-                v.child(
-                    clear_search("clear-source-filter").on_click(cx.listener(|s, _, w, cx| {
-                        s.finder.find.update(cx, |f, cx| {
-                            f.set_value("", w, cx);
-                            f.focus(w, cx);
-                        })
-                    })),
-                )
+                v.child(clear_search("clear-source-filter", &f.find))
             });
         let mut list = col().gap(px(2.));
         let mut count = 0;

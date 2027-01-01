@@ -811,27 +811,7 @@ impl Point {
                     .gap_2()
                     .flex_wrap()
                     .child(
-                        row()
-                            .w(px(280.))
-                            .h(px(35.))
-                            .gap_0()
-                            .rounded(px(13.))
-                            .px_3()
-                            .bg(rgb(SUB))
-                            .child(icon("list-filter", 0x817f7f, 16.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .ml(px(-2.))
-                                    .debug_selector(|| "chapter-filter".into())
-                                    .child(
-                                        Input::new(&self.series.filter)
-                                            .appearance(false)
-                                            .cleanable(true)
-                                            .text_color(rgb(INK)),
-                                    ),
-                            ),
+                        table_filter(&self.series.filter, "chapter-filter", true, cx).w(px(280.)),
                     )
                     .child(div().flex_1())
                     .child(
@@ -883,11 +863,7 @@ impl Point {
                 && (self.series.offline.is_some()
                     || matches!(self.series.state, LoadState::Unlinked));
         }
-        let content = if self.series.shown.is_empty() {
-            248.
-        } else {
-            36. + 42. * self.series.shown.len() as f32
-        };
+        let content = ChapterGrid::natural_height(self.series.shown.len());
         self.series.table_top + content.max(220.) + 140. + 28. > h
     }
 
@@ -949,16 +925,14 @@ impl Point {
             },
         );
         let rows = self.series.shown.len();
-        let content_height = if rows == 0 {
-            247.
-        } else {
-            36. + 42. * rows as f32
-        };
+        let content_height = ChapterGrid::natural_height(rows);
         let height = (h - self.series.table_top - 145.)
             .floor()
             .min(content_height)
             .max(220.);
-        let table = self.workspace_grid().render(w < 975., height, cx);
+        let table = self
+            .workspace_grid()
+            .render(w < 975., height, &self.series.filter, cx);
         let missing = &self.series.missing;
         self.measure_table(view.child(table).child(
             div().debug_selector(||"chapter-hint".into()).mt(px(-2.)).text_size(px(12.47))

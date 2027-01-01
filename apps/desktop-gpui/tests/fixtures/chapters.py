@@ -75,6 +75,10 @@ def exercise(profile, click, type_keys, capture, check, pixels):
     error = pixels(36, 390, 600, 28)
     if sum(r > 130 and r > g * 1.32 for r, g in zip(error[0::3], error[1::3])) < 45:
         raise RuntimeError(f"{profile.name} missing the inline range warning")
+    click(295, 372)
+    snap("cleared")
+    check([(650, 454, "3b2f2a"), (771, 486, "161210")])
+    require_ink("first chapter row after clearing", (171, 474, 250, 20), 120)
     back()
     visit("gaps", missing=[3, 4, 8, 9, 13], unavailable=[200])
     check([(291, 420, "3b2f2a"), (635, 469, "3b2f2a"), (630, 513, "161210")])

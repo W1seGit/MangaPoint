@@ -124,6 +124,12 @@ impl DownloadPlan {
         self.outer = None;
     }
 
+    pub fn showing_empty_table(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.open && e.shown.is_empty() && e.loaded().is_some())
+    }
+
     pub fn refresh(&mut self, db: &LibraryDb, queue: &queue::DownloadQueue) {
         for entry in &mut self.entries {
             entry.refresh(db, queue);
@@ -399,26 +405,7 @@ impl Point {
 
     fn plan_tools(&self, slot: usize, fields: &Fields, cx: &Context<Self>) -> Div {
         let mut tools = row().flex_wrap().gap(px(8.)).mb(px(10.)).child(
-            row()
-                .w(px(260.))
-                .h(px(35.))
-                .gap_1()
-                .px(px(12.))
-                .bg(rgb(SUB))
-                .rounded(px(13.))
-                .child(icon("list-filter", 0x817f7f, 16.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .debug_selector(move || format!("plan-{slot}-filter"))
-                        .child(
-                            Input::new(&fields.filter)
-                                .appearance(false)
-                                .cleanable(true)
-                                .text_color(rgb(INK)),
-                        ),
-                ),
+            table_filter(&fields.filter, format!("plan-{slot}-filter"), true, cx).w(px(260.)),
         );
         if self.planner.entries[slot].available > 0 {
             let range = row()
@@ -584,17 +571,10 @@ impl Point {
                         .child(error.clone()),
                 );
             }
-            if grid.shown.is_empty() {
-                section = section.child(div().text_color(rgb(0x817f7f)).child(format!(
-                    "Nothing matches “{}”. Try fewer words.",
-                    fields.filter.read(cx).value()
-                )));
-            } else {
-                let height = (h - 420.)
-                    .max(280.)
-                    .min(38. + 42. * grid.shown.len() as f32);
-                section = section.child(grid.render(w < 975., height - 2., cx));
-            }
+            let height = (h - 420.)
+                .max(280.)
+                .min(ChapterGrid::natural_height(grid.shown.len()));
+            section = section.child(grid.render(w < 975., height, &fields.filter, cx));
         }
         section
     }

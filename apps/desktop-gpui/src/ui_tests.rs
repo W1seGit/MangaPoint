@@ -900,6 +900,13 @@ fn planner_locks_saved_and_queued_rows_and_rechecks_them_on_commit(cx: &mut Test
     assert_eq!(chosen(cx, 1), (5..15).collect::<Vec<_>>());
     click(cx, "plan-1-none");
     click(cx, "plan-1-filter");
+    cx.simulate_input("no match");
+    cx.run_until_parked();
+    click(cx, "plan-1-range");
+    assert!(cx.debug_bounds("plan-1-chapters-empty").is_some());
+    assert!(cx.debug_bounds("plan-1-chapter-head").is_some());
+    click(cx, "clear-plan-1-filter");
+    assert!(cx.debug_bounds("plan-1-chapters-empty").is_none());
     cx.simulate_keystrokes("1 5");
     cx.run_until_parked();
     click(cx, "plan-1-check-all");
@@ -1052,6 +1059,7 @@ fn library_selection_only_operates_on_visible_titles_and_preserves_imports(
 
 #[gpui::test]
 fn library_empty_filters_and_information_sheet(cx: &mut TestAppContext) {
+    use gpui::Focusable;
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = app(cx);
     cx.update(|_, cx| {
@@ -1077,6 +1085,13 @@ fn library_empty_filters_and_information_sheet(cx: &mut TestAppContext) {
     click(cx, "shelf-0");
     click(cx, "library-filter");
     cx.simulate_keystrokes("z z z");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("library-empty-filter").is_some());
+    press_keys(cx, "tab");
+    click(cx, "clear-library-filter");
+    assert!(cx.debug_bounds("library-empty-filter").is_none());
+    assert!(cx.update(|w, cx| view.read(cx).filter.read(cx).focus_handle(cx).is_focused(w)));
+    cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     assert!(cx.debug_bounds("library-empty-filter").is_some());
     cx.simulate_keystrokes("ctrl-a backspace");
@@ -5892,6 +5907,9 @@ fn chapter_listing_distinguishes_waiting_empty_partial_and_missing_sources(
     cx.simulate_input("1");
     click(cx, "chapter-select");
     assert!(cx.debug_bounds("series-range-error").is_none());
+    click(cx, "clear-chapter-filter");
+    assert!(cx.debug_bounds("chapters-empty").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).picked.len()), 1);
     let mut unavailable = planner_listing(0);
     unavailable.unreachable = 1;
     receive(cx, Ok(unavailable));

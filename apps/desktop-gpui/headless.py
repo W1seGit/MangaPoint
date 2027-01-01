@@ -430,7 +430,7 @@ def chapter_round_trip(saved, click, type_keys, capture, env):
     raise RuntimeError("The reader did not remember the last page")
 
 
-def plan_chapter(saved, click, capture):
+def plan_chapter(saved, click, type_keys, capture):
     """Plan from a saved poster. The quality override must leave defaults alone."""
     click(720, 863)
     time.sleep(1.4)
@@ -438,6 +438,16 @@ def plan_chapter(saved, click, capture):
     click(140, 581)
     time.sleep(1.5)
     capture("planner")
+    click(134, 234)
+    type_keys("void")
+    click(410, 234)
+    time.sleep(0.5)
+    capture("planner-empty")
+    # The clear button is available even after focus moved to Range.
+    # Selecting chapter 23 below requires the original order to return.
+    click(275, 234)
+    time.sleep(0.5)
+    capture("planner-cleared")
     click(202, 361)
     time.sleep(0.5)
     capture("ticked")
@@ -1433,7 +1443,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                     if workflow:
                         chapter_round_trip(saved, click, type_keys, capture, isolated)
                     if planner:
-                        plan_chapter(saved, click, capture)
+                        plan_chapter(saved, click, type_keys, capture)
             if catalog:
                 (profile / "server-data/fixture.stop").touch()
 

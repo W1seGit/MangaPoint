@@ -173,22 +173,78 @@ pub fn label(s: impl Into<SharedString>) -> Div {
 }
 pub use crate::button::{Button, Effect, button, button_base};
 /// The native search field's clear affordance stays visible after blur.
-pub fn clear_search(id: &'static str) -> Stateful<Div> {
+pub fn clear_search(id: impl Into<SharedString>, field: &Entity<InputState>) -> Stateful<Div> {
+    let field = field.clone();
+    let id = id.into();
     let glyph=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14">
         <path fill="white" fill-rule="evenodd" d="M0 7 5 2H13Q14 2 14 3V11Q14 12 13 12H5Z M6 5.5 7 4.5 8.5 6 10 4.5 11 5.5 9.5 7 11 8.5 10 9.5 8.5 8 7 9.5 6 8.5 7.5 7Z"/>
     </svg>"#;
     row()
-        .id(id)
-        .debug_selector(move || id.into())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .flex_none()
         .h(px(30.))
         .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            field.update(cx, |state, cx| {
+                // This is a user edit. Refresh subscribers and preserve undo.
+                state.replace_all("", window, cx);
+                state.focus(window, cx);
+            })
+        })
         .child(
             svg()
                 .size(px(14.))
                 .text_color(rgb(INK))
                 .data(glyph.as_slice()),
         )
+}
+
+/// A search input keeps its clear button when focus moves to a range
+/// or sort control. Clearing it restores focus for the next query.
+pub fn table_filter(
+    field: &Entity<InputState>,
+    id: impl Into<SharedString>,
+    chapters: bool,
+    cx: &App,
+) -> Div {
+    let id = id.into();
+    let name = if chapters {
+        "Filter chapters"
+    } else {
+        "Filter your library"
+    };
+    row()
+        .h(px(35.))
+        .gap(px(8.))
+        .px(px(14.))
+        .rounded(px(13.))
+        .bg(rgb(SUB))
+        .when(chapters, |v| {
+            v.pl(px(12.))
+                .child(illustrations::icon("list-filter", 0x817f7f, 16.))
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .debug_selector({
+                    let id = id.clone();
+                    move || id.to_string()
+                })
+                .child(
+                    Input::new(field)
+                        .aria_label(name)
+                        .appearance(false)
+                        .focus_bordered(false)
+                        .text_color(rgb(INK))
+                        .text_size(px(14.5))
+                        .p_0(),
+                ),
+        )
+        .when(!field.read(cx).value().is_empty(), |v| {
+            v.child(clear_search(format!("clear-{id}"), field))
+        })
 }
 
 pub fn field_help(name: &'static str, tip: impl Into<SharedString>) -> Stateful<Div> {
@@ -292,7 +348,8 @@ impl Point {
             None
         } else if self.setup.active() {
             Some(self.setup.next_frame(ms))
-        } else if (matches!(self.page, Book | Chapters) && self.series.resting())
+        } else if (self.page == Planner && self.planner.showing_empty_table())
+            || (matches!(self.page, Book | Chapters) && self.series.resting())
             || (self.page == Library
                 && self
                     .shelf
