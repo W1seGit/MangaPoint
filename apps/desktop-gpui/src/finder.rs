@@ -6,7 +6,9 @@ use scene::*;
 use search_rules::{
     COMMON_GENRES, ExplicitFilter, SERIES_TYPES, SearchFilters, SearchSort, sorted_order,
 };
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap, rc::Rc};
+
+mod panels;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
@@ -37,6 +39,10 @@ pub struct Finder {
     find: Entity<InputState>,
     menu: Option<Menu>,
     sort_cursor: select::Cursor,
+    menu_focus: [FocusHandle; 3],
+    menu_anchor: Rc<Cell<gpui::Point<Pixels>>>,
+    panel_scroll: ScrollHandle,
+    focus_ring: Option<Menu>,
     changed: bool,
     over: bool,
     focus: bool,
@@ -73,6 +79,10 @@ impl Finder {
             find,
             menu: None,
             sort_cursor: select::Cursor::new(0),
+            menu_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            menu_anchor: Rc::default(),
+            panel_scroll: ScrollHandle::new(),
+            focus_ring: None,
             changed: false,
             over: false,
             focus: false,
@@ -118,7 +128,13 @@ impl Finder {
             self.transition = Some((Instant::now(), from))
         }
     }
-    pub fn focus(&mut self, on: bool) {
+    pub fn focus(&mut self, query: bool, window: &Window, cx: &App) {
+        let on = query
+            || self.menu_focus.iter().any(|f| f.is_focused(window))
+            || self.find.read(cx).focus_handle(cx).is_focused(window);
+        if !on {
+            self.focus_ring = None;
+        }
         if on != self.focus {
             self.set(|s| s.focus = on)
         }
@@ -126,6 +142,7 @@ impl Finder {
     pub fn dismiss(&mut self) {
         self.menu = None;
         self.transition = None;
+        self.focus_ring = None;
         self.over = false;
         self.focus = false;
     }
@@ -192,7 +209,9 @@ impl Point {
         cx.notify()
     }
     pub fn search(&mut self, cx: &mut Context<Self>) {
-        let text = self.query.read(cx).value().trim().to_owned();
+        self.run_search(self.query.read(cx).value().trim().to_owned(), cx)
+    }
+    fn run_search(&mut self, text: String, cx: &mut Context<Self>) {
         self.finder.reset();
         for image in self.covers.drain().filter_map(|(_, data)| data) {
             ImageSource::from(image).remove_asset(cx)
@@ -223,18 +242,25 @@ impl Point {
     }
     fn close_search_menu(&mut self, cx: &mut Context<Self>) {
         self.finder.set(|f| f.menu = None);
-        if std::mem::take(&mut self.finder.changed) {
-            self.save();
-            if !self.finder.submitted.is_empty() {
-                self.search(cx)
-            }
+        if std::mem::take(&mut self.finder.changed) && !self.finder.submitted.is_empty() {
+            // An unsubmitted edit must not replace the query behind these results.
+            self.run_search(self.finder.submitted.clone(), cx);
         }
         cx.notify()
     }
-    pub fn escape_search(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.finder.menu.is_none() {
+    pub fn escape_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.finder.menu else {
+            if self.query.read(cx).focus_handle(cx).is_focused(window) {
+                self.query
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                window.focus(&self.page_focus, cx);
+                cx.notify();
+                return true;
+            }
             return false;
-        }
+        };
+        self.finder.focus_ring = Some(menu);
+        window.focus(&self.finder.menu_focus[menu as usize], cx);
         self.close_search_menu(cx);
         true
     }
@@ -257,64 +283,6 @@ impl Point {
         {
             window.request_animation_frame()
         }
-    }
-    fn menu_button(
-        &self,
-        id: &'static str,
-        text: String,
-        menu: Menu,
-        reveal: f32,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let enabled = menu != Menu::Sources || !self.finder.sources.is_empty();
-        let color = if menu == Menu::Sources { INK } else { 0x817f7f };
-        row()
-            .id(id)
-            .debug_selector(move || id.into())
-            .flex_none()
-            .rounded(px(13.))
-            .h(px(29.))
-            .gap(px(7.))
-            .bg(rgb(if menu == Menu::Sources {
-                0x2a211d
-            } else {
-                THIRD
-            }))
-            .text_color(rgb(color))
-            .text_size(px(14.))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .when(
-                menu == Menu::Sort && self.finder.menu == Some(Menu::Sort),
-                |b| b.bg(rgb(0x52413a)).text_color(rgb(INK)),
-            )
-            .opacity(reveal * if enabled { 1. } else { 0.45 })
-            .max_w(px(240. * reveal))
-            .px(px(12. * reveal))
-            .mr(px(-14. * (1. - reveal)))
-            .child(text)
-            .child(icon("chevron-down", color, 13.))
-            .when(enabled, |el| {
-                el.cursor_pointer()
-                    .hover(|el| el.bg(rgb(0x52413a)).text_color(rgb(INK)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let prev = s.finder.menu;
-                        if prev.is_some() {
-                            s.close_search_menu(cx)
-                        }
-                        if prev != Some(menu) {
-                            if menu == Menu::Sort {
-                                let i = SearchSort::ALL
-                                    .iter()
-                                    .position(|v| *v == s.finder.sort)
-                                    .unwrap_or(0);
-                                s.finder.sort_cursor = select::Cursor::new(i);
-                            }
-                            s.finder.set(|f| f.menu = Some(menu))
-                        }
-                        cx.notify()
-                    }))
-            })
     }
     pub fn search_pills(&self, window: &Window, cx: &Context<Self>) -> Div {
         let f = &self.finder;
@@ -374,54 +342,54 @@ impl Point {
             pills = pills.child(self.menu_button("search-sources", sources, Menu::Sources, p, cx))
         }
         if p < 1. {
-            pills = pills.children(included.into_iter().map(|s| folded(s.name.clone(), true)))
+            pills = pills.children(included.iter().map(|s| folded(s.name.clone(), true)))
+        }
+        if total > 0 && included.is_empty() {
+            pills = pills.child(
+                div()
+                    .px(px(4.))
+                    .py(px(5.))
+                    .text_size(px(12.47))
+                    .text_color(rgb(0x817f7f))
+                    .child("No source is chosen. Point at the box and open the sources list."),
+            );
         }
         pills
     }
-    pub fn search_container(&self, form: Div, w: f32, h: f32, cx: &Context<Self>) -> Stateful<Div> {
-        let mut form = form
-            .id("search-container")
+    pub fn search_container(
+        &self,
+        form: Div,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let f = &self.finder;
+        let raised = f.focus && f.menu.is_none();
+        let active = f.focus || f.over || f.menu.is_some();
+        let animate = |key, value: bool, w: &mut Window| {
+            if self.settings.animations == library::Animations::Clean {
+                animate_value(key, f32::from(value), 0.25, [0.25, 0.1, 0.25, 1.], w, cx)
+            } else {
+                f32::from(value)
+            }
+        };
+        let lift = animate("query-lift", raised, window);
+        let shade = animate("query-shadow", active, window);
+
+        form.id("search-container")
             .flex_none()
             .on_hover(cx.listener(|s, over, _, cx| {
                 s.finder.set(|f| f.over = *over);
                 cx.notify()
             }))
-            .when(self.finder.focus, |el| {
-                el.relative().mt(px(-2.)).mb(px(2.)).shadow_xl()
-            });
-        if let Some(menu) = self.finder.menu {
-            let content = match menu {
-                Menu::Sort => return form,
-                Menu::Filters => self.filter_menu(cx),
-                Menu::Sources => self.source_menu(h, cx),
-            };
-            let width = 480_f32.min(w - 32.);
-            let popup = content
-                .id("search-menu")
-                .on_mouse_down_out(cx.listener(|s, _, _, cx| s.close_search_menu(cx)))
-                .occlude()
-                .w(px(width))
-                .max_h(px((h - 40.).min(560.)))
-                .overflow_y_scroll()
-                .p_3()
-                .bg(rgb(DARK))
-                .rounded(px(18.))
-                .border_1()
-                .border_color(rgb(THIRD))
-                .shadow_lg();
-            form = form.child(
-                div().absolute().left(px(14.)).top_full().child(
-                    deferred(
-                        anchored()
-                            .offset(point(px(0.), px(6.)))
-                            .snap_to_window_with_margin(px(12.))
-                            .child(popup),
-                    )
-                    .with_priority(2),
-                ),
-            );
-        }
-        form
+            .mt(px(-2. * lift))
+            .mb(px(2. * lift))
+            .shadow(vec![BoxShadow {
+                inset: false,
+                offset: point(px(0.), px(12. + 4. * shade)),
+                blur_radius: px(16. + 4. * shade),
+                spread_radius: px(0.),
+                color: rgba((255. * (0.28 + 0.14 * shade)).round() as u32).into(),
+            }])
     }
     pub fn search_sort_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         if self.finder.menu != Some(Menu::Sort) {
@@ -448,13 +416,25 @@ impl Point {
 
     fn sort_control(&self, window: &Window, cx: &Context<Self>) -> Div {
         let label: SharedString = format!("Sort: {}", self.finder.sort.label()).into();
-        let mut control = col().gap_0().relative().flex_none().child(self.menu_button(
-            "search-sort",
-            label.to_string(),
-            Menu::Sort,
-            1.,
-            cx,
-        ));
+        let anchor = self.finder.menu_anchor.clone();
+        let open = self.finder.menu.is_some();
+        let view = cx.weak_entity();
+        let mut control = col()
+            .gap_0()
+            .relative()
+            .flex_none()
+            .on_children_prepainted(move |rects, w, cx| {
+                if let Some(b) = rects.first() {
+                    let position = point(b.left(), b.bottom() + px(18.));
+                    if anchor.replace(position) != position && open {
+                        let view = view.clone();
+                        w.defer(cx, move |_, cx| {
+                            let _ = view.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                }
+            })
+            .child(self.menu_button("search-sort", label.to_string(), Menu::Sort, 1., cx));
         if self.finder.menu == Some(Menu::Sort) {
             let run = window.text_style().to_run(label.len());
             let text = window
@@ -494,190 +474,6 @@ impl Point {
         }
         control
     }
-    fn filter_menu(&self, cx: &Context<Self>) -> Div {
-        let f = &self.finder.filters;
-        let mut menu = col().gap_3();
-        for (i, title) in ["Type", "Explicit content", "Genre"]
-            .into_iter()
-            .enumerate()
-        {
-            menu = menu.child(
-                row()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(
-                        button_base(cx, format!("filter-clear-{i}"), false, move |s, _| {
-                            let filters = &mut s.finder.filters;
-                            match i {
-                                0 => filters.types.clear(),
-                                1 => filters.explicit = ExplicitFilter::Show,
-                                _ => filters.genres.clear(),
-                            }
-                            s.finder.reorder()
-                        })
-                        .h(px(24.))
-                        .text_size(px(12.))
-                        .child("Clear"),
-                    ),
-            );
-            let mut options = row().flex_wrap().gap(px(6.));
-            if i == 1 {
-                for (value, name) in [
-                    (ExplicitFilter::Show, "Show"),
-                    (ExplicitFilter::Hide, "Hide"),
-                    (ExplicitFilter::Only, "Only"),
-                ] {
-                    options = options.child(
-                        button(cx, name, f.explicit == value, move |s, _| {
-                            s.finder.filters.explicit = value;
-                            s.finder.reorder()
-                        })
-                        .h(px(29.))
-                        .px_3()
-                        .debug_selector(move || format!("filter-{name}")),
-                    )
-                }
-            } else {
-                let (choices, selected, all) = if i == 0 {
-                    (&SERIES_TYPES[..], &f.types, "All types")
-                } else {
-                    (&COMMON_GENRES[..], &f.genres, "All genres")
-                };
-                for &word in std::iter::once(&all).chain(choices) {
-                    let active = if word == all {
-                        selected.is_empty()
-                    } else {
-                        selected.iter().any(|v| v == word)
-                    };
-                    options = options.child(
-                        button(cx, word, active, move |s, _| {
-                            let filter = &mut s.finder.filters;
-                            let list = if i == 0 {
-                                &mut filter.types
-                            } else {
-                                &mut filter.genres
-                            };
-                            if word == all {
-                                list.clear()
-                            } else {
-                                toggle(list, word)
-                            }
-                            s.finder.reorder()
-                        })
-                        .h(px(29.))
-                        .px_3()
-                        .debug_selector(move || format!("filter-{word}")),
-                    )
-                }
-            }
-            menu = menu.child(options.flex_none())
-        }
-        menu.child(
-            row()
-                .justify_between()
-                .child(button(cx, "Clear all", false, |s, _| {
-                    s.finder.filters = Default::default();
-                    s.finder.reorder()
-                }))
-                .child(
-                    button(cx, "Done", true, Self::close_search_menu)
-                        .debug_selector(|| "filters-done".into()),
-                ),
-        )
-    }
-    fn source_menu(&self, h: f32, cx: &Context<Self>) -> Div {
-        let f = &self.finder;
-        let query = f.find.read(cx).value().trim().to_lowercase();
-        let mut quick = row().gap_2();
-        for (i, name) in ["All", "None", "Tested OK"].into_iter().enumerate() {
-            quick =
-                quick.child(
-                    button(cx, name, false, move |s, _| {
-                        s.settings.search_excluded_sources =
-                            s.finder
-                                .sources
-                                .iter()
-                                .filter(|source| {
-                                    i == 1
-                                        || (i == 2
-                                            && !s.finder.health.latest(&source.id).is_some_and(
-                                                |t| t.verdict == library::Verdict::Pass,
-                                            ))
-                                })
-                                .map(|source| source.id.clone())
-                                .collect();
-                        s.finder.changed = true;
-                    })
-                    .debug_selector(move || format!("source-{i}")),
-                )
-        }
-        let mut list = col()
-            .gap_1()
-            .max_h(px((h * 0.32).min(320.)))
-            .id("installed-list")
-            .overflow_y_scroll();
-        let mut count = 0;
-        for (i, source) in f.sources.iter().enumerate() {
-            if !query.is_empty()
-                && !source.name.to_lowercase().contains(&query)
-                && !source.lang.to_lowercase().contains(&query)
-            {
-                continue;
-            }
-            let id = source.id.clone();
-            let included = !self.settings.search_excluded_sources.contains(&id);
-            let verdict = f
-                .health
-                .latest(&id)
-                .map(|t| wording::verdict_label(t.verdict));
-            list = list.child(
-                row()
-                    .id(("source", i))
-                    .debug_selector(move || format!("source-row-{i}"))
-                    .cursor_pointer()
-                    .px_2()
-                    .h(px(38.))
-                    .flex_none()
-                    .rounded_lg()
-                    .hover(|r| r.bg(rgb(SUB)))
-                    .child(
-                        div()
-                            .size(px(17.))
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(INK))
-                            .when(included, |box_| {
-                                box_.bg(rgb(INK)).child(icon("check", DARK, 15.))
-                            }),
-                    )
-                    .child(div().flex_1().truncate().child(source.name.clone()))
-                    .child(source.lang.clone())
-                    .children(verdict)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        toggle(&mut s.settings.search_excluded_sources, &id);
-                        s.finder.changed = true;
-                        cx.notify()
-                    })),
-            );
-            count += 1;
-        }
-        if count == 0 {
-            list = list.child("No source matches that.")
-        }
-        col()
-            .child(quick)
-            .child(Input::new(&f.find).cleanable(true))
-            .child(list)
-            .child(
-                row().justify_end().child(
-                    button(cx, "Done", true, Self::close_search_menu)
-                        .debug_selector(|| "sources-done".into()),
-                ),
-            )
-    }
-}
-
-impl Point {
     pub fn keep_result(
         &self,
         title: String,
@@ -928,7 +724,15 @@ impl Point {
             let pending = f.results.len().min(150).saturating_sub(f.tags.len());
             body = body.child(
                 row()
+                    .debug_selector(|| "filter-summary".into())
+                    .flex_none()
                     .flex_wrap()
+                    .mt(px(-4.))
+                    .mb(px(4.))
+                    .text_color(rgb(0x817f7f))
+                    .text_size(px(12.47))
+                    .line_height(px(18.))
+                    .gap(px(12.))
                     .child(format!(
                         "Showing {} of {} results",
                         f.order.len(),
@@ -938,10 +742,18 @@ impl Point {
                         r.child(illustrations::loader(self.sprite_time(), 36.))
                             .child(format!("Checking the genres of {pending} more…"))
                     })
-                    .child(button(cx, "Clear filters", false, |s, _| {
-                        s.finder.filters = SearchFilters::default();
-                        s.finder.reorder();
-                    })),
+                    .child(
+                        button(cx, "Clear filters", false, |s, _| {
+                            s.finder.filters = SearchFilters::default();
+                            s.finder.reorder();
+                        })
+                        .debug_selector(|| "clear-filters".into())
+                        .bg(transparent_black())
+                        .text_color(rgb(0x817f7f))
+                        .px(px(16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(13.05)),
+                    ),
             );
         }
         if !f.failures.is_empty() && !searching {

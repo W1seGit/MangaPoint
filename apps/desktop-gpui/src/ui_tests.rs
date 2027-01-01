@@ -5492,3 +5492,114 @@ fn import_fold_interpolates_and_reverses_from_the_visible_height(cx: &mut TestAp
     advance_frame(cx, 200);
     assert!((height(cx) - expanded).abs() < px(2.));
 }
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn search_panels_keep_the_reference_locations_and_restore_focus(cx: &mut TestAppContext) {
+    let mut context = linux_fonts(cx);
+    let (view, cx) = app(&mut context);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| view.update(cx, search_fixture));
+    cx.run_until_parked();
+    click(cx, "query");
+    click(cx, "search-filters");
+    for (name, x, y) in [
+        ("filter-Manga", 145., 205.),
+        ("filter-Action", 150., 326.),
+        ("filter-Tragedy", 314., 449.),
+        ("filters-done", 483., 504.),
+    ] {
+        let b = cx.debug_bounds(name).unwrap();
+        assert!(b.contains(&gpui::point(px(x), px(y))), "{name} {b:?}");
+    }
+    let panel = cx.debug_bounds("search-menu").unwrap();
+    assert_eq!(panel.size.width, px(480.));
+    assert!(
+        (f32::from(panel.size.height) - 375.).abs() <= 1.,
+        "{panel:?}"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("filter-Manga").is_none());
+    assert!(cx.debug_bounds("search-sources").is_some());
+    click(cx, "search-sources");
+    let panel = cx.debug_bounds("search-menu").unwrap();
+    assert!(
+        (f32::from(panel.size.height) - 249.).abs() <= 1.,
+        "{panel:?}"
+    );
+    click(cx, "source-1");
+    click(cx, "source-row-0");
+    click(cx, "sources-done");
+    cx.update(|_, cx| assert_eq!(view.read(cx).settings.search_excluded_sources, ["Second"]));
+}
+
+#[gpui::test]
+fn changing_search_sources_saves_immediately_and_reuses_only_the_submitted_query(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = app(cx);
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            search_fixture(s, cx)
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "query");
+    cx.simulate_input("Not submitted");
+    click(cx, "search-sources");
+    click(cx, "source-row-0");
+    let super::Command::Settings(settings) = rx.try_recv().unwrap().0 else {
+        panic!("settings")
+    };
+    assert_eq!(settings.search_excluded_sources, ["First"]);
+    assert!(rx.is_empty());
+    click(cx, "sources-done");
+    let super::Command::Search(_, query) = rx.try_recv().unwrap().0 else {
+        panic!("search")
+    };
+    assert_eq!(query, "Test");
+    cx.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).query.read(cx).value().as_ref(),
+            "Not submitted"
+        )
+    });
+}
+
+#[gpui::test]
+fn search_clears_results_only_on_submit_and_blocks_clicks_through_the_menu(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| view.update(cx, search_fixture));
+    cx.run_until_parked();
+    click(cx, "query");
+    cx.simulate_input("Sky");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).finder.submitted.clone()),
+        "Test"
+    );
+    cx.simulate_input("Leave these results alone");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(view.read(cx).query.read(cx).value().is_empty());
+        assert_eq!(view.read(cx).finder.submitted, "Test");
+    });
+    click(cx, "query");
+    click(cx, "search-sources");
+    cx.simulate_click(gpui::point(px(760.), px(413.)), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("source-input").is_none());
+    assert!(cx.update(|_, cx| view.read(cx).page == Page::Search));
+    click(cx, "query");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).finder.submitted.is_empty()));
+}

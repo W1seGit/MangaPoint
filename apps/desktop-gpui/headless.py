@@ -123,6 +123,92 @@ def check_option(env, x, y, rows, selected_row):
         raise RuntimeError(f"Expected row {selected_row + 1} at {x},{y}, highlighted pixels {counts}")
 
 
+def filter_walk(profile, click, type_keys, capture, env):
+    """Exercise the two panel heights, dismissal and a change of sources."""
+    trace = profile / "server-data/fixture-searches"
+    trace.touch()
+
+    def snap(label, delay=0.65):
+        time.sleep(delay)
+        capture(label)
+
+    def requests(expected):
+        actual = sorted(trace.read_text().splitlines())
+        if actual != expected:
+            raise RuntimeError(f"{profile.name} catalog expected {expected}, saw {actual}")
+
+    def open_sources():
+        click(358, 122, "hover")
+        time.sleep(0.5)
+        click(358, 122)
+        time.sleep(0.4)
+
+    click(621, 477, "hover")
+    time.sleep(0.65)
+    click(486, 519)
+    snap("before-query")
+    click(545, 670, "scroll", 7)
+    snap("before-scrolled")
+    type_keys("-k", "Escape")
+    time.sleep(0.55)
+    click(716, 470)
+    type_keys("Sky Garden", "-s", "300", "-k", "Return")
+    snap("results", 2)
+    requests(["1 True", "2 True"])
+    trace.write_text("")
+    click(258, 120)
+    snap("filters")
+    check_colors(env, [(68, 206, "aa8d7e"), (68, 327, "aa8d7e")])
+    click(145, 202)
+    click(150, 326)
+    snap("filtered")
+    check_colors(env, [(120, 206, "aa8d7e"), (120, 326, "aa8d7e")])
+    click(482, 505)
+    snap("no-matches")
+    check_colors(env, [(150, 302, "1e1916")])
+    click(258, 121)
+    time.sleep(0.5)
+    click(505, 177)
+    click(505, 296)
+    snap("cleared")
+    type_keys("-k", "Escape")
+    time.sleep(0.6)
+    open_sources()
+    snap("sources")
+    # This is directly over a poster. Only the menu should close.
+    click(760, 413)
+    snap("dismissed")
+    check_colors(env, [(706, 104, "3b2f2a"), (150, 302, "793f59")])
+    click(156, 69)
+    type_keys("-M", "ctrl", "-k", "a", "-m", "ctrl", "Draft")
+    open_sources()
+    click(145, 185)
+    snap("none")
+    click(160, 225)
+    type_keys("fire")
+    snap("matching-language-or-name")
+    click(78, 275)
+    snap("selected")
+    settings = json.loads((profile / "settings.json").read_text())
+    if settings.get("search_excluded_sources") != ["1"]:
+        raise RuntimeError(f"{profile.name} did not immediately save its source choice")
+    requests([])
+    click(477, 346)
+    snap("applied", 2.1)
+    requests(["2 True"])
+    check_colors(env, [(150, 302, "793f59")])
+    click(143, 69)
+    type_keys("-k", "Escape")
+    snap("query-cleared")
+    check_colors(env, [(150, 302, "793f59")])
+    # WebKit can clear the displayed value on Escape without emitting
+    # an input event. Enter an explicit blank to commit an empty query.
+    click(143, 69)
+    type_keys("-M", "ctrl", "-k", "a", "-m", "ctrl", "-k", "space", "-s", "250", "-k", "Return")
+    snap("returned-home", 1.4)
+    check_colors(env, [(716, 485, "3b2f2a")])
+
+
 def sort_walk(page, click, capture, env):
     # Hit the same option in each process. Close, reopen and read the
     # highlighted row so a menu with incorrect row spacing fails the test.
@@ -1043,6 +1129,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     workflow = scenario == "workflow"
     planner = scenario == "planner"
     imported = scenario == "imported"
+    filters = scenario == "filters"
     review = scenario == "review"
     export = scenario in ("export", "editor", "original")
     updates = scenario == "updates"
@@ -1051,7 +1138,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     sources = scenario == "sources"
     onboarding = scenario == "onboarding"
     dock = scenario == "dock"
-    start_in_app = review or imported or export or updates or settings or devices or sources or dock
+    start_in_app = filters or review or imported or export or updates or settings or devices or sources or dock
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -1178,6 +1265,8 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                     if not 0.88 <= ratio <= 1.12:
                         raise RuntimeError("Text weight or placement differs from the original")
                 reference_coverage = coverage
+            elif filters:
+                filter_walk(profile, click, type_keys, capture, isolated)
             elif review:
                 from runpy import run_path
                 fixture = run_path(str(Path(__file__).parent / "tests/fixtures/review.py"))
@@ -1309,6 +1398,7 @@ def main():
         "original": "Compare color previews and original-quality CBZ and PDF exports",
         "editor": "Apply crop, zoom and shading edits and compare the exported pages",
         "export": "Compare local XTC exports from the two real editors",
+        "filters": "Check filter panels, source persistence and actual search requests",
         "review": "Review, combine and resolve duplicate imports, comparing saved bytes on disk",
         "imported": "Edit an imported book, compare cover bytes and verify a restart",
         "planner": "Plan a chapter from the library and verify the quality override",

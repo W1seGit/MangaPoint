@@ -256,11 +256,7 @@ impl Point {
             if matches!(event, InputEvent::Focus | InputEvent::Blur) {
                 cx.notify();
             }
-            if matches!(event, InputEvent::PressEnter { .. })
-                || (matches!(event, InputEvent::Change)
-                    && this.query.read(cx).value().is_empty()
-                    && !this.finder.submitted.is_empty())
-            {
+            if matches!(event, InputEvent::PressEnter { .. }) {
                 this.search(cx);
                 cx.notify();
             }

@@ -337,8 +337,11 @@ impl Point {
         self.sync_editor(window, cx);
         let idle = self.page == Search && self.finder.submitted.is_empty();
         if self.page == Search {
-            self.finder
-                .focus(self.query.read(cx).focus_handle(cx).is_focused(window));
+            self.finder.focus(
+                self.query.read(cx).focus_handle(cx).is_focused(window),
+                window,
+                cx,
+            );
             self.search_motion(window)
         }
         if self.settings.animations == library::Animations::Clean
@@ -496,7 +499,7 @@ impl Point {
                 }
                 if s.page == Search
                     && (s.search_sort_key(&e.keystroke.key, cx)
-                        || e.keystroke.key == "escape" && s.escape_search(cx))
+                        || e.keystroke.key == "escape" && s.escape_search(window, cx))
                 {
                     cx.stop_propagation();
                 }
@@ -650,6 +653,9 @@ impl Point {
                 r.child(self.results_scrollbar(window.viewport_size()))
             })
             .child(self.dock(w, cx))
+            .when(self.page == Search, |r| {
+                r.children(self.search_panel(window, cx))
+            })
             .when(
                 matches!(self.page, Book | Chapters) && !self.picked.is_empty(),
                 |root| root.child(self.selection_bar(w, window, cx)),

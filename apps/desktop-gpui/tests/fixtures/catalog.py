@@ -134,6 +134,12 @@ def answer(query):
         ]}}
     if "fetchSourceManga" in query:
         source = int(re.search(r'source:"(\d+)"', query)[1])
+        # Only the search-controls walkthrough creates this trace. Record
+        # source IDs and whether the known fixture query was reused.
+        trace = root / "fixture-searches"
+        if trace.is_file():
+            with trace.open("a") as log:
+                print(source, 'query:"Sky Garden"' in query, file=log)
         items = [series(100 * source + i) for i in range(len(TITLES))]
         # Let one source fail the reference search. The rest complete all
         # checks, including the download and validation of a real PNG.

@@ -552,7 +552,7 @@ impl Point {
         idle: bool,
         w: f32,
         h: f32,
-        window: &Window,
+        window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
         let mut form = col().gap_0().w_full().items_center();
@@ -636,21 +636,22 @@ impl Point {
                     .rounded(px(25.))
                     .p(px(14.))
                     .pt(px(20.))
-                    .shadow_lg()
                     .child(
                         div()
                             .debug_selector(|| "query".into())
                             .h(px(24.))
                             .px_2()
                             .text_size(px(20.))
+                            .relative()
+                            .top(px(-4.))
                             .child(
                                 Input::new(&self.query)
+                                    .text_color(rgb(INK))
                                     .text_size(px(20.))
                                     .line_height(px(24.))
                                     .h(px(24.))
                                     .p_0()
-                                    .appearance(false)
-                                    .cleanable(true),
+                                    .appearance(false),
                             ),
                     )
                     .child(
@@ -659,8 +660,7 @@ impl Point {
                             .child(self.search_pills(window, cx))
                             .child(submit),
                     ),
-                w,
-                h,
+                window,
                 cx,
             ),
         )
