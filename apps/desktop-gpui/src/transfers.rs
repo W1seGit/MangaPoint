@@ -246,13 +246,6 @@ impl Point {
             .tx
             .try_send((Command::SaveQueue(self.queue.to_saved()), CancelFlag::new()));
     }
-    pub fn waiting_count(&self) -> usize {
-        self.queue
-            .batches
-            .iter()
-            .filter(|b| b.status.is_active())
-            .count()
-    }
     pub fn start_next(&mut self) {
         if self.busy {
             return;

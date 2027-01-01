@@ -66,6 +66,7 @@ python3 apps/desktop-gpui/headless.py --catalog
 python3 apps/desktop-gpui/headless.py --keyboard
 python3 apps/desktop-gpui/headless.py --filters
 python3 apps/desktop-gpui/headless.py --library
+python3 apps/desktop-gpui/headless.py --tasks
 python3 apps/desktop-gpui/headless.py --chapters
 python3 apps/desktop-gpui/headless.py --workflow
 python3 apps/desktop-gpui/headless.py --planner
@@ -94,6 +95,8 @@ Use `--keyboard` to search by typing after launch, open and close Filters, trave
 Use `--filters` to scroll the filters before searching, narrow and clear the results, dismiss the source panel over a poster, then change and save the enabled sources. The fixture checks the query and the source IDs it receives, including a rerun while the search box holds an unsubmitted draft.
 
 Use `--library` to measure poster lift and press, inspect the menu and information sheet, and filter a mixed selection. It cancels and confirms removal in two temporary libraries, verifies the downloaded files and cached cover are gone, and checks every imported page and the cover again after restart.
+
+Use `--tasks` to reorder, pause, retry and cancel batches from a saved queue. The test clears history, copies a preset from an export, and removes missing and present files from a temporary folder. It verifies that the downloaded pages survive. It then restarts both apps, pauses a real transfer from the offline catalog, checks the dock and progress bar, and compares the files after resuming the unfinished chapter.
 
 Use `--chapters` to hold a slow chapter request open and exercise empty filters, invalid ranges, gaps, a missing source and the offline list. Both apps use a disposable saved series. The check also cancels deletion and verifies the chapter keys and file sizes on disk.
 

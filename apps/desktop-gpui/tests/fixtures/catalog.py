@@ -195,6 +195,16 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/(?:cover|page/\d+)/(\d+)\.png", self.path)
         if not match:
             return self.send_error(404)
+        # Let the Tasks comparison interrupt an actual partially downloaded
+        # chapter. Keep chapter 5 and the first page of chapter 6 unblocked.
+        gate = root / "fixture-pages.wait"
+        if self.path.startswith("/page/100006/") and match[1] != "0" and gate.exists():
+            (root / "fixture-pages.requested").touch()
+            until = time.monotonic() + 15
+            while gate.exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            if not root.exists():
+                return
         self.reply("image/png", page(int(match[1])))
 
     def do_POST(self):

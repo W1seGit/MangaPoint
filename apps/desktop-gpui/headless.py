@@ -1220,6 +1220,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     imported = scenario == "imported"
     keyboard = scenario == "keyboard"
     library = scenario == "library"
+    tasks = scenario == "tasks"
     chapters = scenario == "chapters"
     filters = scenario == "filters"
     review = scenario == "review"
@@ -1230,7 +1231,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     sources = scenario == "sources"
     onboarding = scenario == "onboarding"
     dock = scenario == "dock"
-    start_in_app = library or chapters or keyboard or filters or review or imported or export or updates or settings or devices or sources or dock
+    start_in_app = tasks or library or chapters or keyboard or filters or review or imported or export or updates or settings or devices or sources or dock
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -1242,6 +1243,8 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     reference_sources = None
     reference_readers = None
     reference_review = None
+    reference_presets = None
+    reference_download = None
     reference_cover = None
     reference_export = None
     reference_coverage = None
@@ -1256,6 +1259,10 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                 "color_screens_checked": True} if onboarding else {}),
             **({"export": {"output_dir": str(profile / "local-export")}} if export else {}),
         }))
+        if tasks:
+            from runpy import run_path
+            history = run_path(str(Path(__file__).parent / "tests/fixtures/tasks.py"))
+            waiting = history["seed"](profile)
         if library:
             from runpy import run_path
             shelf = run_path(str(Path(__file__).parent / "tests/fixtures/library.py"))
@@ -1377,6 +1384,13 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                     if not 0.88 <= ratio <= 1.12:
                         raise RuntimeError("Text weight or placement differs from the original")
                 reference_coverage = coverage
+            elif tasks:
+                presets = history["walk"](
+                    profile, click, type_keys, capture, lambda *box: pixels_in(isolated, *box),
+                )
+                if reference_presets is not None and presets != reference_presets:
+                    raise RuntimeError("The settings saved from Tasks differ between apps")
+                reference_presets = presets
             elif library:
                 remaining = shelf["walk"](
                     name, profile, click, type_keys, capture,
@@ -1464,10 +1478,14 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
             if catalog:
                 (profile / "server-data/fixture.stop").touch()
 
-        if library or imported or review or settings or onboarding:
-            # Restart the normal binary against this exact disposable profile.
-            # The same poster must be visible from disk with no cache present.
+        if tasks or library or imported or review or settings or onboarding:
+            # Restart the normal binary against the same disposable profile.
             time.sleep(0.4)
+            if tasks:
+                # Resume a batch from disk after the history cleanup.
+                (profile / "queue.json").write_text(json.dumps(dict(
+                    batches=[waiting], paused=True, next_id=5,
+                )))
             (profile / "server-data/fixture.stop").unlink(missing_ok=True)
             with (output / f"{name}.log").open("a") as log, running(
                 [app], env=isolated, stdout=log, stderr=sp.STDOUT
@@ -1475,6 +1493,15 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                 time.sleep(2)
                 fullscreen(runtime, isolated)
                 time.sleep(1)
+                if tasks:
+                    files = history["transfer"](
+                        profile, click, capture, lambda *box: pixels_in(isolated, *box),
+                    )
+                    if reference_download is not None and files != reference_download:
+                        raise RuntimeError("Downloaded bytes differ after pausing and resuming")
+                    reference_download = files
+                    (profile / "server-data/fixture.stop").touch()
+                    continue
                 if onboarding:
                     capture("reopened")
                     if not selected(isolated, 652):
@@ -1530,6 +1557,7 @@ def main():
         "original": "Compare color previews and original-quality CBZ and PDF exports",
         "editor": "Apply crop, zoom and shading edits and compare the exported pages",
         "export": "Compare local XTC exports from the two real editors",
+        "tasks": "Check saved queue actions, retries, multi-file exports and presets",
         "library": "Compare poster motion, filtering and deletion with a mixed library",
         "chapters": "Exercise loading, empty results, partial sources and saved chapters offline",
         "keyboard": "Check typing, keyboard activation and the dock with both binaries",

@@ -73,6 +73,7 @@ impl Fill {
 #[derive(Default)]
 pub(super) struct Motion {
     badge: Option<Instant>,
+    badge_count: usize,
     chip: Option<Instant>,
     actions: Option<(Page, Instant)>,
     fill: Fill,
@@ -202,7 +203,9 @@ impl Point {
         {
             self.motion.actions = Some((self.page, Instant::now()));
         }
-        let waiting = self.waiting_count();
+        // Paused batches still own their chapters but don't take a turn
+        // in the queue. Match the Tasks badge without rescanning per icon.
+        let (running, waiting, _) = self.queue.counts();
         let m = &mut self.motion;
         let age = m
             .mounted
@@ -210,7 +213,8 @@ impl Point {
             .elapsed()
             .as_secs_f32();
         let full = self.settings.animations == library::Animations::Clean;
-        if waiting == 0 {
+        m.badge_count = running + waiting;
+        if m.badge_count == 0 {
             m.badge = None;
         } else {
             m.badge.get_or_insert_with(Instant::now);
@@ -640,7 +644,7 @@ impl Point {
                             ),
                     );
                 }
-                if page == Tasks && self.waiting_count() > 0 {
+                if page == Tasks && self.motion.badge_count > 0 {
                     let (ink, paper) = if on { (INK, DARK) } else { (DARK, INK) };
                     let pop = if full {
                         self.motion
@@ -668,7 +672,7 @@ impl Point {
                             .text_size(px(11. * k))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_center()
-                            .child(self.waiting_count().to_string()),
+                            .child(self.motion.badge_count.to_string()),
                     );
                 }
                 dock = dock.child(self.interactive(item, i, cx).on_click(cx.listener(

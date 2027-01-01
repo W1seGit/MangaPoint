@@ -120,20 +120,88 @@ fn chip(text: impl Into<SharedString>, color: u32) -> Div {
         .text_color(rgb(color))
         .child(text.into())
 }
-pub fn meter(fraction: f32) -> Div {
-    div()
-        .w_full()
-        .h(px(6.))
-        .rounded_full()
-        .bg(rgb(THIRD))
-        .child(
-            div()
-                .h_full()
-                .rounded_full()
-                .bg(rgb(INK))
-                .w(relative(fraction.clamp(0., 1.))),
-        )
+/// Keep each row's animation with its GPUI element. Starting a chapter
+/// slides a 35% bar until the page count is available. Measured progress
+/// follows the same quarter-second ease and percent rounding as the reader.
+#[derive(IntoElement)]
+struct ProgressFill {
+    fraction: Option<f32>,
+    chapter: bool,
 }
+
+impl RenderOnce for ProgressFill {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (width, left, selector) = match self.fraction {
+            Some(value) => {
+                let target = (100. * value.clamp(0., 1.)).round() / 100.;
+                let fill = animate_value(
+                    "progress-width",
+                    target,
+                    0.25,
+                    [0.25, 0.1, 0.25, 1.],
+                    window,
+                    cx,
+                );
+                (
+                    fill,
+                    0.,
+                    if self.chapter {
+                        "chapter-fill"
+                    } else {
+                        "meter-fill"
+                    },
+                )
+            }
+            None => {
+                let now = cx.background_executor().now();
+                let t = window.with_global_id("progress-start".into(), |id, window| {
+                    window.with_element_state(id, |start: Option<Instant>, window| {
+                        let start = start.unwrap_or(now);
+                        window.request_animation_frame();
+                        (
+                            (now.duration_since(start).as_secs_f32() / 1.1).fract(),
+                            start,
+                        )
+                    })
+                });
+                let left = lerp(-0.35, 1., ease(t, [0.42, 0., 0.58, 1.]));
+                (0.35, left, "chapter-busy")
+            }
+        };
+        div()
+            .absolute()
+            .h_full()
+            .rounded_full()
+            .bg(rgb(INK))
+            .debug_selector(move || selector.into())
+            .left(relative(left))
+            .w(relative(width))
+    }
+}
+
+fn track(fill: ProgressFill) -> Stateful<Div> {
+    div()
+        .id("progress-track")
+        .relative()
+        .role(Role::ProgressIndicator)
+        .when_some(fill.fraction, |bar, n| {
+            bar.aria_value(format!("{:.0}%", 100. * n))
+        })
+        .w_full()
+        .h(px(if fill.chapter { 3. } else { 6. }))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(rgb(THIRD))
+        .child(fill)
+}
+
+pub fn meter(fraction: f32) -> Stateful<Div> {
+    track(ProgressFill {
+        fraction: Some(fraction),
+        chapter: false,
+    })
+}
+
 fn cover(files: &library::LibraryFiles, id: &str, w: f32) -> Div {
     div()
         .w(px(w))
@@ -147,22 +215,56 @@ fn cover(files: &library::LibraryFiles, id: &str, w: f32) -> Div {
                 .rounded(px(8.)),
         )
 }
+enum ActionSize {
+    Small,
+    Large,
+}
+
+/// GPUI's SVG element takes an explicit tint. Use the button's current
+/// animated color so the icon brightens along with the hover background.
+#[derive(IntoElement)]
+struct ActionGlyph {
+    name: &'static str,
+    size: f32,
+    selector: String,
+}
+
+impl RenderOnce for ActionGlyph {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        icon(self.name, MUTED, self.size)
+            .text_color(window.text_style().color)
+            .debug_selector(move || format!("{}-glyph", self.selector))
+    }
+}
+
 fn action(
     cx: &Context<Point>,
     id: String,
     glyph: &'static str,
     tip: &'static str,
-    danger: bool,
+    size: ActionSize,
     click: impl Fn(&mut Point, &mut Context<Point>) + 'static,
 ) -> Button {
+    let (width, height, side) = match size {
+        ActionSize::Large => (48., 48., 18.),
+        ActionSize::Small => (47., 34., 14.),
+    };
+    let selector = id.clone();
     button_base(cx, id.clone(), false, click)
         .debug_selector(move || id.clone())
-        .size(px(48.))
+        .aria_label(tip)
+        .w(px(width))
+        .h(px(height))
         .px_0()
         .bg(transparent_black())
-        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
-        .hover_background(if danger { 0x563231 } else { THIRD })
-        .child(icon(glyph, MUTED, 18.))
+        .text_color(rgb(MUTED))
+        .tooltip(scene::tip(tip))
+        .hover_background(THIRD)
+        .child(ActionGlyph {
+            name: glyph,
+            size: side,
+            selector,
+        })
 }
 
 impl Point {
@@ -378,7 +480,10 @@ impl Point {
                 .build(w, cx)
             })
             .when(in_library, |e| {
-                e.cursor_pointer()
+                e.role(Role::Button)
+                    .tab_index(0)
+                    .focus_visible(button::focus_outline)
+                    .cursor_pointer()
                     .hover(|e| e.underline())
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.select(book.clone());
@@ -522,6 +627,8 @@ impl Point {
                         s.save_queue();
                     })
                     .debug_selector(move || format!("prioritize-{id}"))
+                    .text_size(px(13.05))
+                    .tooltip(tip("Download this next"))
                     .gap(px(8.))
                     .child(icon("arrow-up-to-line", INK, 14.))
                     .child("Next"),
@@ -543,6 +650,8 @@ impl Point {
                     }
                 })
                 .debug_selector(move || key.clone())
+                .text_size(px(13.05))
+                .when(waiting, |el| el.tooltip(tip("Set it aside for now")))
                 .gap(px(8.))
                 .disabled(stopping)
                 .child(icon(if paused { "play" } else { "pause" }, INK, 14.))
@@ -564,7 +673,7 @@ impl Point {
                     } else {
                         "Stop it for good"
                     },
-                    false,
+                    ActionSize::Small,
                     move |s, _| {
                         if stopping {
                             return;
@@ -573,8 +682,6 @@ impl Point {
                         s.save_queue();
                     },
                 )
-                .w(px(47.))
-                .h(px(34.))
                 .disabled(stopping),
             )
     }
@@ -589,11 +696,15 @@ impl Point {
         if !b.failed.is_empty() {
             actions = actions.child(
                 button_base(cx, "retry-failed", false, move |s, _| {
-                    s.queue.retry(id, service::now());
+                    let queued = s.queue.retry(id, service::now());
                     s.save_queue();
-                    s.start_next();
+                    if queued > 0 {
+                        s.start_next();
+                        s.success(format!("Trying {} again.", plural(queued, "chapter")));
+                    }
                 })
                 .debug_selector(move || format!("retry-failed-{id}"))
+                .text_size(px(13.05))
                 .gap(px(8.))
                 .child(icon("rotate-cw", INK, 14.))
                 .child(format!("Try {} again", plural(b.failed.len(), "chapter"))),
@@ -630,7 +741,7 @@ impl Point {
                 format!("delete-downloads-{id}"),
                 "trash",
                 "Delete the downloaded chapters of this series",
-                true,
+                ActionSize::Large,
                 move |s, _| {
                     s.tasks_view.confirm = Some(Confirm::Downloads {
                         id: series.clone(),
@@ -645,7 +756,7 @@ impl Point {
             format!("dismiss-download-{id}"),
             "x",
             "Take it off the list",
-            false,
+            ActionSize::Large,
             move |s, _| {
                 s.queue.remove(id);
                 s.save_queue();
@@ -748,7 +859,11 @@ fn path_label(path: String, enabled: bool) -> Stateful<Div> {
         .py(px(4.))
         .px(px(2.))
         .when(enabled, |e| {
-            e.cursor_pointer().hover(|e| e.text_color(white()))
+            e.role(Role::Button)
+                .tab_index(0)
+                .focus_visible(button::focus_outline)
+                .cursor_pointer()
+                .hover(|e| e.text_color(white()))
         })
         .when(!enabled, |e| e.text_color(rgb(MUTED)))
         .child(
@@ -789,9 +904,14 @@ pub fn active_chapters(progress: &logic::JobProgress, width: f32, limit: usize) 
                         .gap(px(8.))
                         .child(
                             div()
+                                .id("chapter-name")
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
+                                .tooltip({
+                                    let name = chapter.name.clone();
+                                    move |w, cx| Tooltip::new(name.clone()).build(w, cx)
+                                })
                                 .child(chapter.name.clone()),
                         )
                         .child(div().text_color(rgb(MUTED)).child(if total > 0 {
@@ -800,7 +920,10 @@ pub fn active_chapters(progress: &logic::JobProgress, width: f32, limit: usize) 
                             "starting".into()
                         })),
                 )
-                .child(meter(done as f32 / total.max(1) as f32).h(px(3.))),
+                .child(track(ProgressFill {
+                    fraction: (total > 0).then(|| done as f32 / total as f32),
+                    chapter: true,
+                })),
         );
     }
     let more = progress.active.len().saturating_sub(limit);

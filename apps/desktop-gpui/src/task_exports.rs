@@ -2,6 +2,11 @@
 //! Presence checks run off the UI thread while Tasks is open.
 
 use super::*;
+use gpui_component::FocusTrapElement;
+use std::{cell::Cell, rc::Rc};
+
+const MENU_WIDTH: f32 = 260.;
+const MENU_HEIGHT: f32 = 86.;
 
 impl Point {
     pub(super) fn check_export_paths(&mut self, cx: &mut Context<Self>) {
@@ -122,25 +127,39 @@ impl Point {
             });
 
         let selector = format!("export-menu-{key}");
-        let menu = row()
-            .id("export-more")
+        // Mouse clicks report the release point and keyboard clicks report
+        // the bottom left corner. Anchor both to the measured button instead.
+        let anchor = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let measurement = anchor.clone();
+        let open = self
+            .tasks_view
+            .menu
+            .as_ref()
+            .is_some_and(|(id, _)| id == &key);
+        let menu = button_base(cx, "export-more", false, |_, _| {})
+            .aria_label(format!("More actions for {}", rec.title))
+            .aria_expanded(open)
             .debug_selector(move || selector.clone())
             .size(px(48.))
-            .justify_center()
-            .rounded_full()
-            .flex_none()
-            .cursor_pointer()
-            .hover(|e| e.bg(rgb(THIRD)))
-            .tooltip(|w, cx| Tooltip::new("More actions").build(w, cx))
-            .child(icon("ellipsis", INK, 18.))
-            .on_click(cx.listener(move |s, e: &ClickEvent, window, cx| {
+            .px_0()
+            .bg(transparent_black())
+            .tooltip(scene::tip("More actions"))
+            .hover_background(THIRD)
+            .text_color(rgb(MUTED))
+            .child(ActionGlyph {
+                name: "ellipsis",
+                size: 18.,
+                selector: format!("export-menu-{key}"),
+            })
+            .with_window(cx.listener(move |s, _, window, cx| {
                 let size = window.viewport_size();
-                let p = e.position();
-                let left = (p.x - px(264.)).clamp(px(8.), size.width - px(284.));
-                let top = if p.y + px(128.) < size.height {
-                    p.y + px(30.)
+                let bounds = anchor.get();
+                let left = (bounds.right() - px(MENU_WIDTH))
+                    .clamp(px(8.), size.width - px(MENU_WIDTH + 8.));
+                let top = if bounds.bottom() + px(MENU_HEIGHT + 14.) <= size.height {
+                    bounds.bottom() + px(6.)
                 } else {
-                    p.y - px(119.)
+                    bounds.top() - px(MENU_HEIGHT + 10.)
                 };
                 s.tasks_view.menu = Some((key.clone(), gpui::point(left, top)));
                 cx.notify()
@@ -159,6 +178,11 @@ impl Point {
                         .min_w_0()
                         .max_w(relative(0.52))
                         .gap(px(14.))
+                        .on_children_prepainted(move |bounds, _, _| {
+                            if let Some(button) = bounds.last() {
+                                measurement.set(*button);
+                            }
+                        })
                         .child(folder)
                         .child(menu),
                 ),
@@ -180,11 +204,15 @@ impl Point {
         let tip = path.clone();
         let label = div()
             .id(("export-part", index))
+            .flex_1()
+            .text_color(rgb(MUTED))
+            .text_size(px(12.47))
+            .line_height(px(15.))
             .min_w_0()
             .truncate()
             .child(name)
             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx));
-        let mut entry = row().min_w_0().mt(px(4.)).gap(px(10.)).child(label);
+        let mut entry = row().min_w_0().py(px(3.)).gap(px(12.)).child(label);
         let button = if self.output_present(&path) {
             entry = entry.child(small(human_bytes(file.bytes)));
             action(
@@ -192,7 +220,7 @@ impl Point {
                 format!("delete-export-{id}-{index}"),
                 "trash",
                 "Delete this file",
-                true,
+                ActionSize::Small,
                 move |s, _| s.tasks_view.confirm = Some(Confirm::File(id.clone(), path.clone())),
             )
         } else {
@@ -202,7 +230,7 @@ impl Point {
                 format!("forget-export-{id}-{index}"),
                 "x",
                 "Take it off this list",
-                false,
+                ActionSize::Small,
                 move |s, _| {
                     s.send(
                         Command::ForgetFile(id.clone(), path.clone(), false),
@@ -211,7 +239,7 @@ impl Point {
                 },
             )
         };
-        entry.child(button.w(px(47.)).h(px(34.)))
+        entry.child(button)
     }
 
     pub(super) fn export_task_menu(&self, cx: &Context<Self>) -> Option<Div> {
@@ -231,6 +259,7 @@ impl Point {
         .w_full()
         .justify_start()
         .h(px(35.))
+        .text_size(px(14.5))
         .gap(px(10.))
         .rounded(px(13.))
         .px(px(12.))
@@ -259,6 +288,7 @@ impl Point {
         .w_full()
         .justify_start()
         .h(px(35.))
+        .text_size(px(14.5))
         .gap(px(10.))
         .rounded(px(13.))
         .px(px(12.))
@@ -267,32 +297,39 @@ impl Point {
         .child(icon("trash", BAD, 15.))
         .child("Delete");
         let menu = menu_surface()
+            .debug_selector(|| "export-record-actions".into())
             .absolute()
             .left(position.x)
-            .w(px(276.))
+            .w(px(MENU_WIDTH))
             .child(save)
             .child(delete);
+        let (index, scope) = self.dialogs.mount(cx);
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .child(
-                    div()
-                        .id("close-task-menu")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.tasks_view.menu = None;
-                            cx.notify()
-                        })),
-                )
-                .child(menu_in(
-                    menu,
-                    "task-action-menu",
-                    f32::from(position.y),
-                    self.settings.animations,
-                )),
+            div().absolute().inset_0().child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(
+                        div()
+                            .id("close-task-menu")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.tasks_view.menu = None;
+                                cx.notify()
+                            })),
+                    )
+                    .child(menu_in(
+                        menu,
+                        "task-action-menu",
+                        f32::from(position.y),
+                        self.settings.animations,
+                    ))
+                    .tab_group()
+                    .focus_trap(("task-actions", index), &scope)
+                    .role(Role::Menu),
+            ),
         )
     }
     fn save_export_preset(&mut self, title: &str, settings: &library::ConversionSettings) {
@@ -347,7 +384,7 @@ impl Point {
                         "dismiss-export-error".into(),
                         "x",
                         "Dismiss",
-                        false,
+                        ActionSize::Small,
                         |s, _| s.delivery.error = None,
                     )),
             );
@@ -400,18 +437,14 @@ impl Point {
                                 plural(item.keys.len(), "chapter")
                             ))),
                     )
-                    .child(
-                        action(
-                            cx,
-                            format!("drop-waiting-{index}"),
-                            "x",
-                            "Take it out of the line",
-                            false,
-                            move |s, _| s.remove_delivery(&id),
-                        )
-                        .w(px(47.))
-                        .h(px(34.)),
-                    ),
+                    .child(action(
+                        cx,
+                        format!("drop-waiting-{index}"),
+                        "x",
+                        "Take it out of the line",
+                        ActionSize::Small,
+                        move |s, _| s.remove_delivery(&id),
+                    )),
             );
         }
         queue
@@ -508,18 +541,14 @@ impl Point {
                     .child(if paused { "Resume" } else { "Pause" }),
             )
             .when(!id.is_empty(), |el| {
-                el.child(
-                    action(
-                        cx,
-                        "remove-export".into(),
-                        "x",
-                        "Stop it for good",
-                        false,
-                        move |s, _| s.remove_delivery(&key),
-                    )
-                    .w(px(47.))
-                    .h(px(34.)),
-                )
+                el.child(action(
+                    cx,
+                    "remove-export".into(),
+                    "x",
+                    "Stop it for good",
+                    ActionSize::Small,
+                    move |s, _| s.remove_delivery(&key),
+                ))
             });
         row()
             .items_start()
