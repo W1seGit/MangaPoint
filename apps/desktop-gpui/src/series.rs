@@ -4,6 +4,8 @@ use super::*;
 mod edit_details;
 #[path = "imported.rs"]
 mod imported;
+#[path = "series_offline.rs"]
+mod offline;
 #[path = "series_overview.rs"]
 mod overview;
 use chapter_rules::{SortKey, next_sort, select_by_text};
@@ -29,6 +31,13 @@ struct Selection<'a> {
     single: Option<(&'a str, &'a str, usize)>,
 }
 
+pub(super) enum LoadState {
+    Loading(Option<usize>),
+    Ready { unreachable: usize },
+    Failed(String),
+    Unlinked,
+}
+
 pub struct Table {
     local: imported::LocalBook,
     choice: pipeline::SourceChoice,
@@ -36,9 +45,12 @@ pub struct Table {
     picker_scroll: ScrollHandle,
     delete: Vec<String>,
     pub generation: u64,
-    pub loading: bool,
-    pub warning: String,
-    search_result: bool,
+    pub(super) state: LoadState,
+    missing: String,
+    range_error: Option<String>,
+    offline: Option<queue::downloads::SeriesDownloads>,
+    queue: queue::SeriesQueueView,
+    failed: usize,
     pub merged: Vec<search::MergedChapter>,
     pub info: Option<library::SeriesInfo>,
     pub cover: Option<Arc<Image>>,
@@ -57,6 +69,19 @@ pub struct Table {
     cursor: Option<usize>,
 }
 impl Table {
+    pub fn loading(&self) -> bool {
+        matches!(self.state, LoadState::Loading(_))
+    }
+    pub fn resting(&self) -> bool {
+        match self.state {
+            LoadState::Unlinked => true,
+            LoadState::Ready { .. } => self.shown.is_empty() && self.offline.is_none(),
+            _ => false,
+        }
+    }
+    fn has_grid(&self) -> bool {
+        matches!(self.state, LoadState::Ready { .. }) && self.offline.is_none()
+    }
     pub fn dismiss(&mut self) {
         self.cursor = None;
         self.picker = None;
@@ -78,9 +103,12 @@ impl Table {
             picker_scroll: Default::default(),
             delete: vec![],
             generation: 0,
-            loading: false,
-            warning: String::new(),
-            search_result: false,
+            state: LoadState::Ready { unreachable: 0 },
+            missing: String::new(),
+            range_error: None,
+            offline: None,
+            queue: Default::default(),
+            failed: 0,
             merged: vec![],
             info: None,
             cover: None,
@@ -108,8 +136,23 @@ impl Point {
         search_result: bool,
     ) {
         self.start_series(title.clone(), sources.clone(), Chapters);
-        self.series.search_result = search_result;
-        self.series.loading = self
+        let known = if search_result {
+            self.finder
+                .results
+                .iter()
+                .find(|hit| hit.title == title)
+                .and_then(|hit| {
+                    hit.members
+                        .iter()
+                        .filter_map(|m| m.enrichment.as_ref()?.chapter_count)
+                        .max()
+                        .map(|n| n as usize)
+                })
+        } else {
+            None
+        }
+        .or_else(|| self.db.find(&self.book)?.chapter_total);
+        if self
             .tx
             .try_send((
                 Command::Chapters(catalog_search::Lookup {
@@ -120,18 +163,63 @@ impl Point {
                 }),
                 CancelFlag::new(),
             ))
-            .is_ok();
-        if !self.series.loading {
-            self.series.warning = "Service unavailable".into()
+            .is_ok()
+        {
+            self.series.state = LoadState::Loading(known);
+        } else {
+            self.series.state = LoadState::Failed("Service unavailable".into());
+            self.refresh_downloads();
         }
     }
+
+    pub fn receive_chapters(&mut self, result: anyhow::Result<catalog_search::Listing>, cx: &App) {
+        let listing = match result {
+            Ok(listing) => listing,
+            Err(error) => {
+                self.series.state = LoadState::Failed(format!("{error:#}"));
+                self.picked.clear();
+                self.refresh_downloads();
+                return;
+            }
+        };
+        self.series.state = if listing.sources.is_empty() {
+            LoadState::Unlinked
+        } else {
+            LoadState::Ready {
+                unreachable: listing.unreachable,
+            }
+        };
+        if self.chapter_sources.is_empty() {
+            self.chapter_sources = listing.sources;
+        }
+        let selected = self
+            .picked
+            .iter()
+            .filter_map(|i| self.chapters.get(*i)?.key.as_ref())
+            .collect::<BTreeSet<_>>();
+        self.picked = listing
+            .requests
+            .iter()
+            .enumerate()
+            .filter(|(_, ch)| ch.key.as_ref().is_some_and(|k| selected.contains(k)))
+            .map(|(i, _)| i)
+            .collect();
+        self.chapters = listing.requests;
+        self.series.missing = series_info::missing_chapter_hint(&listing.merged);
+        self.series.merged = listing.merged;
+        self.sort_chapters(cx);
+        self.refresh_downloads();
+    }
+
     pub fn start_series(&mut self, title: String, sources: Vec<library::SavedSource>, page: Page) {
         self.series.dismiss();
         self.series.local = Default::default();
         self.series.choice = Default::default();
         self.series.generation += 1;
-        self.series.loading = false;
-        self.series.warning.clear();
+        self.series.state = LoadState::Ready { unreachable: 0 };
+        self.series.missing.clear();
+        self.series.offline = None;
+        self.series.range_error = None;
         self.series.origin = match self.page {
             Search if page == Chapters => Search,
             Book | Chapters => self.series.origin,
@@ -152,11 +240,12 @@ impl Point {
         self.series.info = None;
         self.series.cover = None;
         self.picked.clear();
-        self.refresh_saved_chapters();
-        // Show the local chapters immediately while a source refresh is in flight.
+        // The catalog view waits for source results. A local workspace
+        // opened without the catalog can use its downloaded rows directly.
         self.chapters = self
             .db
             .find(&self.book)
+            .filter(|book| page == Book && !book.is_imported())
             .into_iter()
             .flat_map(|b| b.chapters.iter())
             .map(|c| ChapterRequest {
@@ -187,6 +276,7 @@ impl Point {
                     .map(|(i, c)| (c.key.clone(), i)),
             );
         }
+        self.refresh_downloads();
     }
     pub fn sort_chapters(&mut self, cx: &App) {
         let table = &mut self.series;
@@ -220,9 +310,9 @@ impl Point {
         match select_by_text(&self.range.read(cx).value(), &numbers) {
             Ok(selected) => {
                 self.picked = selected.into_iter().collect();
-                self.status.clear()
+                self.series.range_error = None;
             }
-            Err(msg) => self.problem(msg),
+            Err(msg) => self.series.range_error = Some(msg),
         }
     }
     fn toggle_chapter(&mut self, row: usize, shift: bool) {
@@ -254,13 +344,7 @@ impl Point {
             .filter(|c| c.key == key)
     }
     fn pending_chapters(&self) -> Selection<'_> {
-        let queued: std::collections::HashSet<_> = self
-            .queue
-            .batches
-            .iter()
-            .filter(|b| b.status.is_active() && b.title == self.title)
-            .flat_map(|b| b.plan.iter().map(String::as_str))
-            .collect();
+        let queued = &self.series.queue.states;
         let mut selected = Selection::default();
         for &i in &self.picked {
             let Some(r) = self.chapters.get(i) else {
@@ -268,7 +352,7 @@ impl Point {
             };
             if self.saved_chapter(i).is_some() {
                 selected.have += 1;
-            } else if r.key.as_deref().is_some_and(|k| queued.contains(k)) {
+            } else if r.key.as_deref().is_some_and(|k| queued.contains_key(k)) {
                 selected.queued += 1;
             } else if !r.options.is_empty() {
                 selected.pending.push(r);
@@ -545,8 +629,10 @@ impl Point {
         if self.series.delete.is_empty() {
             return None;
         }
-        let (title, message) = if let Some(book) =
-            self.db.find(&self.book).filter(|b| b.is_imported())
+        let (title, message) = if let Some(book) = self
+            .db
+            .find(&self.book)
+            .filter(|b| b.is_imported() || self.series.offline.is_some())
         {
             let [key] = self.series.delete.as_slice() else {
                 return None;
@@ -667,7 +753,7 @@ impl Point {
     fn table_tools(&self, cx: &Context<Self>) -> Div {
         let b = self.db.find(&self.book);
         let have = b.map_or(0, |b| b.chapters.len());
-        let mut counts = row().gap(px(4.)).mt(px(14.)).line_height(px(18.));
+        let mut counts = row().gap(px(4.)).mt(px(15.)).line_height(px(18.));
         if let Some(b) = b
             && have > 0
         {
@@ -679,10 +765,11 @@ impl Point {
                 ));
             }
             counts = counts
-                .child(div().font_weight(FontWeight::BOLD).child(format!(
-                    "{have} of {} downloaded",
-                    self.chapters.len().max(have)
-                )))
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(format!("{have} of {} downloaded", self.chapters.len())),
+                )
                 .child(div().text_color(rgb(0x817f7f)).child(details));
         } else {
             counts = counts.child(
@@ -692,76 +779,30 @@ impl Point {
                     .child("Nothing downloaded yet. Tick chapters and add them to the downloads."),
             );
         }
-        let working = self.queue.series_has_work(&self.book);
-        let retry_ids = self
-            .queue
-            .batches
-            .iter()
-            .filter(|b| b.series_id == self.book && !b.status.is_active() && !b.failed.is_empty())
-            .map(|b| b.id)
-            .collect::<Vec<_>>();
-        if working || !retry_ids.is_empty() {
-            counts = counts.child(div().flex_1()).child(
-                button_base(cx, "series-downloads", false, |s, _| s.go(Tasks))
-                    .debug_selector(|| "series-downloads".into())
-                    .h(px(38.))
-                    .gap_2()
-                    .child(icon("download", INK, 16.))
-                    .child("All downloads"),
-            );
+        let queue = &self.series.queue;
+        let failed = self.series.failed;
+        if queue.working || failed > 0 {
+            counts = counts.child(div().flex_1());
         }
-        if !retry_ids.is_empty() {
-            let failed = self
-                .chapters
-                .iter()
-                .filter_map(|c| c.key.as_ref())
-                .filter(|key| {
-                    !self.series.saved.contains_key(*key)
-                        && self.queue.chapter_state(&self.book, key)
-                            == Some(queue::QueuedChapter::Failed)
-                })
-                .count();
-            if failed > 0 {
-                counts = counts.child(
-                    button_base(cx, "series-retry", false, move |s, _| {
-                        for &id in &retry_ids {
-                            s.queue.retry(id, service::now());
-                        }
-                        s.save_queue();
-                        s.start_next();
-                    })
-                    .debug_selector(|| "series-retry".into())
-                    .h(px(38.))
-                    .gap_2()
-                    .child(icon("rotate-cw", INK, 16.))
-                    .child(format!("Try {} again", quantity(failed, "chapter"))),
-                );
-            }
-        }
+        let counts = self.queue_controls(counts, queue, failed, cx);
         col()
             .gap(px(12.))
             .flex_none()
             .child(counts)
+            .children(self.series_progress())
             .when_some(
-                self.queue.running().filter(|b| b.series_id == self.book),
-                |body, b| {
-                    let mut line = b.progress.label();
-                    if let Some(v) = b.progress.pages_per_second() {
-                        line.push_str(&format!(" · about {v:.1} pages a second"));
-                    }
-                    if let Some(note) = &b.progress.note {
-                        line.push_str(&format!(" · {note}"));
-                    }
-                    body.child(
-                        col()
-                            .gap(px(6.))
-                            .child(tasks::meter(b.progress.fraction()))
-                            .child(
-                                div()
-                                    .text_color(rgb(0x817f7f))
-                                    .text_size(px(12.47))
-                                    .child(line),
-                            ),
+                match self.series.state {
+                    LoadState::Ready { unreachable } if unreachable > 0 => Some(unreachable),
+                    _ => None,
+                },
+                |v, n| {
+                    v.child(
+                        offline::banner(false)
+                            .mb(px(-2.))
+                            .debug_selector(|| "unreachable-sources".into())
+                            .child(format!(
+                                "{n} source(s) did not answer, so some chapters may be missing."
+                            )),
                     )
                 },
             )
@@ -773,7 +814,7 @@ impl Point {
                         row()
                             .w(px(280.))
                             .h(px(35.))
-                            .gap_1()
+                            .gap_0()
                             .rounded(px(13.))
                             .px_3()
                             .bg(rgb(SUB))
@@ -782,6 +823,7 @@ impl Point {
                                 div()
                                     .flex_1()
                                     .min_w_0()
+                                    .ml(px(-2.))
                                     .debug_selector(|| "chapter-filter".into())
                                     .child(
                                         Input::new(&self.series.filter)
@@ -808,83 +850,123 @@ impl Point {
                     )
                     .child(
                         button(cx, "Select", false, |s, cx| s.select_range(cx))
+                            .ml(px(-2.))
+                            .px(px(15.5))
                             .text_size(px(13.05))
                             .font_weight(FontWeight::MEDIUM)
                             .debug_selector(|| "chapter-select".into()),
                     )
                     .when(have > 0, |r| {
                         r.child(
-                            button_base(cx, "export-chapters", true, |s, _| s.export_chapters())
-                                .gap_2()
-                                .child(icon("file-down", DARK, 16.))
-                                .child("Export…"),
+                            button_base(cx, "export-chapters", true, |s, _| {
+                                s.export_only(s.book.clone())
+                            })
+                            .debug_selector(|| "export-chapters".into())
+                            .text_size(px(13.05))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .gap_2()
+                            .child(icon("file-down", DARK, 16.))
+                            .child("Export…"),
                         )
                     }),
             )
     }
     pub fn series_scroll(&self, h: f32) -> bool {
+        if self.series.loading() {
+            return true;
+        }
         if let Some(book) = self.db.find(&self.book).filter(|b| b.is_imported()) {
             return self.series.table_top + 222. + 140. > h && !book.chapters.is_empty();
         }
-        let content = 36. + 42. * self.series.shown.len() as f32;
+        if !self.series.has_grid() {
+            return self.series.table_top + 222. + 140. + 26. > h
+                && (self.series.offline.is_some()
+                    || matches!(self.series.state, LoadState::Unlinked));
+        }
+        let content = if self.series.shown.is_empty() {
+            248.
+        } else {
+            36. + 42. * self.series.shown.len() as f32
+        };
         self.series.table_top + content.max(220.) + 140. + 28. > h
     }
+
     pub fn series_view(&self, w: f32, h: f32, window: &Window, cx: &Context<Self>) -> Div {
         if let Some(book) = self.db.find(&self.book).filter(|b| b.is_imported()) {
             return self.local_view(book, w, h, window, cx);
         }
-        let compact = w < 975.;
         let view = col()
             .w_full()
             .flex_none()
             .gap(px(10.))
-            .child(self.series_header(w, h, window, cx))
-            .child(self.table_tools(cx))
-            .when(
-                !self.series.warning.is_empty()
-                    || (self.series.loading && !self.chapters.is_empty()),
-                |v| {
-                    v.child(
-                        row()
-                            .child(if self.series.loading {
-                                "Loading chapters…".to_owned()
-                            } else {
-                                self.series.warning.clone()
-                            })
-                            .when(!self.series.loading, |r| {
-                                r.child(button(cx, "Try again", false, |s, _| {
-                                    s.open_chapters(
-                                        s.title.clone(),
-                                        s.chapter_sources.clone(),
-                                        s.series.search_result,
-                                    )
-                                }))
-                            }),
+            .child(self.series_header(w, h, window, cx));
+        if let LoadState::Loading(known) = self.series.state {
+            return view.child(
+                col()
+                    .debug_selector(|| "chapter-loading".into())
+                    .flex_none()
+                    .mt(px(10.))
+                    .min_h(px((h - 360.).max(0.)))
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .text_color(rgb(0x817f7f))
+                    .child(illustrations::loader(self.sprite_time(), 120.))
+                    .child(
+                        div()
+                            .line_height(px(20.))
+                            .child("Loading chapters from your sources…"),
                     )
-                },
+                    .when_some(series_info::long_series_note(known), |v, note| {
+                        v.child(
+                            div()
+                                .debug_selector(|| "long-series-note".into())
+                                .mt(px(18.))
+                                .text_center()
+                                .max_w(px(420.))
+                                .text_size(px(12.47))
+                                .line_height(px(18.))
+                                .child(note),
+                        )
+                    }),
             );
-        if self.chapters.is_empty() {
-            return view.when(self.series.warning.is_empty(), |v| {
-                v.child(if self.series.loading {
-                    "Loading chapters…"
-                } else {
-                    "No chapters available."
-                })
-            });
         }
+        if !self.series.has_grid() {
+            return self.offline_view(view, h, cx);
+        }
+        let view = view.child(self.table_tools(cx)).when_some(
+            self.series.range_error.as_ref(),
+            |v, err| {
+                v.child(
+                    div()
+                        .debug_selector(|| "series-range-error".into())
+                        .text_size(px(12.47))
+                        .line_height(px(18.))
+                        .text_color(rgb(0xf07878))
+                        .mb(px(-2.))
+                        .child(err.clone()),
+                )
+            },
+        );
         let rows = self.series.shown.len();
-        let content_height = 36. + 42. * (rows as f32);
+        let content_height = if rows == 0 {
+            247.
+        } else {
+            36. + 42. * rows as f32
+        };
         let height = (h - self.series.table_top - 145.)
             .floor()
             .min(content_height)
             .max(220.);
-        let table = self.workspace_grid().render(compact, height, cx);
+        let table = self.workspace_grid().render(w < 975., height, cx);
+        let missing = &self.series.missing;
         self.measure_table(view.child(table).child(
-            div().debug_selector(||"chapter-hint".into()).text_size(px(12.47)).line_height(px(18.)).text_color(rgb(0x817f7f))
-                .child(format!("Showing {} of {} chapters. Click a heading to sort, a row to tick it. Hover a source count to see which sources have the chapter.",self.series.shown.len(), self.chapters.len()))
+            div().debug_selector(||"chapter-hint".into()).mt(px(-2.)).text_size(px(12.47))
+                .line_height(px(18.)).text_color(rgb(0x817f7f))
+                .child(div().when(!missing.is_empty(), |d|d.debug_selector(||"chapter-gaps".into()))
+                    .child(format!("Showing {rows} of {} chapters. Click a heading to sort, a row to tick it. Hover a source count to see which sources have the chapter.{missing}", self.chapters.len())))
         ),2,cx)
     }
-
     fn measure_table(&self, view: Div, from_end: usize, cx: &Context<Self>) -> Div {
         // Account for wrapped titles, extra metadata and the queue controls.
         // Relative bounds exclude both the page transition and its scroll.

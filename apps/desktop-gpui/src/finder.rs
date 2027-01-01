@@ -270,7 +270,7 @@ impl Point {
     pub fn search(&mut self, cx: &mut Context<Self>) {
         self.run_search(self.query.read(cx).value().trim().to_owned(), cx)
     }
-    fn run_search(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn run_search(&mut self, text: String, cx: &mut Context<Self>) {
         self.finder.reset();
         for image in self.covers.drain().filter_map(|(_, data)| data) {
             ImageSource::from(image).remove_asset(cx)

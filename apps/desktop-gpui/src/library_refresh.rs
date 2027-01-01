@@ -152,11 +152,8 @@ impl Lookup {
         };
         let count = async {
             if self.total && !self.sources.is_empty() {
-                catalog_search::merged_chapters(client, &self.sources)
-                    .await
-                    .ok()
-                    .map(|(chapters, _)| chapters.len())
-                    .filter(|&n| n > 0)
+                let (merged, _) = catalog_search::merged_chapters(client, &self.sources).await;
+                (!merged.is_empty()).then_some(merged.len())
             } else {
                 None
             }

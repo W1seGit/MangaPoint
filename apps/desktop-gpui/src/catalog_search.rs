@@ -188,33 +188,44 @@ pub struct Listing {
 pub(super) async fn merged_chapters(
     client: &impl Catalog,
     sources: &[SavedSource],
-) -> Result<(Vec<search::MergedChapter>, usize)> {
+) -> (Vec<search::MergedChapter>, usize) {
     let ids = sources.iter().map(|s| s.manga_id).collect::<Vec<_>>();
     let lists = search::fanout::fetch_chapter_lists(client, &ids, Duration::from_secs(60), 6).await;
     let unreachable = lists.iter().filter(|v| v.is_none()).count();
-    ensure!(unreachable < ids.len(), "No source answered. Try again.");
     // A merged option references its source by position, including gaps.
     let members = lists
         .into_iter()
         .map(Option::unwrap_or_default)
         .collect::<Vec<_>>();
-    Ok((search::merge_chapters(&members), unreachable))
+    (search::merge_chapters(&members), unreachable)
 }
 
-async fn chapter_lists(client: &impl Catalog, sources: Vec<SavedSource>) -> Result<Listing> {
-    let (merged, unreachable) = merged_chapters(client, &sources).await?;
+async fn chapter_lists(client: &impl Catalog, sources: Vec<SavedSource>) -> Listing {
+    let (merged, unreachable) = merged_chapters(client, &sources).await;
     let source_ids = sources
         .iter()
         .map(|s| s.source_id.clone())
         .collect::<Vec<_>>();
     let requests = pipeline::requests_from_merged(&merged, &source_ids);
-    ensure!(!requests.is_empty(), "No chapters available.");
-    Ok(Listing {
+    Listing {
         sources,
         requests,
         merged,
         unreachable,
-    })
+    }
+}
+
+impl Listing {
+    // An empty list is a valid result in the workspace. The planner needs
+    // actionable chapters, so keep its specific recovery messages.
+    fn for_plan(self) -> Result<Self> {
+        ensure!(
+            self.unreachable < self.sources.len(),
+            "No source answered. Try again."
+        );
+        ensure!(!self.requests.is_empty(), "No chapters available.");
+        Ok(self)
+    }
 }
 
 /// Older profiles may only have chapter IDs. Try up to three per source.
@@ -300,7 +311,7 @@ pub async fn load_plan(
                         "No source for this series could be found. Search for it once and add it to your library again."
                     ))
                 } else {
-                    chapter_lists(client, sources).await
+                    chapter_lists(client, sources).await.for_plan()
                 };
                 (job.id, recovered, listing)
             }
@@ -374,25 +385,25 @@ impl Lookup {
         if self.search_result {
             self.sources.truncate(4)
         }
-        let listing = if self.sources.is_empty() {
-            Err(anyhow::anyhow!("Search for this series to link a source."))
-        } else {
-            chapter_lists(&client, self.sources).await
-        };
-        if let Ok(v) = &listing
+        let listing = chapter_lists(&client, self.sources).await;
+        if !listing.requests.is_empty()
             && let Some(worker) = worker.upgrade()
         {
-            let recovered = if backfill { v.sources.clone() } else { vec![] };
+            let recovered = if backfill {
+                listing.sources.clone()
+            } else {
+                vec![]
+            };
             let _ = worker.try_send((
                 super::service::Command::ChapterTotal(
                     library::series_id(&self.title),
-                    v.requests.len(),
+                    listing.requests.len(),
                     recovered,
                 ),
                 CancelFlag::new(),
             ));
         }
-        let _ = events.try_send(Event::Chapters(generation, listing));
+        let _ = events.try_send(Event::Chapters(generation, Ok(listing)));
     }
 }
 
@@ -511,7 +522,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let listing = rt.block_on(chapter_lists(&client, sources)).unwrap();
+        let listing = rt.block_on(chapter_lists(&client, sources));
         assert_eq!(listing.unreachable, 1);
         assert_eq!(listing.requests.len(), 7);
         assert!((2..=6).contains(&client.max_calls_in_flight()));
@@ -521,6 +532,31 @@ mod tests {
             assert_eq!(option.source_id, format!("s{}", option.chapter_id));
             assert_ne!(option.chapter_id, 2);
         }
+    }
+
+    #[test]
+    fn empty_catalog_and_unreachable_sources_are_distinct_workspace_results() {
+        let client = FakeCatalog::new();
+        client.add_manga("one", 1, "Book");
+        client.set_chapters(1, vec![]);
+        let sources = vec![SavedSource {
+            source_id: "one".into(),
+            manga_id: 1,
+            ..Default::default()
+        }];
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listing = rt.block_on(chapter_lists(&client, sources.clone()));
+        assert_eq!(listing.unreachable, 0);
+        assert!(listing.requests.is_empty());
+        client.fail_source("one", catalog::fake::Fault::Other);
+        let failed = rt.block_on(chapter_lists(&client, sources));
+        assert_eq!(failed.unreachable, 1);
+        assert!(failed.requests.is_empty());
+        let unlinked = rt.block_on(chapter_lists(&client, vec![]));
+        assert!(unlinked.sources.is_empty() && unlinked.unreachable == 0);
     }
 
     #[test]

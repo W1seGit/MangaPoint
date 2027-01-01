@@ -1216,6 +1216,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     planner = scenario == "planner"
     imported = scenario == "imported"
     keyboard = scenario == "keyboard"
+    chapters = scenario == "chapters"
     filters = scenario == "filters"
     review = scenario == "review"
     export = scenario in ("export", "editor", "original")
@@ -1225,7 +1226,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     sources = scenario == "sources"
     onboarding = scenario == "onboarding"
     dock = scenario == "dock"
-    start_in_app = keyboard or filters or review or imported or export or updates or settings or devices or sources or dock
+    start_in_app = chapters or keyboard or filters or review or imported or export or updates or settings or devices or sources or dock
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -1251,6 +1252,10 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                 "color_screens_checked": True} if onboarding else {}),
             **({"export": {"output_dir": str(profile / "local-export")}} if export else {}),
         }))
+        if chapters:
+            from runpy import run_path
+            chapter_test = run_path(str(Path(__file__).parent / "tests/fixtures/chapters.py"))
+            chapter_test["seed"](profile)
         if imported or export:
             seed_import(profile, pages=5 if export else 1)
         if export:
@@ -1352,6 +1357,12 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                     if not 0.88 <= ratio <= 1.12:
                         raise RuntimeError("Text weight or placement differs from the original")
                 reference_coverage = coverage
+            elif chapters:
+                chapter_test["exercise"](
+                    profile, click, type_keys, capture,
+                    lambda points: check_colors(isolated, points),
+                    lambda *box: pixels_in(isolated, *box),
+                )
             elif keyboard:
                 keyboard_walk(profile, click, type_keys, capture, isolated)
             elif filters:
@@ -1487,6 +1498,7 @@ def main():
         "original": "Compare color previews and original-quality CBZ and PDF exports",
         "editor": "Apply crop, zoom and shading edits and compare the exported pages",
         "export": "Compare local XTC exports from the two real editors",
+        "chapters": "Exercise loading, empty results, partial sources and saved chapters offline",
         "keyboard": "Check typing, keyboard activation and the dock with both binaries",
         "filters": "Check filter panels, source persistence and actual search requests",
         "review": "Review, combine and resolve duplicate imports, comparing saved bytes on disk",

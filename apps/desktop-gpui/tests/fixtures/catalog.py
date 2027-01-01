@@ -148,10 +148,22 @@ def answer(query):
         return {"fetchSourceManga": dict(hasNextPage=False, mangas=items)}
     if "fetchChapters" in query:
         manga = int(re.search(r'mangaId:(\d+)', query)[1])
+        # The chapter workflow changes the reply between visits to the
+        # same saved series, without going online or altering the library.
+        fixture = root / "fixture-chapters.json"
+        options = json.loads(fixture.read_text()) if fixture.exists() else {}
+        if options.get("wait"):
+            (root / "fixture-chapters.waiting").touch()
+            deadline = time.monotonic() + 8
+            while fixture.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+        if manga in options.get("unavailable", []):
+            raise ValueError("Source unavailable for this series")
         return {"fetchChapters": {"chapters": [
             dict(id=manga*1000+i, name=f"Chapter {i}: The Garden", chapterNumber=i,
                  scanlator="Garden Club", uploadDate=1720000000000 + i*86400000,
-                 isDownloaded=False) for i in range(24, 0, -1)
+                 isDownloaded=False) for i in range(options.get("count", 24), 0, -1)
+            if i not in options.get("missing", [])
         ]}}
     if "fetchChapterPages" in query:
         n = int(re.search(r'chapterId:(\d+)', query)[1])

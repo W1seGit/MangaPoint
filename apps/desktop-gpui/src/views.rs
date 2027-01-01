@@ -617,6 +617,9 @@ impl Point {
             body = body.p_0().gap_0().child(self.tasks(w, h, window, cx));
         } else if matches!(self.page, Book | Chapters) {
             self.sync_table(window, cx);
+            if self.series.loading() && self.settings.animations == library::Animations::Clean {
+                window.request_animation_frame();
+            }
             let gutter = if self.series_scroll(h) { 12. } else { 0. };
             let margin = (0.5 * (w - gutter - 1560.)).max(36.);
             let content = body

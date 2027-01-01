@@ -104,7 +104,13 @@ impl Point {
             return self.planner.table_key(&key.key);
         }
         let local = self.db.find(&self.book).filter(|b| b.is_imported());
-        let count = local.map_or(self.series.shown.len(), |b| b.chapters.len());
+        let count = if let Some(b) = local {
+            b.chapters.len()
+        } else if self.series.has_grid() {
+            self.series.shown.len()
+        } else {
+            self.series.offline.as_ref().map_or(0, |d| d.rows.len())
+        };
         if count == 0 {
             return false;
         }
@@ -117,7 +123,8 @@ impl Point {
             "up" => current.map_or(last, |i| i.saturating_sub(1)),
             "space"
                 if let Some(row) = current
-                    && local.is_none() =>
+                    && local.is_none()
+                    && self.series.has_grid() =>
             {
                 self.toggle_chapter(row, false);
                 return true;
@@ -143,6 +150,38 @@ impl Point {
     }
 }
 
+impl Point {
+    fn empty_chapters(&self, cx: &App) -> Stateful<Div> {
+        let filter = self.series.filter.read(cx).value();
+        col()
+            .id("chapters-empty")
+            .debug_selector(|| "chapters-empty".into())
+            .flex_1()
+            .overflow_y_scroll()
+            .items_center()
+            .text_center()
+            .gap_0()
+            .px_2()
+            .py(px(18.))
+            .child(illustrations::resting_on(self.sprite_time(), DARK).mb_2())
+            .child(
+                div()
+                    .font_family(PIXEL)
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(15.95))
+                    .line_height(px(20.))
+                    .mb_1()
+                    .child("No chapters match"),
+            )
+            .child(
+                div()
+                    .max_w(px(380.))
+                    .line_height(px(18.))
+                    .text_color(rgb(0x817f7f))
+                    .child(format!("Nothing matches “{filter}”. Try fewer words.")),
+            )
+    }
+}
 impl ChapterGrid<'_> {
     pub fn render(self, compact: bool, height: f32, cx: &Context<Point>) -> Div {
         let slot = self.slot;
@@ -181,8 +220,16 @@ impl ChapterGrid<'_> {
             .border_1()
             .border_color(rgb(THIRD))
             .when(overflow, |t| t.pr(px(12.)))
-            .child(self.table_head(compact, cx))
-            .child(list)
+            .child(
+                self.table_head(compact, cx)
+                    .rounded_tl(px(12.))
+                    .when(!overflow, |r| r.rounded_tr(px(12.))),
+            )
+            .when_else(
+                rows == 0 && slot.is_none(),
+                |t| t.child(self.app.empty_chapters(cx)),
+                |t| t.child(list),
+            )
             .when(overflow, |t| {
                 t.child(
                     div().absolute().inset_0().child(styled_scrollbar(
@@ -221,6 +268,8 @@ impl ChapterGrid<'_> {
             .id("chapter-head")
             .debug_selector(move || selector(slot, "chapter-head"))
             .h(px(36.))
+            .border_b_1()
+            .border_color(rgb(THIRD))
             .flex_none()
             .px_3()
             .gap_0()
@@ -235,7 +284,11 @@ impl ChapterGrid<'_> {
                     .cursor_pointer()
                     .w(px(44.))
                     .pl(px(2.))
-                    .child(checkbox(all))
+                    .child(
+                        checkbox(all)
+                            .when(!all, |c| c.border_color(rgb(0x615753)).bg(rgb(0x2d2d2d)))
+                            .when(self.shown.is_empty(), |c| c.opacity(0.45)),
+                    )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if let Some(slot) = slot {
                             s.planner.set_visible(slot, !all);
@@ -391,11 +444,10 @@ impl ChapterGrid<'_> {
                         .child("Read"),
                     );
             }
-        } else if let Some(state) = self.chapters[i]
-            .key
-            .as_ref()
-            .and_then(|key| self.app.queue.chapter_state(self.book, key))
-        {
+        } else if let Some(state) = self.chapters[i].key.as_ref().and_then(|key| match slot {
+            None => self.app.current_download(&self.app.series.queue, key),
+            Some(_) => self.app.queue.chapter_state(self.book, key),
+        }) {
             status = status.child(match state {
                 _ if slot.is_some() => chip("Queued".into(), INK),
                 queue::QueuedChapter::Failed => chip("Couldn't download".into(), 0xf08585),
@@ -486,11 +538,13 @@ impl ChapterGrid<'_> {
             }))
             .when(checked, |r| r.bg(rgb(SUB)))
             .child(
-                div()
-                    .w(px(44.))
-                    .pl(px(2.))
-                    .flex_none()
-                    .child(checkbox(checked).when(locked, |c| c.opacity(0.45))),
+                div().w(px(44.)).pl(px(2.)).flex_none().child(
+                    checkbox(checked)
+                        .when(!checked, |c| {
+                            c.border_color(rgb(0x43403e)).bg(rgb(0x2d2d2d))
+                        })
+                        .when(locked, |c| c.opacity(0.45)),
+                ),
             )
             .child(
                 div()

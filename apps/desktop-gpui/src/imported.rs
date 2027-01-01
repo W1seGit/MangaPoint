@@ -96,7 +96,7 @@ fn input(field: &Field, number: bool, idx: usize, window: &Window, cx: &App) -> 
         )
 }
 
-fn line() -> Div {
+pub(super) fn line() -> Div {
     row().w_full().px(px(12.)).gap(px(24.))
 }
 fn heading() -> Div {
@@ -182,23 +182,7 @@ impl Point {
                         )
                         .child(div().w(px(88.)).flex_none().child(c.pages.to_string()))
                         .child(div().w(px(88.)).flex_none().child(human_bytes(c.bytes)))
-                        .child(
-                            button_base(cx, "delete-chapter", false, move |s, _| {
-                                s.series.delete = vec![key.clone()]
-                            })
-                            .debug_selector(move || format!("imported-delete-{idx}"))
-                            .w(px(38.))
-                            .h(px(34.))
-                            .px_0()
-                            .bg(rgba(0))
-                            .child(icon("trash", 0x817f7f, 14.))
-                            .tooltip(|window, cx| {
-                                gpui_component::tooltip::Tooltip::new(
-                                    "Delete the downloaded pages of this chapter",
-                                )
-                                .build(window, cx)
-                            }),
-                        ),
+                        .child(offline::delete(key, "imported", idx, cx)),
                 )
             })
             .collect()
@@ -281,31 +265,55 @@ impl Point {
                     .child(format!(" · {}", human_bytes(book.bytes()))),
             )
             .child(
-                button_base(cx, "export-chapters", true, |s, _| s.export_chapters())
-                    .debug_selector(|| "export-chapters".into())
-                    .gap_2()
-                    .h(px(38.))
-                    .px(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(13.775))
-                    .child(icon("file-down", DARK, 16.))
-                    .child("Export…"),
+                button_base(cx, "export-chapters", true, |s, _| {
+                    s.export_only(s.book.clone())
+                })
+                .debug_selector(|| "export-chapters".into())
+                .gap_2()
+                .h(px(38.))
+                .px(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(13.775))
+                .child(icon("file-down", DARK, 16.))
+                .child("Export…"),
             );
+        let table = self.download_table(count, h, true, cx);
+        self.measure_table(view.child(controls).child(table), 1, cx)
+    }
+
+    pub(super) fn download_table(
+        &self,
+        count: usize,
+        h: f32,
+        editable: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let name = if editable {
+            "imported-chapters"
+        } else {
+            "downloaded-chapters"
+        };
         let natural = 30. + 42. * count as f32;
         let height = natural
             .min((h - self.series.table_top - 145.).floor())
             .max(220.);
         let list = uniform_list(
-            "imported-chapters",
+            name,
             count,
-            cx.processor(|s, range, window, cx| s.local_rows(range, window, cx)),
+            cx.processor(move |s, range, window, cx| {
+                if editable {
+                    s.local_rows(range, window, cx)
+                } else {
+                    s.download_rows(range, cx)
+                }
+            }),
         )
         .track_scroll(&self.series.scroll)
         .w_full()
         .flex_1();
-        let table = col()
+        col()
             .relative()
-            .debug_selector(|| "imported-chapters".into())
+            .debug_selector(move || name.into())
             .gap_0()
             .flex_none()
             .mt(px(14.))
@@ -326,7 +334,6 @@ impl Point {
                             .scroll_size(size(px(0.), px(natural))),
                     )),
                 )
-            });
-        self.measure_table(view.child(controls).child(table), 1, cx)
+            })
     }
 }

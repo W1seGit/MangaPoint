@@ -240,7 +240,8 @@ impl Point {
             crate::wording::plural(added.chapters, "chapter")
         ));
     }
-    pub fn save_queue(&self) {
+    pub fn save_queue(&mut self) {
+        self.refresh_downloads();
         let _ = self
             .tx
             .try_send((Command::SaveQueue(self.queue.to_saved()), CancelFlag::new()));

@@ -1199,7 +1199,9 @@ fn late_chapter_responses_cannot_overwrite_a_reopened_series(cx: &mut TestAppCon
                 super::Event::Chapters(before, Err(anyhow::anyhow!("old"))),
                 cx,
             );
-            assert_eq!(s.series.warning, "latest");
+            assert!(
+                matches!(&s.series.state, super::series::LoadState::Failed(e) if e == "latest")
+            );
         })
     });
 }
@@ -1246,6 +1248,7 @@ fn online_series(s: &mut Point, cx: &mut gpui::Context<Point>) {
     ));
     s.chapters = requests;
     s.series.merged = merged;
+    s.refresh_downloads();
     s.sort_chapters(cx);
     s.picked = (0..5).collect();
     s.settings.ask_download_folder = true;
@@ -5830,4 +5833,119 @@ fn keyboard_download_plan_skips_locked_rows_and_visits_only_open_series(cx: &mut
     assert_eq!(picked(cx, 1), [4]);
     press_keys(cx, "up space");
     assert_eq!(picked(cx, 0), [1, 2]);
+}
+
+#[gpui::test]
+fn chapter_listing_distinguishes_waiting_empty_partial_and_missing_sources(
+    cx: &mut TestAppContext,
+) {
+    use super::Event;
+    let (view, cx) = app(cx);
+    let (tx, _rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            online_series(s, cx);
+            s.db.series[0].chapter_total = Some(2030);
+            s.open_chapters(s.title.clone(), s.chapter_sources.clone(), false);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chapter-loading").is_some());
+    assert!(cx.debug_bounds("long-series-note").is_some());
+    assert!(cx.debug_bounds("chapter-head").is_none());
+    let receive = |cx: &mut VisualTestContext, result| {
+        cx.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                s.handle(Event::Chapters(s.series.generation, result), cx);
+                cx.notify()
+            })
+        });
+        cx.run_until_parked();
+    };
+    receive(cx, Ok(planner_listing(0)));
+    assert!(cx.debug_bounds("chapter-loading").is_none());
+    assert!(cx.debug_bounds("chapter-head").is_some());
+    assert!(cx.debug_bounds("chapters-empty").is_some());
+    assert!(cx.debug_bounds("chapter-filter").is_some());
+    let mut partial = planner_listing(5);
+    partial.sources.push(Default::default());
+    partial.unreachable = 1;
+    partial.requests.remove(2);
+    partial.merged.remove(2);
+    receive(cx, Ok(partial));
+    let banner = cx.debug_bounds("unreachable-sources").unwrap();
+    assert!(banner.bottom() <= cx.debug_bounds("chapter-filter").unwrap().top());
+    assert!(cx.debug_bounds("chapter-gaps").is_some());
+    click(cx, "chapter-filter");
+    cx.simulate_input("none");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chapters-empty").is_some());
+    click(cx, "chapter-range");
+    cx.simulate_input("abc");
+    click(cx, "chapter-select");
+    let error = cx.debug_bounds("series-range-error").unwrap();
+    assert!(error.bottom() <= cx.debug_bounds("chapter-head").unwrap().top());
+    click(cx, "chapter-range");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("1");
+    click(cx, "chapter-select");
+    assert!(cx.debug_bounds("series-range-error").is_none());
+    let mut unavailable = planner_listing(0);
+    unavailable.unreachable = 1;
+    receive(cx, Ok(unavailable));
+    assert!(cx.debug_bounds("chapter-head").is_none());
+    assert!(cx.debug_bounds("downloaded-row-0").is_some());
+    assert!(
+        cx.debug_bounds("downloaded-row-1").is_some(),
+        "queued chapters stay visible"
+    );
+    click(cx, "downloaded-delete-0");
+    assert!(cx.debug_bounds("keep-picked").is_some());
+    click(cx, "keep-picked");
+    receive(cx, Err(anyhow::anyhow!("Engine unavailable")));
+    assert!(cx.debug_bounds("chapters-failed").is_some());
+    assert!(cx.debug_bounds("downloaded-row-0").is_some());
+    let mut unlinked = planner_listing(0);
+    unlinked.sources.clear();
+    receive(cx, Ok(unlinked));
+    assert!(cx.debug_bounds("downloaded-row-0").is_some());
+    click(cx, "find-more-chapters");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Search);
+        assert_eq!(s.finder.submitted, "North");
+        assert_eq!(s.query.read(cx).value(), "North");
+    });
+}
+
+#[gpui::test]
+fn series_toolbar_exports_all_saved_chapters_even_when_one_is_selected(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, temp.path());
+            let book = &mut s.db.series[0];
+            book.imported = None;
+            book.chapters.push(library::DownloadedChapter {
+                key: "chapter-2".into(),
+                number: Some(2.),
+                name: "Second".into(),
+                pages: 1,
+                ..Default::default()
+            });
+            s.select(s.book.clone());
+            s.picked.insert(0);
+            cx.notify()
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "export-chapters");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.page, Page::Export);
+        assert_eq!(s.export_keys.len(), 2);
+    });
 }

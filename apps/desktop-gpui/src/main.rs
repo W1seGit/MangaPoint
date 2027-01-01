@@ -518,6 +518,7 @@ impl Point {
             }
             Event::Queue(q) => {
                 self.queue = q;
+                self.refresh_downloads();
                 self.planner.refresh(&self.db, &self.queue);
             }
             Event::Layout(layout) => self.restore_layout(layout),
@@ -634,41 +635,7 @@ impl Point {
             }
             Event::Chapters(generation, result) => {
                 if self.series.generation == generation {
-                    self.series.loading = false;
-                    let listing = match result {
-                        Ok(loaded) => loaded,
-                        Err(e) => {
-                            self.series.warning = format!("{e:#}");
-                            return;
-                        }
-                    };
-                    self.series.warning = if listing.unreachable > 0 {
-                        format!(
-                            "{} did not answer.",
-                            quantity(listing.unreachable, "source")
-                        )
-                    } else {
-                        String::new()
-                    };
-                    if self.chapter_sources.is_empty() {
-                        self.chapter_sources = listing.sources;
-                    }
-                    let chapters = listing.requests;
-                    let merged = listing.merged;
-                    let selected = self
-                        .picked
-                        .iter()
-                        .filter_map(|i| self.chapters.get(*i)?.key.as_ref())
-                        .collect::<BTreeSet<_>>();
-                    self.picked = chapters
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, ch)| ch.key.as_ref().is_some_and(|k| selected.contains(k)))
-                        .map(|(i, _)| i)
-                        .collect();
-                    self.chapters = chapters;
-                    self.series.merged = merged;
-                    self.sort_chapters(cx);
+                    self.receive_chapters(result, cx)
                 }
             }
             Event::TitleInfo(generation, info, cover) => {

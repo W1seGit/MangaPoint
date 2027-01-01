@@ -293,7 +293,7 @@ impl Point {
                     )));
             } else if self.shelf.loading.contains(&self.book) {
                 info = info.child(line(muted().mt_3().child("Loading the details…")));
-            } else if !self.series.loading {
+            } else if !self.series.loading() {
                 info=info.child(line(muted().mt_3().text_size(px(12.47))
                     .child("The details of this series haven't been loaded yet. They need the catalog to be running.")))
                     .child(row().child(button_base(cx,"load-details",false,|s,_|{

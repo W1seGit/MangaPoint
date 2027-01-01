@@ -248,6 +248,10 @@ pub fn browsing(ms: u64, width: f32) -> Div {
         .child(bottom_fade())
 }
 pub fn resting(ms: u64) -> Div {
+    resting_on(ms, scene::BG)
+}
+
+pub fn resting_on(ms: u64, background: u32) -> Div {
     static ART: [OnceLock<Arc<Image>>; 2] = [OnceLock::new(), OnceLock::new()];
     let nod = ms / 3000 % 2 == 1;
     let art = ART[nod as usize].get_or_init(|| layer(64, 66, drawing::resting(nod)));
@@ -257,7 +261,7 @@ pub fn resting(ms: u64) -> Div {
         .w(px(120.))
         .h(px(123.75))
         .child(img(art.clone()).size_full())
-        .child(bottom_fade())
+        .child(fade_to(background))
 }
 
 pub fn shelf(ms: u64) -> Img {
@@ -307,6 +311,10 @@ pub fn tea(ms: u64) -> Div {
 }
 
 fn bottom_fade() -> Div {
+    fade_to(scene::BG)
+}
+
+fn fade_to(background: u32) -> Div {
     div()
         .absolute()
         .bottom_0()
@@ -315,8 +323,8 @@ fn bottom_fade() -> Div {
         .h(relative(0.16))
         .bg(linear_gradient(
             0.,
-            linear_color_stop(rgb(scene::BG), 0.),
-            linear_color_stop(rgba(scene::BG << 8), 1.),
+            linear_color_stop(rgb(background), 0.),
+            linear_color_stop(rgba(background << 8), 1.),
         ))
 }
 
