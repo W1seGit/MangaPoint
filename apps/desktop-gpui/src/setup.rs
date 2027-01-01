@@ -37,7 +37,7 @@ pub struct Setup {
     pub picker_focused: bool,
     added: Option<Instant>,
     pub list: ScrollHandle,
-    focus: bool,
+    pub(super) focus: bool,
     pub browser_prompt: Option<&'static str>,
 }
 impl Setup {
@@ -511,16 +511,8 @@ impl Point {
                 if self.settings.animations == library::Animations::Clean && self.setup.active() {
                     self.setup.added = Some(Instant::now());
                 }
-                self.setup.focus = false;
-                self.setup.picker_focused = false;
-                self.setup.highlight = 0;
-                self.setup.list.scroll_to_item(0);
-                window.blur(cx);
-                self.ui.add_device = false;
-
+                self.close_reader_adder(window, cx);
                 self.status.clear();
-                self.device_query
-                    .update(cx, |input, cx| input.set_value("", window, cx));
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -528,59 +520,19 @@ impl Point {
     }
     pub fn reader_adder(&self, cx: &Context<Self>) -> Div {
         let open = self.setup.picker_focused
-            || self.ui.add_device
-            || self.settings.custom_devices.is_empty();
-        let options = if open {
-            choices(&self.device_query.read(cx).value(), &self.settings)
-        } else {
-            vec![]
-        };
-        let mut list = col()
+            || (self.setup.active() && self.settings.custom_devices.is_empty());
+        let setup = self.setup.active();
+        let mut picker = col()
             .gap_0()
-            .p_1()
-            .rounded_xl()
-            .bg(rgb(DARK))
-            .id("known-readers")
-            .debug_selector(|| "reader-options".into())
-            .max_h(px(280.))
-            .border_1()
-            .border_color(rgb(0x292929))
-            .shadow_lg()
-            .overflow_y_scroll()
-            .track_scroll(&self.setup.list);
-        for (i, pick) in options.into_iter().enumerate() {
-            let (name, detail) = match &pick {
-                Pick::Known(reader) => (reader.name.clone(), reader.size_label()),
-                Pick::Custom(name) => (format!("+  {name}"), "Custom".to_string()),
-            };
-            list = list.child(
-                row()
-                    .id(("reader-choice", i))
-                    .h(px(39.))
-                    .flex_none()
-                    .px_2()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .when(i == self.setup.highlight, |el| el.bg(rgb(SUB)))
-                    .hover(|e| e.bg(rgb(THIRD)))
-                    .child(div().flex_1().truncate().child(name))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(detail))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, window, cx| {
-                            window.prevent_default();
-                            s.choose_reader(pick.clone(), window, cx)
-                        }),
-                    ),
-            );
-        }
-        col()
-            .gap_1()
+            .relative()
             .debug_selector(|| "reader-picker".into())
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                let key = e.keystroke.key.as_str();
+                if !matches!(key, "enter" | "up" | "down" | "tab" | "escape") {
+                    return;
+                }
                 let options = choices(&s.device_query.read(cx).value(), &s.settings);
                 let n = options.len();
-                let key = e.keystroke.key.as_str();
                 match key {
                     "enter" => {
                         if let Some(pick) = options.get(s.setup.highlight) {
@@ -592,13 +544,7 @@ impl Point {
                         s.setup.highlight = (s.setup.highlight + if back { n - 1 } else { 1 }) % n;
                         s.setup.list.scroll_to_item(s.setup.highlight);
                     }
-                    "escape" => {
-                        s.device_query
-                            .update(cx, |v, cx| v.set_value("", window, cx));
-                        s.ui.add_device = false;
-                        s.setup.picker_focused = false;
-                        window.blur(cx);
-                    }
+                    "escape" => s.close_reader_adder(window, cx),
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -606,8 +552,8 @@ impl Point {
             }))
             .child(
                 row()
-                    .px_3()
-                    .gap_2()
+                    .px(px(12.))
+                    .gap(px(8.))
                     .h(px(38.))
                     .rounded_full()
                     .bg(rgb(SUB))
@@ -619,9 +565,122 @@ impl Point {
                             .flex_1()
                             .min_w_0()
                             .debug_selector(|| "reader-name".into())
-                            .child(Input::new(&self.device_query).appearance(false)),
+                            .child(
+                                Input::new(&self.device_query)
+                                    .appearance(false)
+                                    .px_0()
+                                    .text_color(rgb(INK))
+                                    .text_size(px(14.5)),
+                            ),
                     ),
-            )
-            .when(open, |el| el.child(list))
+            );
+        if !open {
+            return picker;
+        }
+        let options = choices(&self.device_query.read(cx).value(), &self.settings);
+        let mut list = col()
+            .gap_0()
+            .w(px(if setup { 340. } else { 320. }))
+            .p(px(5.))
+            .rounded(px(18.))
+            .bg(rgb(DARK))
+            .id("known-readers")
+            .debug_selector(|| "reader-options".into())
+            .max_h(px(280.))
+            .border_1()
+            .border_color(rgb(0x292929))
+            .shadow(vec![BoxShadow {
+                inset: false,
+                color: rgba(0x00000099).into(),
+                offset: point(px(0.), px(12.)),
+                blur_radius: px(34.),
+                spread_radius: px(0.),
+            }])
+            .occlude()
+            .overflow_y_scroll()
+            .track_scroll(&self.setup.list);
+        if options.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(10.))
+                    .text_color(rgb(MUTED))
+                    .text_size(px(12.325))
+                    .child("Every known reader is added. Type a name to make your own."),
+            );
+        }
+        for (i, pick) in options.into_iter().enumerate() {
+            let (name, detail, glyph) = match &pick {
+                Pick::Known(reader) => (
+                    reader.name.clone(),
+                    Some(reader.inches_label()),
+                    "hard-drive",
+                ),
+                Pick::Custom(name) => (format!("Create “{name}” as your own reader"), None, "plus"),
+            };
+            let active = i == self.setup.highlight;
+            let ink = if active || detail.is_some() {
+                INK
+            } else {
+                MUTED
+            };
+            list = list.child(
+                row()
+                    .id(("reader-choice", i))
+                    .debug_selector(move || format!("reader-choice-{i}"))
+                    .min_h(px(35.))
+                    .py(px(9.))
+                    .flex_none()
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .line_height(px(17.))
+                    .text_size(px(14.5))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .text_color(rgb(ink))
+                    .when(active, |el| el.bg(rgb(THIRD)))
+                    .child(icon(glyph, ink, 15.).flex_none())
+                    .child(div().flex_1().min_w_0().child(name))
+                    .when_some(detail, |v, detail| {
+                        v.child(
+                            div()
+                                .text_size(px(11.6))
+                                .text_color(rgb(MUTED))
+                                .child(detail),
+                        )
+                    })
+                    .on_hover(cx.listener(move |s, over, _, cx| {
+                        if *over && s.setup.highlight != i {
+                            s.setup.highlight = i;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, window, cx| {
+                            window.prevent_default();
+                            s.choose_reader(pick.clone(), window, cx)
+                        }),
+                    ),
+            );
+        }
+        // Setup slides whole pages horizontally. Keep its list inside the
+        // clipped sheet. In Settings float the list above the editor fields.
+        if setup {
+            picker = picker.child(list.mt(px(6.)));
+        } else {
+            picker = picker.child(reader_menu(list, 6.));
+        }
+        picker
+    }
+
+    pub fn close_reader_adder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.device_query
+            .update(cx, |v, cx| v.set_value("", window, cx));
+        self.setup.picker_focused = false;
+        self.setup.focus = false;
+        self.setup.highlight = 0;
+        self.setup.list.scroll_to_item(0);
+        self.ui.add_device = false;
+        window.blur(cx);
     }
 }

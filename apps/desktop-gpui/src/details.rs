@@ -271,27 +271,10 @@ impl Fields {
             .rounded(px(8.))
             .children(self.genres.iter().enumerate().map(|(i, name)| {
                 let value = name.clone();
-                row()
+                div()
                     .id(("genre", i))
                     .debug_selector(move || format!("genre-{value}"))
-                    .group("genre-chip")
-                    .h(px(24.))
-                    .gap_0()
-                    .px(px(11.))
-                    .rounded_full()
-                    .bg(rgb(THIRD))
-                    .text_size(px(11.89))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .cursor_pointer()
-                    .hover(|e| e.bg(rgb(0x52413a)))
-                    .child(name.clone())
-                    .child(
-                        div()
-                            .w_0()
-                            .overflow_hidden()
-                            .group_hover("genre-chip", |v| v.ml_1().w(px(12.)))
-                            .child(icon("x", LIGHT, 11.)),
-                    )
+                    .child(Tag(name.clone().into()))
                     .on_click(cx.listener(move |s, _, window, cx| {
                         if i < s.genres.len() {
                             s.genres.remove(i);

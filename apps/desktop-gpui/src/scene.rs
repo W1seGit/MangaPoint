@@ -111,6 +111,53 @@ pub fn mix_color(from: u32, to: u32, amount: f32) -> Rgba {
         (to << 8) | (255. * amount.clamp(0., 1.)).round() as u32,
     ))
 }
+/// The dismiss mark opens inside the tag, so neighbors only move as far as
+/// the mark has expanded. The entire tag stays clickable during the transition.
+#[derive(IntoElement)]
+pub struct Tag(pub SharedString);
+
+impl RenderOnce for Tag {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hovered = window.use_state(cx, |_, _| false);
+        let t = animate_value(
+            "tag",
+            f32::from(*hovered.read(cx)),
+            0.15,
+            [0.25, 0.1, 0.25, 1.],
+            window,
+            cx,
+        );
+        row()
+            .id("chip")
+            .h(px(24.))
+            .gap_0()
+            .px(px(11.))
+            .rounded_full()
+            .bg(mix_color(THIRD, 0x52413a, t))
+            .text_size(px(11.89))
+            .line_height(px(18.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .child(self.0)
+            .child(
+                div()
+                    .ml(px(4. * t))
+                    .w(px(12. * t))
+                    .opacity(t)
+                    .overflow_hidden()
+                    .child(illustrations::icon("x", INK, 11.)),
+            )
+            .on_hover(move |v, _, cx| {
+                hovered.update(cx, |old, cx| {
+                    if *old != *v {
+                        *old = *v;
+                        cx.notify();
+                    }
+                })
+            })
+    }
+}
+
 pub fn row() -> Div {
     div().flex().items_center().gap_3()
 }
@@ -182,6 +229,7 @@ pub fn setting_field(name: &'static str, tip: &'static str, control: impl IntoEl
         .gap(px(28.))
         .child(
             row()
+                .line_height(px(17.))
                 .flex_1()
                 .min_w(px(104.))
                 .gap(px(6.))
@@ -190,6 +238,21 @@ pub fn setting_field(name: &'static str, tip: &'static str, control: impl IntoEl
         )
         .child(div().w(px(440.)).min_w_0().child(control))
 }
+/// Anchor the deferred menu to the lower edge of the field, even when
+/// its contents wrap to more than one line. Keep its height out of layout.
+pub fn reader_menu(list: impl IntoElement, gap: f32) -> Div {
+    div().relative().w_full().h_0().flex_none().child(
+        deferred(
+            anchored()
+                .anchor(Anchor::TopLeft)
+                .offset(point(px(0.), px(gap)))
+                .snap_to_window_with_margin(px(12.))
+                .child(list),
+        )
+        .with_priority(2),
+    )
+}
+
 pub fn menu_surface() -> Div {
     col()
         .p(px(6.))

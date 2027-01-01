@@ -4541,3 +4541,116 @@ fn browser_setting_waits_for_confirmation_in_both_directions(cx: &mut TestAppCon
         cx.update(|_, cx| assert_ne!(view.read(cx).settings.browser_support, enabled));
     }
 }
+
+#[gpui::test]
+fn reader_picker_keeps_form_and_focus_and_dismisses_without_creating(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| view.update(cx, |s, _| add_readers(s)));
+    click(cx, "dock-Settings");
+    let initial = cx.debug_bounds("reader-width").unwrap();
+    click(cx, "reader-add");
+    assert!(cx.debug_bounds("reader-width").is_some());
+    assert!(cx.debug_bounds("reader-options").is_some());
+    cx.simulate_input("paperwhite");
+    cx.simulate_keystrokes("tab shift-tab escape");
+    assert!(cx.debug_bounds("reader-options").is_none());
+    assert_eq!(cx.debug_bounds("reader-width").unwrap(), initial);
+    cx.update(|_, cx| assert_eq!(view.read(cx).settings.devices().len(), 2));
+    click(cx, "reader-add");
+    cx.simulate_input("My Pocket Reader");
+    cx.simulate_keystrokes("enter");
+    cx.update(|_, cx| {
+        let s = &view.read(cx).settings;
+        assert_eq!(s.devices().len(), 3);
+        assert_eq!(s.device_profile().name, "My Pocket Reader");
+    });
+    assert!(cx.debug_bounds("reader-options").is_none());
+    click(cx, "reader-remove");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("reader-keep").is_none());
+    cx.update(|_, cx| assert_eq!(view.read(cx).settings.devices().len(), 3));
+}
+
+#[gpui::test]
+fn reader_dropdowns_overlay_the_form_and_dismiss_without_losing_edits(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| view.update(cx, |s, _| add_readers(s)));
+    click(cx, "dock-Settings");
+    let top = cx.debug_bounds("reader-folder").unwrap().top();
+    click(cx, "reader-format");
+    assert_eq!(cx.debug_bounds("reader-folder").unwrap().top(), top);
+    assert!(
+        cx.debug_bounds("format-CBZ").unwrap().top()
+            > cx.debug_bounds("reader-format").unwrap().bottom()
+    );
+    click(cx, "format-CBZ");
+    click(cx, "Color");
+    click(cx, "firmware");
+    assert_eq!(cx.debug_bounds("reader-folder").unwrap().top(), top);
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("firmware-stock").is_none());
+    click(cx, "firmware");
+    assert!(
+        cx.debug_bounds("firmware-stock").unwrap().top()
+            > cx.debug_bounds("firmware").unwrap().bottom()
+    );
+    click(cx, "firmware-stock");
+    click(cx, "settings-3");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("reader-keep").is_none());
+    click(cx, "reader-save");
+    cx.update(|_, cx| {
+        let s = &view.read(cx).settings;
+        assert!(s.reader_setup().formats.iter().any(|x| x == "CBZ"));
+        assert_eq!(s.reader_setup().firmware, device_profiles::Firmware::Stock);
+        assert!(s.device_profile().color);
+    });
+}
+
+#[gpui::test]
+fn linked_reader_dimensions_step_and_save_with_the_original_aspect_ratio(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| view.update(cx, |s, _| add_readers(s)));
+    click(cx, "dock-Settings");
+    click(cx, "reader-width");
+    cx.simulate_keystrokes("ctrl-a 3 up");
+    click(cx, "reader-save");
+    cx.update(|_, cx| {
+        let device = view.read(cx).settings.device_profile();
+        assert_eq!(device.width, 662);
+        assert_eq!(device.height, 1104);
+    });
+    click(cx, "reader-ppi");
+    cx.simulate_keystrokes("up");
+    click(cx, "reader-save");
+    cx.update(|_, cx| {
+        let device = view.read(cx).settings.device_profile();
+        assert_eq!(device.ppi, 221);
+    });
+}
+
+#[gpui::test]
+fn compact_reader_names_leave_room_for_dimension_controls(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, _| {
+            add_readers(s);
+            super::profiles::add_known(
+                &mut s.settings,
+                device_profiles::known("kobo-clara-bw").unwrap(),
+            )
+            .unwrap();
+        })
+    });
+    click(cx, "dock-Settings");
+    let name = cx.debug_bounds("reader-rename").unwrap();
+    let dimensions = cx.debug_bounds("reader-width").unwrap();
+    assert!(
+        (name.center().y - dimensions.center().y).abs() <= px(1.),
+        "{name:?} {dimensions:?}"
+    );
+}

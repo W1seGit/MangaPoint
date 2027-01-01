@@ -202,14 +202,23 @@ impl Point {
             }
         })
         .detach();
-        let device_query =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search readers, or type a name"));
+        let device_query = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search readers, or type a name")
+                .validate(|s, _| s.encode_utf16().count() <= 40)
+        });
         cx.subscribe(&device_query, |s, field, e: &InputEvent, cx| {
             match e {
                 InputEvent::Focus => s.setup.picker_focused = true,
-                InputEvent::Blur => s.setup.picker_focused = false,
+                InputEvent::Blur => {
+                    s.setup.picker_focused = false;
+                    if field.read(cx).value().trim().is_empty() {
+                        s.ui.add_device = false;
+                    }
+                }
                 InputEvent::Change => {
-                    s.setup.picker_focused = !field.read(cx).value().is_empty();
+                    s.setup.picker_focused =
+                        s.setup.picker_focused || !field.read(cx).value().is_empty();
                     s.setup.highlight = 0;
                     s.setup.list.scroll_to_item(0);
                 }

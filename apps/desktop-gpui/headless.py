@@ -703,14 +703,89 @@ def settings_walk(name, profile, click, type_keys, capture, env, reopen=False):
                 raise RuntimeError(f"{name} saved {key} as {stored.get(key)!r}, expected {value!r}")
 
 
-def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False, export=False, editor=False, original=False, updates=False, settings=False):
-    export = export or editor or original
+def devices_walk(name, profile, click, type_keys, capture, env):
+    """Change a reader, save on leaving, add another, and cancel removal."""
+    def snap(label):
+        time.sleep(0.75)
+        capture(label)
+
+    def type_value(x, y, text):
+        click(x, y)
+        type_keys("-M", "ctrl", "-k", "a", "-m", "ctrl", text)
+
+    def profile_data(device, firmware):
+        data = json.loads((profile / "settings.json").read_text())
+        if data.get("device") != device:
+            raise RuntimeError(f"{name} did not switch to {device}")
+        readers = {d["id"]: d for d in data["custom_devices"]}
+        pro = readers["xteink-x4-pro"]
+        if (pro["width"], pro["height"], pro["ppi"], pro["color"]) != (660, 1100, 220, True):
+            raise RuntimeError(f"{name} saved incorrect linked dimensions or color mode")
+        setups = data["reader_setups"]
+        expected = dict(usb=True, wifi=True, wifi_url=None, folder="Garden", reader_dir=None,
+                        formats=["XTC", "XTCH", "CBZ"], firmware=firmware)
+        if setups["xteink-x4-pro"] != expected:
+            raise RuntimeError(f"{name} did not keep the edited formats or delivery methods")
+        return readers, setups
+
+    click(1389, 862)
+    snap("reader")
+    type_value(678, 195, "3")
+    snap("width")
+    click(916, 271)
+    click(889, 337)
+    type_keys("cb", "-k", "Return")
+    click(903, 475)
+    snap("wifi")
+    type_value(730, 662, "Garden")
+    click(563, 144)
+    snap("unsaved")
+    click(885, 484)
+    snap("saved")
+    profile_data("xteink-x4", "CrossPoint")
+    click(435, 140)
+    snap("back")
+    click(921, 405)
+    snap("firmware")
+    click(714, 466)
+    snap("stock")
+    click(983, 742)
+    snap("stock-saved")
+    profile_data("xteink-x4-pro", "Stock")
+    click(837, 140)
+    snap("adding")
+    type_keys("kobo")
+    snap("kobo")
+    type_keys("-k", "Return")
+    snap("chosen")
+    before = profile_data("kobo-clara-bw", "Stock")
+    click(497, 655)
+    snap("removing")
+    if pixels_in(env, 515, 422, 1, 1) != bytes.fromhex("3b2f2a"):
+        raise RuntimeError(f"{name} did not ask before removing a reader")
+    type_keys("-k", "Escape")
+    snap("kept")
+    if before != profile_data("kobo-clara-bw", "Stock"):
+        raise RuntimeError(f"{name} changed the devices after cancellation")
+    return before
+
+
+def compare(binary, runtime, output, env, catalog=False, scenario=None):
+    workflow = scenario == "workflow"
+    planner = scenario == "planner"
+    imported = scenario == "imported"
+    export = scenario in ("export", "editor", "original")
+    updates = scenario == "updates"
+    settings = scenario == "settings"
+    devices = scenario == "devices"
+    start_in_app = imported or export or updates or settings or devices
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
     if address.parent != runtime or not address.is_socket() or address.is_symlink():
         raise RuntimeError("No private compositor socket")
     tool = binary.parent / "examples/headless-click"
+    reference_readers = None
     reference_cover = None
     reference_export = None
     reference_coverage = None
@@ -718,9 +793,9 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
         profile = runtime / name
         profile.mkdir()
         (profile / "settings.json").write_text(json.dumps({
-            "setup_step": "Done" if imported or export or updates or settings else "Reader", "update_check": False, "notifications": False,
+            "setup_step": "Done" if start_in_app else "Reader", "update_check": False, "notifications": False,
             **({"library_dir": str(profile / "offline"), "ask_download_folder": planner,
-                "page_quality": "Save"} if workflow or planner or imported or export or settings else {}),
+                "page_quality": "Save"} if workflow or planner or start_in_app else {}),
             **({"export": {"output_dir": str(profile / "local-export")}} if export else {}),
         }))
         if imported or export:
@@ -770,12 +845,17 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                        check=True, timeout=5)
                 print(f"Captured {name} {page}", flush=True)
 
-            if settings:
+            if devices:
+                profiles = devices_walk(name, profile, click, type_keys, capture, isolated)
+                if reference_readers is not None and reference_readers != profiles:
+                    raise RuntimeError("Reader profiles or saved settings differ between apps")
+                reference_readers = profiles
+            elif settings:
                 settings_walk(name, profile, click, type_keys, capture, isolated)
             elif updates:
                 update_dialog(name, profile, click, capture, release)
             elif export:
-                result, coverage = export_book(name, profile, click, type_keys, capture, isolated, editor, original)
+                result, coverage = export_book(name, profile, click, type_keys, capture, isolated, scenario == "editor", scenario == "original")
                 if reference_export is not None and reference_export != result:
                     raise RuntimeError("Output bytes differ outside the creation timestamp")
                 reference_export = result
@@ -793,7 +873,7 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                 displayed = pixels_in(isolated, 50, 250, 165, 180)
             else:
                 capture("setup")
-            for page, x, y, active in [] if imported or export or updates or settings else [
+            for page, x, y, active in [] if start_in_app else [
                 ("search", 1260, 854, 652), ("library", 720, 863, 720),
                 ("tasks", 1300, 863, 1317), ("settings", 1370, 863, 1385),
                 ("export", 788, 863, 788)
@@ -869,24 +949,22 @@ def main():
     parser.add_argument("--catalog", action="store_true",
                         help="Include offline catalog search and chapters in the comparison")
     paths = parser.add_mutually_exclusive_group()
-    paths.add_argument("--settings", action="store_true",
-                       help="Change downloads, files and animation settings and check on restart")
-    paths.add_argument("--updates", action="store_true",
-                       help="Test skipped updates, failed verification and retry on loopback")
-    paths.add_argument("--original", action="store_true",
-                       help="Compare color previews and original-quality CBZ and PDF exports")
-    paths.add_argument("--editor", action="store_true",
-                       help="Apply crop, zoom and shading edits and compare the exported pages")
-    paths.add_argument("--export", action="store_true",
-                       help="Compare local XTC exports from the two real editors")
-    paths.add_argument("--imported", action="store_true",
-                       help="Edit an imported book, compare cover bytes and verify a restart")
-    paths.add_argument("--planner", action="store_true",
-                       help="Plan a chapter from the library and verify the quality override")
-    paths.add_argument("--workflow", action="store_true",
-                        help="Also download, read and upgrade a chapter in both temporary profiles")
+    scenarios = {
+        "devices": "Edit and add readers and compare the complete saved profiles",
+        "settings": "Change downloads, files and animation settings and check on restart",
+        "updates": "Test skipped updates, failed verification and retry on loopback",
+        "original": "Compare color previews and original-quality CBZ and PDF exports",
+        "editor": "Apply crop, zoom and shading edits and compare the exported pages",
+        "export": "Compare local XTC exports from the two real editors",
+        "imported": "Edit an imported book, compare cover bytes and verify a restart",
+        "planner": "Plan a chapter from the library and verify the quality override",
+        "workflow": "Also download, read and upgrade a chapter in both temporary profiles",
+    }
+    for key, description in scenarios.items():
+        paths.add_argument("--" + key, action="store_const", const=key,
+                           dest="scenario", help=description)
     args = parser.parse_args()
-    if args.workflow or args.planner or args.imported or args.export or args.editor or args.original or args.updates or args.settings:
+    if args.scenario:
         args.catalog = True
     if args.catalog:
         args.compare = True
@@ -909,7 +987,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
         with private_display(Path(runtime), output, args.size) as env:
             if args.compare:
-                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported, args.export, args.editor, args.original, args.updates, args.settings)
+                compare(binary, Path(runtime), output, env, args.catalog, args.scenario)
             else:
                 walkthrough(binary, Path(runtime), output, env)
 

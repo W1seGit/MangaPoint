@@ -141,7 +141,7 @@ impl Point {
             );
         }
         let controls = match section {
-            0 => self.reader_settings(cx),
+            0 => self.reader_settings(window, cx),
             1 => self.sources_view(cx),
             2 => self.download_settings(cx),
             3 => self.file_settings(window, cx),

@@ -32,7 +32,7 @@ pub(super) struct Editor {
     format: Entity<InputState>,
     locked: bool,
     renaming: bool,
-    firmware_open: bool,
+    firmware_choice: Option<Firmware>,
     formats_open: bool,
 }
 
@@ -62,6 +62,11 @@ impl Editor {
         } else {
             saved.clone()
         };
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(draft.name.clone())
+                .validate(|s, _| s.encode_utf16().count() <= 40)
+        });
         let mut input = |v: String, hint: &'static str| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -69,7 +74,6 @@ impl Editor {
                     .default_value(v)
             })
         };
-        let name = input(draft.name.clone(), "Reader name");
         let size = [
             inches_text(draft.width, draft.ppi),
             inches_text(draft.height, draft.ppi),
@@ -81,7 +85,14 @@ impl Editor {
             "http://192.168.3.3",
         );
         let folder = input(draft.setup.folder.clone(), "");
-        let format = input(String::new(), "");
+        let format = input(
+            String::new(),
+            if draft.setup.formats.is_empty() {
+                "Add a format"
+            } else {
+                ""
+            },
+        );
         for field in [&name, &address, &folder, &format].into_iter().chain(&size) {
             cx.subscribe_in(field, window, |s, field, event: &InputEvent, window, cx| {
                 let Some(e) = &mut s.editor else { return };
@@ -119,7 +130,7 @@ impl Editor {
             format,
             locked: true,
             renaming: false,
-            firmware_open: false,
+            firmware_choice: None,
             formats_open: false,
         }
     }
@@ -154,6 +165,23 @@ impl Editor {
             self.draft.height = pixels_from(&height, self.draft.ppi);
         }
     }
+    fn step_size(&mut self, i: usize, up: bool, window: &mut Window, cx: &mut Context<Point>) {
+        let field = self.size[i].clone();
+        let current = field.read(cx).value().parse::<f64>().unwrap_or_default();
+        // The stored size can have three decimals. Arrow keys step to
+        // the next hundredth of an inch (or to the next whole ppi).
+        let scale = if i == 2 { 1. } else { 100. };
+        let n = current * scale;
+        let next = if up {
+            (n + 1e-8).floor() + 1.
+        } else {
+            (n - 1e-8).ceil() - 1.
+        };
+        let text = (next.max(50.) / scale).to_string();
+        field.update(cx, |v, cx| v.set_value(text, window, cx));
+        self.edit(&field, window, cx);
+    }
+
     fn available(&self, cx: &App) -> Vec<&'static str> {
         let query = self.format.read(cx).value().trim().to_uppercase();
         FORMATS
@@ -169,29 +197,41 @@ impl Editor {
             })
             .collect()
     }
+    fn format_hint(&self, window: &mut Window, cx: &mut App) {
+        let hint = if self.draft.setup.formats.is_empty() {
+            "Add a format"
+        } else {
+            ""
+        };
+        self.format
+            .update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+    }
     fn add_format(&mut self, name: &str, window: &mut Window, cx: &mut Context<Point>) {
         let list = &mut self.draft.setup.formats;
         list.push(name.to_owned());
         list.sort_by_key(|s| FORMATS.iter().position(|v| v.eq_ignore_ascii_case(s)));
         self.format.update(cx, |v, cx| v.set_value("", window, cx));
+        self.format_hint(window, cx);
     }
 }
 
 impl Point {
     pub fn sync_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != Settings
-            || self.ui.section != 0
-            || self.settings.custom_devices.is_empty()
-            || self.ui.add_device
+        if self.page == Settings && self.ui.section == 0 && self.ui.add_device && self.setup.focus {
+            self.setup.focus = false;
+            self.setup.picker_focused = true;
+            window.focus(&self.device_query.focus_handle(cx), cx);
+        }
+        if self.page != Settings || self.ui.section != 0 || self.settings.custom_devices.is_empty()
         {
             self.editor = None;
             return;
         }
-        if self
-            .editor
-            .as_ref()
-            .is_some_and(|e| e.id == self.settings.device)
+        if let Some(e) = &mut self.editor
+            && e.id == self.settings.device
         {
+            e.formats_open = e.format.focus_handle(cx).is_focused(window);
+            e.renaming = e.name.focus_handle(cx).is_focused(window);
             return;
         }
         if !self
@@ -254,6 +294,7 @@ impl Point {
             }
             Leave::Add => {
                 self.ui.add_device = true;
+                self.setup.focus = true;
             }
             Leave::Remove => {
                 let id = &self.settings.device;
@@ -268,6 +309,49 @@ impl Point {
                 self.reader_changed();
             }
         }
+    }
+    pub fn firmware_key(&mut self, key: &str) -> bool {
+        let Some(e) = &mut self.editor else {
+            return false;
+        };
+        let Some(fw) = e.firmware_choice else {
+            return false;
+        };
+        match key {
+            "enter" | "space" => {
+                e.draft.setup.firmware = fw;
+                e.firmware_choice = None;
+            }
+            "up" | "home" => {
+                if device_profiles::known_info(&e.id).is_none_or(|i| i.crosspoint) {
+                    e.firmware_choice = Some(Firmware::CrossPoint);
+                }
+            }
+            "down" | "end" => e.firmware_choice = Some(Firmware::Stock),
+            "tab" => e.firmware_choice = None,
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn close_reader_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pending.take().is_some() {
+            return true;
+        }
+        if self.ui.add_device {
+            self.close_reader_adder(window, cx);
+            return true;
+        }
+        if let Some(e) = &mut self.editor {
+            if e.firmware_choice.take().is_some() {
+                return true;
+            }
+            if std::mem::take(&mut e.formats_open) {
+                window.blur(cx);
+                return true;
+            }
+        }
+        false
     }
     pub fn reader_prompt(&self, cx: &Context<Self>) -> Option<Div> {
         let remove = matches!(self.pending.as_ref()?, Leave::Remove);
@@ -320,124 +404,180 @@ impl Point {
     }
 }
 
-fn dimensions(e: &Editor, cx: &Context<Point>) -> Div {
-    let input_width = |i: usize| {
-        (e.size[i].read(cx).value().len() as f32 * 13.5 + 48. + if i == 2 { 20. } else { 0. })
-            .clamp(78., 135.)
-    };
+fn field_width(window: &Window, text: SharedString, family: &'static str) -> f32 {
+    let mut run = window.text_style().to_run(text.len());
+    run.font = font(family);
+    window
+        .text_system()
+        .shape_line(text, px(24.), &[run], None)
+        .width
+        .into()
+}
+
+fn dimensions(e: &Editor, window: &Window, cx: &Context<Point>) -> Div {
+    let widths = std::array::from_fn::<_, 3, _>(|i| {
+        let text = e.size[i].read(cx).value();
+        (field_width(window, text, "Inter") + if i == 2 { 64. } else { 56. })
+            .ceil()
+            .clamp(70., 168.)
+    });
     let size = |i: usize| {
         let input = &e.size[i];
-        let width = input_width(i);
-        row()
-            .debug_selector(move || ["reader-width", "reader-height", "reader-ppi"][i].into())
-            .w(px(width))
+        let name = ["reader-width", "reader-height", "reader-ppi"][i];
+        let label = [
+            "Screen width in inches",
+            "Screen height in inches",
+            "Pixels per inch",
+        ][i];
+        let handle = input.focus_handle(cx);
+        let focused = handle.is_focused(window);
+        div()
+            .id(name)
+            .debug_selector(move || name.into())
+            .w(px(widths[i]))
             .h(px(33.))
-            .gap_0()
-            .pr(px(11.))
+            .relative()
             .bg(rgb(DARK))
             .border_2()
-            .border_color(rgb(INK))
+            .border_color(if focused { white() } else { rgb(INK).into() })
             .rounded_full()
+            .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if !window.default_prevented() {
+                    window.focus(&handle, cx);
+                    window.prevent_default();
+                }
+            })
+            .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, window, cx| {
+                let up = match event.keystroke.key.as_str() {
+                    "up" => true,
+                    "down" => false,
+                    _ => return,
+                };
+                if let Some(e) = &mut s.editor {
+                    e.step_size(i, up, window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .text_color(white())
-                    .text_size(px(23.))
+                row()
+                    .gap_0()
+                    .h_full()
                     .child(
-                        Input::new(input)
-                            .appearance(false)
-                            .text_size(px(24.))
-                            .text_color(white())
-                            .pl(px(11.))
-                            .pr_0(),
+                        div().ml(px(12.)).flex_1().min_w_0().child(
+                            Input::new(input)
+                                .aria_label(label)
+                                .appearance(false)
+                                .p_0()
+                                .text_size(px(24.))
+                                .text_color(white())
+                                .text_center(),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .w(px(if i == 2 { 46. } else { 38. }))
+                            .pr(px(12.))
+                            .text_right()
+                            .text_size(px(14.))
+                            .line_height(px(14.))
+                            .text_color(rgb(0x63534a))
+                            .child(if i == 2 { "ppi" } else { "in" }),
                     ),
             )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(rgb(MUTED))
-                    .child(if i == 2 { "ppi" } else { "in" }),
-            )
     };
-    let (link, color) = if e.locked {
-        ("link", DARK)
+    let (link, color, tip) = if e.locked {
+        (
+            "link",
+            DARK,
+            "Width and height are linked: changing one changes the other. Click to unlink.",
+        )
     } else {
-        ("unlink", INK)
+        (
+            "unlink",
+            INK,
+            "Link width and height, so changing one changes the other",
+        )
     };
-    let width = (e.draft.name.chars().count() as f32 * 13. + 12.).clamp(138., 470.);
-    row()
-        .flex_wrap()
-        .gap(px(32.))
-        .mt(px(25.))
-        .mb(px(26.))
+    let text: SharedString = e.draft.name.to_uppercase().into();
+    let width = (field_width(window, text.clone(), PIXEL) + 20.)
+        .ceil()
+        .max(120.);
+    let title = div()
+        .id("reader-rename")
+        .debug_selector(|| "reader-rename".into())
+        .w(px(width))
+        .max_w_full()
+        .ml(px(-8.))
+        .h(px(37.))
+        .relative()
+        .border_2()
+        .rounded(px(13.))
+        .border_color(if e.renaming { rgb(INK) } else { rgba(0) })
+        .when(!e.renaming, |v| v.hover(|v| v.border_color(rgb(THIRD))))
+        .tooltip(|w, cx| Tooltip::new("Click to rename this reader").build(w, cx))
+        .font_family(PIXEL)
+        .text_size(px(24.))
+        .text_color(white())
+        .when(!e.renaming, |v| {
+            v.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .truncate()
+                    .child(text),
+            )
+        })
         .child(
-            div()
-                .debug_selector(|| "reader-rename".into())
-                .w(px(width))
-                .max_w_full()
-                .font_family(PIXEL)
+            Input::new(&e.name)
+                .aria_label("Reader name")
+                .appearance(false)
                 .text_size(px(24.))
                 .text_color(white())
-                .relative()
-                .when(!e.renaming, |v| {
-                    v.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .truncate()
-                            .child(e.draft.name.to_uppercase()),
-                    )
-                })
-                .child(
-                    Input::new(&e.name)
-                        .appearance(false)
-                        .text_size(px(24.))
-                        .text_color(white())
-                        .when(!e.renaming, |el| el.opacity(0.))
-                        .px_0(),
-                ),
-        )
-        .child(
-            row()
-                .gap_0()
-                .flex_wrap()
-                .relative()
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(input_width(0) - 18.))
-                        .w(px(64.))
-                        .h(px(33.))
-                        .bg(rgb(if e.locked { INK } else { THIRD })),
-                )
-                .child(size(0))
-                .child(
-                    button_base(cx, "link", e.locked, |s, _| {
-                        if let Some(e) = &mut s.editor {
-                            e.locked ^= true
-                        }
-                    })
-                    .debug_selector(|| "reader-link".into())
-                    .rounded_none()
-                    .px_0()
-                    .h(px(33.))
-                    .w(px(28.))
-                    .child(icon(link, color, 18.))
-                    .tooltip(|w, cx| {
-                        Tooltip::new("Link width and height so changing one changes the other.")
-                            .build(w, cx)
-                    }),
-                )
-                .child(size(1))
-                .child(div().ml(px(14.)).child(size(2)))
-                .child(div().ml(px(6.)).child(field_help(
-                    "ppi",
-                    "Screen width and height in inches times density give the page size in pixels.",
-                ))),
-        )
+                .h(px(33.))
+                .when(!e.renaming, |el| el.opacity(0.))
+                .px(px(8.))
+                .py_0(),
+        );
+    // Preserve the gap when there is room. A few pixels of variation in
+    // shaped digits across platforms should not force a second row.
+    let bridge_width = widths.iter().sum::<f32>() + 25. + 14. + 6. + 15.;
+    let gap = (625. + 8. - width - bridge_width).clamp(0., 38.);
+    let link_icon = if e.locked {
+        svg()
+            .data(include_bytes!("../../../crates/ui/assets/svg/link.svg").as_slice())
+            .size(px(18.))
+            .text_color(rgb(DARK))
+    } else {
+        icon(link, color, 18.)
+    };
+    let bridge=row().gap_0().flex_none().relative()
+        .child(div().absolute().left(px(widths[0]-15.)).w(px(55.)).h(px(33.))
+            .bg(rgb(if e.locked {INK}else{THIRD})))
+        .child(size(0))
+        .child(button_base(cx,"link",e.locked,|s,_|{
+            if let Some(e)=&mut s.editor {
+                e.locked^=true;
+            }
+        }).debug_selector(||"reader-link".into()).rounded_none().px_0().h(px(33.)).w(px(25.))
+          .child(link_icon).tooltip(move|w,cx|Tooltip::new(tip).build(w,cx)))
+        .child(size(1))
+        .child(div().ml(px(14.)).child(size(2)))
+        .child(div().ml(px(6.)).child(field_help("ppi",
+            "The size of the reader's screen in inches, width and height, and how many pixels it packs into each inch (its density). Pages are made at inches times density, in pixels, so nothing is scaled again on the reader. The Xteink screens are 220 ppi.")));
+    row()
+        .gap_x(px(gap))
+        .gap_y(px(38.))
+        .mt(px(22.))
+        .mb(px(26.))
+        .flex_wrap()
+        .child(title)
+        .child(bridge)
 }
 fn segment(
     cx: &Context<Point>,
@@ -446,20 +586,16 @@ fn segment(
     multi: bool,
     change: fn(&mut ReaderDraft, usize),
 ) -> Div {
-    let mut group = row().gap_0().rounded_full().bg(rgb(DARK)).p(px(4.));
+    let mut group = workspace::segments().w_full().rounded_full().bg(rgb(DARK));
     for (i, name) in names.into_iter().enumerate() {
         let on = active[i];
         group = group.child(
-            button_base(cx, name, on, move |s, _| {
+            workspace::segment(cx, name, on, move |s, _| {
                 if let Some(e) = &mut s.editor {
                     change(&mut e.draft, i)
                 }
             })
-            .debug_selector(move || name.into())
-            .flex_1()
-            .h(px(29.))
-            .gap_2()
-            .when(!on, |el| el.bg(rgba(0)).text_color(rgb(MUTED)))
+            .gap(px(9.))
             .when(multi, |el| {
                 el.child(
                     div()
@@ -486,161 +622,297 @@ fn tags(e: &Editor, cx: &Context<Point>) -> Div {
         .gap(px(6.))
         .flex_wrap()
         .bg(rgb(DARK))
-        .rounded_lg()
+        .rounded(px(8.))
         .border_1()
-        .border_color(rgb(if e.formats_open { INK } else { THIRD }))
+        .border_color(rgb(if e.formats_open { INK } else { 0x5a4739 }))
         .py(px(5.))
-        .px_2();
-    for name in &e.draft.setup.formats {
+        .px(px(8.));
+    for (i, name) in e.draft.setup.formats.iter().enumerate() {
+        let label = name.clone();
         let value = name.clone();
         tags = tags.child(
-            button_base(cx, name.clone(), false, move |s, _| {
-                if let Some(e) = &mut s.editor {
-                    e.draft.setup.formats.retain(|f| f != &value)
-                }
-            })
-            .px(px(10.))
-            .h(px(25.))
-            .gap_1()
-            .text_size(px(12.))
-            .child(name.clone())
-            .child(icon("x", INK, 11.)),
-        )
+            div()
+                .id(("reader-format-tag", i))
+                .debug_selector(move || format!("reader-tag-{label}"))
+                .child(Tag(name.clone().into()))
+                .tooltip({
+                    let tip = format!("Remove {name}");
+                    move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .on_click(cx.listener(move |s, _, window, cx| {
+                    if let Some(e) = &mut s.editor {
+                        e.draft.setup.formats.retain(|f| f != &value);
+                        e.format_hint(window, cx);
+                        cx.notify()
+                    }
+                })),
+        );
     }
     tags = tags.child(
         div()
-            .min_w(px(66.))
+            .min_w(px(90.))
+            .h(px(25.))
             .flex_1()
             .debug_selector(|| "reader-format".into())
-            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, window, cx| {
                 if let Some(e) = &mut s.editor
                     && event.keystroke.key == "backspace"
                     && e.format.read(cx).value().is_empty()
                 {
                     e.draft.setup.formats.pop();
+                    e.format_hint(window, cx);
                     cx.stop_propagation();
                     cx.notify()
                 }
             }))
-            .child(Input::new(&e.format).appearance(false)),
+            .child(
+                Input::new(&e.format)
+                    .appearance(false)
+                    .aria_label("Add a file format")
+                    .relative()
+                    .top(px(-3.))
+                    .h(px(25.))
+                    .px(px(2.))
+                    .py_0()
+                    .text_size(px(14.5))
+                    .text_color(rgb(INK)),
+            ),
     );
-    let mut view = col().gap_1().child(tags);
-    if e.formats_open {
-        for choice in e.available(cx) {
-            view = view.child(
-                div()
-                    .id(choice)
-                    .rounded_md()
-                    .px_3()
-                    .py_1()
-                    .bg(rgb(DARK))
-                    .hover(|el| el.bg(rgb(THIRD)))
-                    .cursor_pointer()
-                    .child(choice)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, window, cx| {
-                            window.prevent_default();
-                            if let Some(e) = &mut s.editor {
-                                e.add_format(choice, window, cx)
-                            }
-                            cx.notify()
-                        }),
-                    ),
-            )
-        }
+    let mut view = col().relative().gap_0().child(tags);
+    if !e.formats_open {
+        return view;
     }
+    let free = e.available(cx);
+    if free.is_empty() {
+        return view;
+    }
+    let mut list = menu_surface()
+        .w(px(440.))
+        .border_color(rgb(0x614a3e))
+        .rounded(px(13.))
+        .p(px(5.))
+        .gap_0();
+    for choice in free {
+        list = list.child(
+            div()
+                .id(choice)
+                .debug_selector(move || format!("format-{choice}"))
+                .rounded(px(7.))
+                .px(px(10.))
+                .py(px(8.))
+                .line_height(px(17.))
+                .hover(|el| el.bg(rgb(THIRD)))
+                .cursor_pointer()
+                .child(choice)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, window, cx| {
+                        window.prevent_default();
+                        if let Some(e) = &mut s.editor {
+                            e.add_format(choice, window, cx)
+                        }
+                        cx.notify()
+                    }),
+                ),
+        );
+    }
+    view = view.child(reader_menu(list, 6.));
     view
 }
 fn firmware(e: &Editor, allow_cross: bool, cx: &Context<Point>) -> Div {
+    use Firmware::{CrossPoint, Stock};
     let label = |fw| {
-        if fw == Firmware::CrossPoint {
+        if fw == CrossPoint {
             "CrossPoint"
         } else {
             "Stock (the one it came with)"
         }
     };
-    let mut menu = col().gap_1().child(
-        button_base(cx, "firmware", false, |s, _| {
-            if let Some(e) = &mut s.editor {
-                e.firmware_open ^= true
-            }
-        })
-        .rounded_lg()
-        .h(px(37.))
-        .bg(rgb(SUB))
-        .justify_between()
-        .child(label(e.draft.setup.firmware))
-        .child(icon("chevron-down", INK, 15.)),
+    let current = if allow_cross {
+        e.draft.setup.firmware
+    } else {
+        Stock
+    };
+    let caret=svg().size(px(10.)).text_color(white()).data(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 3H10L5 8Z" fill="white"/></svg>"#.as_slice()
     );
-    if e.firmware_open {
-        for fw in [Firmware::CrossPoint, Firmware::Stock] {
-            if !allow_cross && fw == Firmware::CrossPoint {
-                continue;
+    let trigger = row()
+        .id("firmware")
+        .debug_selector(|| "firmware".into())
+        .h(px(45.))
+        .w_full()
+        .pl(px(16.))
+        .pr(px(6.))
+        .bg(rgb(0x333333))
+        .border_1()
+        .border_color(rgb(0x625853))
+        .rounded(px(13.))
+        .justify_between()
+        .cursor_pointer()
+        .child(label(current))
+        .child(caret)
+        .on_click(cx.listener(move |s, _, _, cx| {
+            if let Some(e) = &mut s.editor {
+                e.firmware_choice = if e.firmware_choice.is_some() {
+                    None
+                } else {
+                    Some(current)
+                };
+                cx.notify();
             }
-            menu = menu.child(
-                button(cx, label(fw), e.draft.setup.firmware == fw, move |s, _| {
+        }));
+    let view = col().gap_0().relative().child(trigger);
+    let Some(selected) = e.firmware_choice else {
+        return view;
+    };
+    let mut list = col()
+        .gap_0()
+        .w(px(440.))
+        .bg(white())
+        .border_1()
+        .border_color(rgb(0xaaaaaa))
+        .occlude()
+        .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+            if let Some(e) = &mut s.editor {
+                e.firmware_choice = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }));
+    for fw in [CrossPoint, Stock] {
+        if !allow_cross && fw == CrossPoint {
+            continue;
+        }
+        let key = if fw == CrossPoint {
+            "firmware-cross"
+        } else {
+            "firmware-stock"
+        };
+        list = list.child(
+            row()
+                .id(key)
+                .debug_selector(move || key.into())
+                .h(px(25.))
+                .px(px(4.))
+                .text_size(px(14.5))
+                .when(fw == selected, |v| v.bg(rgb(0x3584e4)).text_color(white()))
+                .when(fw != selected, |v| v.text_color(black()))
+                .child(label(fw))
+                .on_hover(cx.listener(move |s, over, _, cx| {
+                    if *over
+                        && let Some(e) = &mut s.editor
+                        && e.firmware_choice.is_some()
+                        && e.firmware_choice != Some(fw)
+                    {
+                        e.firmware_choice = Some(fw);
+                        cx.notify()
+                    }
+                }))
+                .on_click(cx.listener(move |s, _, _, cx| {
                     if let Some(e) = &mut s.editor {
                         e.draft.setup.firmware = fw;
-                        e.firmware_open = false;
+                        e.firmware_choice = None;
+                        cx.notify();
                     }
-                })
-                .rounded_lg()
-                .justify_start(),
-            )
-        }
+                })),
+        );
     }
-    menu
+    view.child(reader_menu(list, 0.))
 }
 impl Point {
-    pub fn reader_settings(&self, cx: &Context<Self>) -> Div {
-        if self.ui.add_device {
-            return col()
-                .items_center()
-                .child(div().w(px(340.)).child(self.reader_adder(cx)))
-                .child(button(cx, "Close", false, |s, _| s.ui.add_device = false));
-        }
+    pub fn reader_settings(&self, window: &Window, cx: &Context<Self>) -> Div {
         let Some(e) = &self.editor else {
-            return col().items_center().text_center().gap_5().py(px(55.))
-                .child(icon("book-open",INK,40.)).child(label("Add your first reader"))
-                .child(div().max_w(px(440.)).text_color(rgb(MUTED)).child("MangaPoint makes every page the right size for your e-reader, so tell it which one you read on. Pick it from the list or enter its screen size yourself."))
-                .child(button_base(cx,"reader-empty-add",true,|s,_|s.leave_editor(Leave::Add)).debug_selector(||"reader-empty-add".into()).gap_2().child(icon("plus",DARK,16.)).child("Add a reader"));
+            let art = row()
+                .justify_center()
+                .size(px(84.))
+                .rounded_full()
+                .bg(rgb(INK))
+                .child(icon("book-open", DARK, 40.));
+            let help = "MangaPoint makes every page the right size for your e-reader, so tell it which one you read on. Pick it from the list or enter its screen size yourself.";
+            let add = preferences::action(
+                cx,
+                "reader-empty-add",
+                "plus",
+                "Add a reader",
+                true,
+                |s, _| s.leave_editor(Leave::Add),
+            );
+            let panel = col()
+                .items_center()
+                .text_center()
+                .gap(px(14.))
+                .py(px(40.))
+                .px(px(32.))
+                .w_full()
+                .max_w(px(460.))
+                .rounded(px(25.))
+                .bg(rgb(SUB))
+                .child(art)
+                .child(
+                    label("Add your first reader")
+                        .text_size(px(24.))
+                        .line_height(px(29.)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .line_height(px(21.75))
+                        .child(help),
+                )
+                .when(self.ui.add_device, |v| {
+                    v.child(div().w(px(320.)).child(self.reader_adder(cx)))
+                })
+                .when(!self.ui.add_device, |v| v.child(add));
+            return col().child(panel);
         };
         let mut chips = row().flex_wrap().gap(px(10.));
         for d in &self.settings.custom_devices {
             let id = d.id.clone();
             let active = id == e.id;
+            let selector = format!("reader-{id}");
             chips = chips.child(
                 button_base(cx, id.clone(), active, move |s, _| {
                     if !active {
                         s.leave_editor(Leave::Reader(id.clone()))
                     }
                 })
-                .h(px(28.))
-                .child(d.name.clone()),
+                .debug_selector(move || selector.clone())
+                .h(px(27.))
+                .max_w_full()
+                .text_size(px(14.5))
+                .px(px(16.))
+                .when(active, |e| e.font_weight(FontWeight::SEMIBOLD))
+                .child(div().min_w_0().truncate().child(d.name.clone())),
             );
         }
-        chips = chips.child(
-            button_base(cx, "reader-add", false, |s, _| s.leave_editor(Leave::Add))
-                .h(px(28.))
-                .gap(px(6.))
-                .bg(rgba(0))
-                .border_2()
-                .border_color(rgb(THIRD))
-                .text_color(rgb(MUTED))
-                .child(icon("plus", MUTED, 14.))
-                .child("Add device"),
-        );
+        if self.ui.add_device {
+            chips = chips.child(div().w(px(320.)).child(self.reader_adder(cx)));
+        } else {
+            chips = chips.child(
+                button_base(cx, "reader-add", false, |s, _| s.leave_editor(Leave::Add))
+                    .debug_selector(|| "reader-add".into())
+                    .text_size(px(14.5))
+                    .h(px(27.))
+                    .gap(px(6.))
+                    .px(px(14.))
+                    .bg(rgba(0))
+                    .border_2()
+                    .border_color(rgb(THIRD))
+                    .text_color(rgb(MUTED))
+                    .child(icon("plus", MUTED, 14.))
+                    .child("Add device"),
+            );
+        }
         let info = device_profiles::known_info(&e.id);
         let setup = &e.draft.setup;
-        let mut view=col().gap_0().child(chips).child(dimensions(e,cx))
-            .child(setting_field("Color screen","A color reader can keep color pages in EPUB and CBZ. XTC and XTCH are always gray.",
+        let mut view=col().gap_0().child(chips).child(dimensions(e,window,cx))
+            .child(setting_field("Color screen","Pick Color if the reader's screen shows color (Kaleido, Gallery). An EPUB or CBZ for it can then keep the pages in color; XTC and XTCH are always gray.",
                 segment(cx,["No color","Color"],[!e.draft.color,e.draft.color],false,|d,i|d.color=i==1)))
             .child(setting_field("File formats","The file types this reader opens. Type one and press Enter, or pick from the list.",tags(e,cx)));
         if let Some(info) = info
             && !info.note.is_empty()
         {
-            view = view.child(div().text_sm().text_color(rgb(MUTED)).child(info.note))
+            view = view.child(reader_note().child(info.note))
         }
         view = view
             .child(setting_field(
@@ -650,7 +922,7 @@ impl Point {
             ))
             .child(setting_field(
                 "Export method",
-                "Pick every way you can send files to this reader. Choose one when exporting.",
+                "How files can get to this reader. Pick every way that works for it; when you export you choose which one to use. For USB, plug the reader in (drive mode) or put its SD card in this computer, and pick the drive on the Export screen.",
                 segment(
                     cx,
                     ["USB", "Wi-Fi"],
@@ -668,70 +940,124 @@ impl Point {
             ));
         if setup.wifi {
             let url = setup.wifi_url.clone();
-            view=view.child(div().text_sm().text_color(rgb(0xefbc85)).child("Wi-Fi is not recommended. The files can be very large, the reader takes them very slowly (a whole series can take an hour or more), and sending too much at once can freeze the reader. It has not been tested much, so use it at your own risk. USB, or the reader's SD card in your computer, is much safer."))
-                .child(setting_field("Reader address","Enter the address the reader shows when Wi-Fi file transfer is on.",
-                    row().child(div().flex_1().min_w_0().child(Input::new(&e.address))).child(
-                        button(cx,"Test",false,move|s,_|if let Some(url)=&url{s.send(Command::CheckWifi(url.clone()),"Looking…")})
-                        .when(self.busy||setup.wifi_url.is_none(),|v|v.opacity(0.45)))));
+            let disabled = self.busy || url.as_ref().is_none_or(|u| u.trim().is_empty());
+            let testing = self.busy && self.status == "Looking…";
+            let test = modal_button(
+                cx,
+                "reader-wifi-test",
+                if testing { "Looking…" } else { "Test" },
+                Tone::Normal,
+                move |s, _| {
+                    if !disabled && let Some(url) = &url {
+                        s.send(Command::CheckWifi(url.clone()), "Looking…")
+                    }
+                },
+            )
+            .when(disabled, |e| e.opacity(0.45).cursor_default());
+            let warning=StyledText::new("Wi-Fi is not recommended. The files can be very large, the reader takes them very slowly (a whole series can take an hour or more), and sending too much at once can freeze the reader. It has not been tested much, so use it at your own risk. USB, or the reader's SD card in your computer, is much safer.")
+                .with_highlights([(0.."Wi-Fi is not recommended.".len(),HighlightStyle{font_weight:Some(FontWeight::BOLD),..Default::default()})]);
+            let input = reader_input("reader-address", "Reader address", &e.address, window, cx)
+                .flex_1()
+                .min_w_0();
+            let help = "The address the reader shows on its screen when its Wi-Fi file transfer is on, for example http://192.168.3.3";
+            view = view
+                .child(reader_note().text_color(rgb(0xe3b341)).child(warning))
+                .child(setting_field(
+                    "Reader address",
+                    help,
+                    row().gap(px(8.)).child(input).child(test),
+                ));
         }
         let dirty = e.draft != e.saved;
-        let footer = row()
-            .mt(px(24.))
-            .flex_wrap()
-            .child(
-                button_base(cx, "reader-remove", false, |s, _| {
-                    s.pending = Some(Leave::Remove)
-                })
-                .debug_selector(|| "reader-remove".into())
-                .h(px(38.))
-                .gap_2()
-                .text_color(rgb(0xff9494))
-                .child(icon("trash", 0xff9494, 15.))
-                .child("Remove this reader"),
-            )
+        let remove = button_base(cx, "reader-remove", false, |s, _| {
+            s.pending = Some(Leave::Remove)
+        })
+        .debug_selector(|| "reader-remove".into())
+        .text_size(px(13.775))
+        .font_weight(FontWeight::MEDIUM)
+        .h(px(38.))
+        .px(px(18.))
+        .gap(px(8.))
+        .text_color(rgb(0xf08585))
+        .child(icon("trash", 0xf08585, 15.))
+        .child("Remove this reader")
+        .tooltip(|w, cx| Tooltip::new("Series made for it keep their settings.").build(w, cx));
+        let save = preferences::action(cx, "reader-save", "check", "Save", true, move |s, _| {
+            if dirty {
+                s.save_editor();
+            }
+        })
+        .when(!dirty, |el| el.opacity(0.45).cursor_default());
+        let footer=row().mt(px(24.)).gap(px(12.)).flex_wrap().child(remove)
             .when(info.is_some(), |el| {
                 el.child(
-                    div()
+                    row()
                         .id("reset-reader")
                         .debug_selector(|| "reader-reset".into())
-                        .flex()
-                        .items_center()
                         .h(px(38.))
                         .rounded_full()
                         .cursor_pointer()
-                        .px_4()
+                        .text_size(px(13.775)).font_weight(FontWeight::MEDIUM)
+                        .px(px(18.))
                         .bg(rgb(THIRD))
                         .hover(|v| v.bg(rgb(0x52413a)))
-                        .gap_2()
+                        .gap(px(8.))
                         .child(icon("rotate-ccw", INK, 15.))
                         .child("Reset to default")
+                        .tooltip(|w,cx| Tooltip::new("Put the name, size and file settings back to how this reader comes. Nothing is kept until you press Save.").build(w,cx))
                         .on_click(cx.listener(|s, _, window, cx| {
                             s.editor = Some(Editor::new(&s.settings, true, window, cx));
                             cx.notify()
                         })),
                 )
             })
-            .child(div().flex_1())
-            .child(
-                button_base(cx, "reader-save", true, move |s, _| {
-                    if dirty {
-                        s.save_editor();
-                    }
-                })
-                .debug_selector(|| "reader-save".into())
-                .h(px(38.))
-                .gap_2()
-                .when(!dirty, |el| el.opacity(0.45).cursor_default())
-                .child(icon("check", DARK, 16.))
-                .child("Save"),
-            );
+            .child(div().flex_1()).child(save);
         view.child(setting_field(
             "Folder on the reader",
             "Files go into this folder on the reader. It is made if it is not there.",
-            div()
-                .debug_selector(|| "reader-folder".into())
-                .child(Input::new(&e.folder)),
+            reader_input(
+                "reader-folder",
+                "Folder on the reader",
+                &e.folder,
+                window,
+                cx,
+            ),
         ))
         .child(footer)
     }
+}
+fn reader_input(
+    id: &'static str,
+    label: &'static str,
+    field: &Entity<InputState>,
+    window: &Window,
+    cx: &Context<Point>,
+) -> Div {
+    div()
+        .debug_selector(move || id.into())
+        .h(px(35.))
+        .bg(rgb(SUB))
+        .rounded(px(13.))
+        .border_2()
+        .border_color(if field.focus_handle(cx).is_focused(window) {
+            rgb(INK)
+        } else {
+            rgba(0)
+        })
+        .child(
+            Input::new(field)
+                .aria_label(label)
+                .appearance(false)
+                .px(px(12.))
+                .py_0()
+                .text_size(px(14.5))
+                .text_color(rgb(INK)),
+        )
+}
+fn reader_note() -> Div {
+    div()
+        .mt(px(6.))
+        .text_size(px(12.18))
+        .line_height(px(18.))
+        .text_color(rgb(MUTED))
 }

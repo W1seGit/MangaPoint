@@ -413,6 +413,14 @@ impl Point {
                     cx.notify();
                     return;
                 }
+                if s.page == Settings
+                    && (s.firmware_key(&e.keystroke.key)
+                        || e.keystroke.key == "escape" && s.close_reader_dialog(window, cx))
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if s.manager.showing() && e.keystroke.key == "escape" {
                     s.manager.close();
                     s.setup.browser_prompt = None;
