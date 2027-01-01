@@ -1,71 +1,21 @@
 //! Native installed-source list and extension store. Search reads the same
 //! health records that the individual and bulk retests update.
 use super::{scene::*, *};
-use catalog::{Catalog, Extension};
-use library::{JsonFile, SourceState};
-use sources::{InstalledSource, SourceManager};
-use std::path::Path;
+use catalog::Extension;
+use gpui_component::{scroll::Scrollbar, tooltip::Tooltip};
+use illustrations::icon;
+use library::Verdict;
+use mangapoint_desktop_core::extensions;
+use preferences::action;
+use service::SourceAction as Action;
+use sources::InstalledSource;
+use workspace::{segment, segments};
 
-pub enum Action {
-    List,
-    Add(String),
-    Install(String),
-    Remove(String),
-}
-pub async fn update_store(
-    client: &impl Catalog,
-    paths: &library::AppPaths,
-    action: Action,
-) -> anyhow::Result<(Vec<Extension>, Vec<String>)> {
-    let manager = SourceManager::new(client);
-    let file = JsonFile::<SourceState>::new(paths.sources_file());
-    let mut state = file.load();
-    manager.ensure_default_store(&mut state).await?;
-    file.save(&state)?;
-    let extensions = match action {
-        Action::List => None,
-        Action::Add(url) => Some(manager.add_store(&mut state, &url).await?),
-        Action::Install(pkg) => {
-            if let Some(default) = sources::defaults::find_by_pkg(&pkg) {
-                manager
-                    .answer(&mut state, default.id, library::Choice::Install)
-                    .await?;
-            } else {
-                manager.install_custom(&mut state, &pkg).await?;
-            }
-            None
-        }
-        Action::Remove(pkg) => {
-            manager.remove(&mut state, &pkg).await?;
-            None
-        }
-    };
-    file.save(&state)?;
-    let mut extensions = match extensions {
-        Some(items) => items,
-        None => client.fetch_extensions().await?,
-    };
-    extensions.sort_by_cached_key(|e| e.name.to_lowercase());
-    Ok((extensions, state.custom_stores))
-}
+mod store;
 
-pub async fn retest(
-    client: &impl Catalog,
-    jobs: Vec<(catalog::Source, sources::CheckOptions)>,
-    path: &Path,
-    events: &Sender<Event>,
-) {
-    let file = JsonFile::<library::HealthDb>::new(path.to_owned());
-    sources::test_many(client, jobs, 3, |source, test| {
-        let mut health = file.load();
-        health.record_test(&source.id, &source.name, test.clone());
-        if let Err(e) = file.save(&health) {
-            let _ = events.try_send(Event::Warning(e.to_string()));
-        }
-        let _ = events.try_send(Event::Tested(source.id.clone(), test.clone()));
-    })
-    .await;
-}
+const MUTED: u32 = 0x817f7f;
+const BAD: u32 = 0xf08585;
+const WARN: u32 = 0xe3b341;
 
 #[derive(Default)]
 enum Dialog {
@@ -76,80 +26,180 @@ enum Dialog {
     Remove(String, String),
     Browser,
 }
+
 pub struct Manager {
     pub installed: Vec<InstalledSource>,
     pub testing: BTreeSet<String>,
+    pub ready: bool,
+    pub failure: Option<String>,
     dialog: Dialog,
+    closing: Option<Instant>,
+    install_after: Option<Action>,
     store: Entity<InputState>,
     search: Entity<InputState>,
-    language: Entity<InputState>,
-    stores: Vec<String>,
+    reset: bool,
+    language: String,
+    languages: Vec<String>,
+    choosing: Option<usize>,
+    menu: ScrollHandle,
     extensions: Vec<Extension>,
     adult: bool,
     shown: Vec<usize>,
-    scroll: UniformListScrollHandle,
+    total: usize,
+    scroll: ScrollHandle,
 }
+
 impl Manager {
     pub fn new(window: &mut Window, cx: &mut Context<Point>) -> Self {
-        let store =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://…/index.min.json"));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find an extension"));
-        let language = cx.new(|cx| InputState::new(window, cx).placeholder("Language code"));
-        for input in [&language, &search] {
-            cx.subscribe(input, |s, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    s.manager.filter(cx);
-                    cx.notify();
-                }
-            })
-            .detach();
-        }
+        let store = cx
+            .new(|cx| InputState::new(window, cx).placeholder("https://example.org/repo/index.pb"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search the available sources by name…")
+        });
+        cx.subscribe(&search, |s, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                s.manager.filter(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe_in(
+            &store,
+            window,
+            |s, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => s.add_store(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        )
+        .detach();
         Self {
             store,
             search,
-            language,
             installed: vec![],
             testing: Default::default(),
+            ready: false,
+            failure: None,
             dialog: Default::default(),
-            stores: vec![],
+            closing: None,
+            install_after: None,
+            language: String::new(),
+            languages: vec![],
+            choosing: None,
+            menu: Default::default(),
             extensions: vec![],
             adult: false,
+            reset: false,
             shown: vec![],
+            total: 0,
             scroll: Default::default(),
         }
     }
     pub fn close(&mut self) {
         self.dialog = Dialog::Closed;
+        self.closing = None;
+        self.choosing = None;
+        self.install_after = None;
         self.adult = false;
     }
     pub fn showing(&self) -> bool {
         !matches!(self.dialog, Dialog::Closed)
     }
-    pub fn receive(&mut self, extensions: Vec<Extension>, stores: Vec<String>, cx: &App) {
+    pub fn receive(&mut self, extensions: Vec<Extension>, cx: &App) {
+        self.languages = extensions::languages(&extensions);
+        self.choosing = None;
         self.extensions = extensions;
-        self.stores = stores;
         self.filter(cx);
     }
     fn filter(&mut self, cx: &App) {
-        let needle = self.search.read(cx).value().trim().to_lowercase();
-        let lang = self.language.read(cx).value().trim().to_lowercase();
-        self.shown = self
-            .extensions
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| {
-                !e.is_installed
-                    && (!e.is_nsfw || self.adult)
-                    && (lang.is_empty() || e.lang == "all" || e.lang == lang)
-                    && (needle.is_empty() || e.name.to_lowercase().contains(&needle))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        (self.shown, self.total) = extensions::candidates(
+            &self.extensions,
+            &self.search.read(cx).value(),
+            &self.language,
+            self.adult,
+        );
+    }
+    fn show_tab(&mut self, store: bool) {
+        self.dialog = if store {
+            Dialog::Store
+        } else {
+            Dialog::Recommended
+        };
+        self.choosing = None;
+        self.scroll = ScrollHandle::new();
     }
 }
+
 impl Point {
+    fn extension(&self, action: Action) {
+        let _ = self
+            .tx
+            .try_send((Command::Extensions(action), CancelFlag::new()));
+    }
+    pub fn enable_source_browser(&mut self) {
+        let after = self.manager.install_after.take();
+        self.manager.close();
+        if let Some(action) = after {
+            self.extension(action);
+        }
+    }
+    fn install_extension(&mut self, action: Action, needs_browser: bool) {
+        if needs_browser && !self.settings.browser_support {
+            self.ask_browser();
+            self.manager.install_after = Some(action);
+        } else {
+            self.extension(action)
+        }
+    }
+    fn add_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.manager.store.read(cx).value();
+        if url.trim().is_empty() {
+            return;
+        }
+        match sources::manager::validate_store_url(&url) {
+            Ok(valid) => {
+                self.extension(Action::Add(valid));
+                self.manager
+                    .store
+                    .update(cx, |f, cx| f.set_value("", window, cx));
+            }
+            Err(err) => self.problem(format!("Could not add that store: {err}")),
+        }
+        cx.notify();
+    }
+    fn show_sources(&mut self) {
+        self.manager.show_tab(false);
+        self.manager.reset = true;
+        self.manager.language = self.settings.language.clone();
+        self.focus_page = true;
+        self.extension(Action::List);
+    }
+    fn close_sources(&mut self, cx: &Context<Self>) {
+        if self.settings.animations == library::Animations::Clean
+            && matches!(self.manager.dialog, Dialog::Recommended | Dialog::Store)
+        {
+            self.manager
+                .closing
+                .get_or_insert_with(|| cx.background_executor().now());
+        } else {
+            self.manager.close();
+        }
+        self.focus_page = true;
+    }
+    pub fn source_key(&mut self, key: &str, cx: &Context<Self>) -> bool {
+        if self.manager.choosing.is_some() {
+            self.manager.language_key(key, cx)
+        } else if key == "escape" {
+            self.close_sources(cx);
+            true
+        } else {
+            false
+        }
+    }
     fn test_sources(&mut self, one: Option<&str>) {
+        if one.is_none() && !self.manager.testing.is_empty() {
+            return;
+        }
         let jobs: Vec<_> = self
             .manager
             .installed
@@ -185,385 +235,513 @@ impl Point {
         self.manager.dialog = Dialog::Browser;
     }
 
-    pub fn sources_view(&self, cx: &Context<Self>) -> Div {
+    pub fn sources_view(&self, sticky: f32, cx: &Context<Self>) -> Div {
         if self.boot != BootState::Ready {
             return self.engine_starting();
         }
         let m = &self.manager;
-        let mut list = col().child(
-            row()
-                .flex_wrap()
-                .child(label("Sources"))
-                .child(div().flex_1())
-                .child(button(cx, "Retest all", false, |s, _| s.test_sources(None)))
-                .child(
-                    button(cx, "Add sources", true, |s, _| {
-                        if s.busy {
-                            return;
-                        }
-                        s.manager.dialog = Dialog::Recommended;
-                        s.send(Command::Sources(None), "Loading sources…");
-                    })
-                    .debug_selector(|| "add-sources".into()),
-                ),
-        );
-        if m.installed.is_empty() {
-            list = list
-                .child("No installed sources found for your language.")
-                .child(button(cx, "Refresh sources", false, |s, _| {
-                    s.refresh_search_sources()
-                }));
-        }
-        for (i, item) in m.installed.iter().enumerate() {
-            let delay = if i < 16 { 0.14 + 0.035 * i as f32 } else { 0. };
-            let progress = ease((self.time() - delay) / 0.36, [0.2, 0.8, 0.2, 1.]);
-            let src = &item.source;
-            let id = src.id.clone();
-            let name = src.name.clone();
-            let pkg = item.extension.pkg_name.clone();
-            let test = self.finder.health.latest(&src.id);
-            let testing = m.testing.contains(&src.id);
-            let mut main = col().flex_1().min_w_0().gap_1().child(
-                row()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(LIGHT))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name.clone()),
-                    )
-                    .child(src.lang.clone())
-                    .when(src.is_nsfw, |r| r.child("18+")),
-            );
-            if let Some(d) = item.default {
-                main = main
-                    .child(
-                        div()
-                            .id("site")
-                            .cursor_pointer()
-                            .text_xs()
-                            .child(d.site)
-                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(d.site))),
-                    )
-                    .child(div().text_sm().child(d.description));
-            }
-            if testing {
-                main = main.child("Testing…");
-            } else if let Some(t) = test {
-                let ok = t.verdict == library::Verdict::Pass;
-                main = main.child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(if ok { 0x93bf94 } else { 0xe7b379 }))
-                        .child(format!(
-                            "{} · Tested {} · {:.1} s",
-                            wording::verdict_label(t.verdict),
-                            wording::ago(service::now(), t.at),
-                            t.total_ms() as f64 / 1000.
-                        )),
-                );
-                if !ok {
-                    main = main.child(t.message.clone());
-                }
-                if t.verdict == library::Verdict::NeedsBrowser && !self.settings.browser_support {
-                    main = main.child(button(cx, "Turn on browser support", false, |s, _| {
-                        s.manager.dialog = Dialog::Browser
-                    }));
-                }
-            } else {
-                main = main.child(div().text_xs().child("Not tested yet"));
-            }
-            list = list.child(
-                row()
-                    .id(("source", i))
-                    .opacity(progress)
-                    .relative()
-                    .top(px((1. - progress) * 12.))
-                    .p_3()
-                    .rounded(px(15.))
-                    .bg(rgb(DARK))
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .size(px(44.))
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(rgb(THIRD))
-                            .font_family(PIXEL)
-                            .text_size(px(22.))
-                            .child(name.chars().take(1).collect::<String>()),
-                    )
-                    .child(main)
-                    .child(
-                        button(cx, "Retest", false, move |s, _| s.test_sources(Some(&id)))
-                            .debug_selector(move || format!("retest-{i}"))
-                            .px_2(),
-                    )
-                    .child(
-                        button(cx, "Remove", false, move |s, _| {
-                            s.manager.dialog = Dialog::Remove(pkg.clone(), name.clone())
-                        })
-                        .debug_selector(move || format!("remove-source-{i}"))
-                        .px_2(),
-                    ),
-            );
-        }
-        list
-    }
-    fn store_view(&self, h: f32, cx: &Context<Self>) -> Div {
-        let m = &self.manager;
-        let list = uniform_list(
-            "extensions",
-            m.shown.len(),
-            cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .filter_map(|i| {
-                        let item = s.manager.extensions.get(*s.manager.shown.get(i)?)?;
-                        let pkg = item.pkg_name.clone();
-                        Some(
-                            row()
-                                .id(("extension", i))
-                                .w_full()
-                                .h(px(52.))
-                                .px_2()
-                                .rounded_lg()
-                                .hover(|el| el.bg(rgb(SUB)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(rgb(LIGHT))
-                                        .child(item.name.clone()),
-                                )
-                                .child(item.lang.clone())
-                                .when(item.is_nsfw, |el| el.child("18+"))
-                                .child(
-                                    button(cx, "Install", true, move |s, _| {
-                                        if sources::defaults::find_by_pkg(&pkg).is_some_and(|d| {
-                                            d.requires == sources::Requires::Browser
-                                        }) && !s.settings.browser_support
-                                        {
-                                            s.manager.dialog = Dialog::Recommended;
-                                            s.setup.browser_prompt =
-                                                sources::defaults::find_by_pkg(&pkg).map(|d| d.id);
-                                        } else {
-                                            s.send(
-                                                Command::Extensions(Action::Install(pkg.clone())),
-                                                "Installing extension…",
-                                            );
-                                        }
-                                    })
-                                    .debug_selector(move || format!("install-extension-{i}")),
-                                ),
-                        )
-                    })
-                    .collect()
-            }),
-        )
-        .track_scroll(&m.scroll)
-        .h(px((h * 0.38).max(110.)));
-        col()
+        let empty = m.installed.is_empty();
+        let note = if empty {
+            "The websites MangaPoint searches.".into()
+        } else {
+            format!(
+                "{} searched. Retest checks that one really works.",
+                quantity(m.installed.len(), "source")
+            )
+        };
+        let title = col()
+            .min_w_0()
+            .flex_1()
+            .gap(px(4.))
+            .child(label("Sources").line_height(px(33.)))
             .child(
                 div()
-                    .text_color(rgb(0xe7b379))
-                    .child(sources::defaults::EXTENSION_TRUST_WARNING),
-            )
-            .children(
-                m.stores
-                    .iter()
-                    .map(|url| div().text_sm().truncate().child(url.clone())),
-            )
-            .child(
-                row()
-                    .child(div().flex_1().min_w_0().child(Input::new(&m.store)))
-                    .child(button(cx, "Add store", false, |s, cx| {
-                        let url = s.manager.store.read(cx).value().to_string();
-                        match sources::manager::validate_store_url(&url) {
-                            Ok(valid) => s.send(
-                                Command::Extensions(Action::Add(valid)),
-                                "Adding extension store…",
-                            ),
-                            Err(err) => s.problem(err.to_string()),
-                        }
-                    })),
-            )
-            .child(
-                row()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&m.search).cleanable(true)),
-                    )
-                    .child(div().w(px(154.)).child(Input::new(&m.language)))
-                    .child(
-                        button(cx, "Show 18+", m.adult, |s, cx| {
-                            s.manager.adult ^= true;
-                            s.manager.filter(cx);
-                        })
-                        .debug_selector(|| "show-adult".into()),
-                    ),
-            )
-            .child(quantity(m.shown.len(), "extension"))
-            .child(list)
-    }
-    pub fn source_dialog(&self, h: f32, cx: &Context<Self>) -> Option<Div> {
-        let m = &self.manager;
-        let mut body = col()
-            .id("source-dialog")
-            .occlude()
-            .rounded(px(22.))
+                    .text_color(rgb(MUTED))
+                    .line_height(px(21.))
+                    .mr(px(-5.))
+                    .child(note),
+            );
+        let head = row()
+            .items_start()
+            .absolute()
+            .top(px(sticky))
+            .w_full()
             .bg(rgb(BG))
-            .p_5()
-            .max_w(relative(0.94))
-            .max_h(relative(0.9))
-            .overflow_y_scroll();
-        let close = button(cx, "Close", false, |s, _| {
-            s.manager.close();
-            s.setup.browser_prompt = None;
-        })
-        .debug_selector(|| "sources-close".into());
-        match &m.dialog {
-            Dialog::Closed => return None,
-            Dialog::Remove(pkg, name) => {
-                let pkg = pkg.clone();
-                body = body
-                    .w(px(480.))
-                    .child(label("Remove this source?"))
-                    .child(format!(
-                        "{name} will no longer be searched. You can install it again later."
-                    ))
-                    .child(
-                        row()
-                            .justify_end()
-                            .child(
-                                button(cx, "Keep", false, |s, _| s.manager.close())
-                                    .debug_selector(|| "keep-source".into()),
+            .pb(px(12.))
+            .occlude()
+            .gap(px(10.))
+            .child(title)
+            .child(
+                action(
+                    cx,
+                    "retest-all",
+                    "refresh-cw",
+                    "Retest all",
+                    false,
+                    |s, _| s.test_sources(None),
+                )
+                .mt(px(4.))
+                .when(empty || !m.testing.is_empty(), |el| {
+                    el.opacity(0.45).cursor_default()
+                }),
+            )
+            .child(
+                action(cx, "add-sources", "plus", "Add sources", true, |s, _| {
+                    s.show_sources()
+                })
+                .mt(px(4.)),
+            );
+        let mut list = col().pt(px(if empty { 82. } else { 103. })).gap(px(10.));
+        if let Some(error) = &m.failure {
+            list = list.child(
+                row()
+                    .child(small(format!("Could not load your sources: {error}")).flex_1())
+                    .child(action(
+                        cx,
+                        "retry-sources",
+                        "refresh-cw",
+                        "Retry",
+                        false,
+                        |s, _| {
+                            s.manager.failure = None;
+                            s.refresh_search_sources();
+                        },
+                    )),
+            );
+        } else if empty {
+            list = list.child(if m.ready {
+                empty_message(
+                    self.sprite_time(),
+                    true,
+                    "No sources yet",
+                    "MangaPoint can't fetch anything without them. Add some with the button above.",
+                )
+            } else {
+                row()
+                    .justify_center()
+                    .child(illustrations::loader(self.sprite_time(), 28.))
+                    .child("Loading your sources…")
+            });
+        }
+        for (i, item) in m.installed.iter().enumerate() {
+            let card = div()
+                .id(SharedString::from(format!("source-{}", item.source.id)))
+                .child(self.source_card(i, item, cx));
+            list = if self.settings.animations == library::Animations::Clean {
+                let delay = if i < 16 { 140 + i as u64 * 35 } else { 0 };
+                list.child(card.with_animation(
+                    ("source-in", i),
+                    Animation::new(std::time::Duration::from_millis(360 + delay)).with_easing(
+                        move |t| {
+                            ease(
+                                (t * (360 + delay) as f32 - delay as f32) / 360.,
+                                [0.2, 0.8, 0.2, 1.],
                             )
-                            .child(
-                                button(cx, "Remove", true, move |s, _| {
-                                    if s.busy {
-                                        return;
-                                    }
-                                    s.manager.close();
-                                    s.send(
-                                        Command::Extensions(Action::Remove(pkg.clone())),
-                                        "Removing source…",
-                                    );
-                                })
-                                .debug_selector(|| "confirm-remove-source".into()),
-                            ),
-                    );
-            }
-            Dialog::Browser => return Some(self.browser_confirmation(cx)),
-            Dialog::Recommended | Dialog::Store => {
-                let store = matches!(m.dialog, Dialog::Store);
-                body = body
-                    .w(px(800.))
-                    .child(
+                        },
+                    ),
+                    |el, t| el.relative().top(px(12. * (1. - t))).opacity(t),
+                ))
+            } else {
+                list.child(card)
+            };
+        }
+        col().child(list).child(head)
+    }
+
+    fn source_card(&self, i: usize, item: &InstalledSource, cx: &Context<Self>) -> Card {
+        let src = &item.source;
+        let pkg = item.extension.pkg_name.clone();
+        let package = SharedString::from(format!("Extension {pkg}"));
+        let testing = self.manager.testing.contains(&src.id);
+        let test = self.finder.health.latest(&src.id);
+        let (status, color) = if testing {
+            ("Testing…", INK)
+        } else if let Some(t) = test {
+            (
+                wording::verdict_label(t.verdict),
+                match t.verdict {
+                    Verdict::Pass => 0x7fd18b,
+                    Verdict::NeedsBrowser => WARN,
+                    _ => BAD,
+                },
+            )
+        } else {
+            ("not tested yet", MUTED)
+        };
+        let mut details = col().flex_1().min_w_0().gap(px(4.)).child(
+            row()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(
+                    name(&src.name)
+                        .id("name")
+                        .text_size(px(14.79))
+                        .tooltip(move |w, cx| Tooltip::new(package.clone()).build(w, cx)),
+                )
+                .child(language_tag(&src.lang, false))
+                .when(src.is_nsfw, |r| r.child(language_tag("18+", true))),
+        );
+        if let Some(d) = item.default {
+            details = details
+                .child(
+                    row().child(
                         row()
-                            .justify_between()
-                            .child(label("Add sources"))
-                            .child(close),
-                    )
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .child(button(cx, "Recommended", !store, |s, _| {
-                                s.manager.dialog = Dialog::Recommended
-                            }))
-                            .child(
-                                button(cx, "From an extension store", store, |s, _| {
-                                    if !s.busy {
-                                        s.manager.dialog = Dialog::Store;
-                                        s.send(
-                                            Command::Extensions(Action::List),
-                                            "Loading extensions…",
-                                        );
-                                    }
-                                })
-                                .debug_selector(|| "extension-store".into()),
-                            ),
-                    )
-                    .when(!self.status.is_empty(), |el| el.child(self.status.clone()))
-                    .child(if store {
-                        self.store_view(h, cx)
-                    } else {
-                        self.source_choices(false, h, cx)
-                    });
+                            .id("site")
+                            .gap(px(5.))
+                            .cursor_pointer()
+                            .opacity(0.85)
+                            .text_size(px(12.47))
+                            .line_height(px(15.))
+                            .child(extensions::host_of(d.site))
+                            .child(icon("external-link", INK, 12.))
+                            .tooltip(move |w, cx| {
+                                Tooltip::new(format!("Open {} in your browser", d.site))
+                                    .build(w, cx)
+                            })
+                            .hover(|el| el.opacity(1.).underline())
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(d.site))),
+                    ),
+                )
+                .child(small(d.description).max_h(px(36.)).overflow_hidden());
+        }
+        let mut result = row()
+            .flex_wrap()
+            .gap(px(10.))
+            .mt(px(4.))
+            .child(pill(status, color, testing));
+        if let Some(t) = test {
+            result = result.child(small(format!(
+                "Tested {} · {:.1} s",
+                wording::ago(service::now(), t.at),
+                t.total_ms() as f64 / 1000.
+            )));
+        }
+        details = details.child(result);
+        let mut actions = row().flex_none().gap(px(6.));
+        if let Some(t) = test.filter(|t| t.verdict != Verdict::Pass) {
+            details = details.child(
+                div()
+                    .text_size(px(11.89))
+                    .line_height(px(17.))
+                    .text_color(rgb(BAD))
+                    .opacity(0.9)
+                    .child(t.message.clone()),
+            );
+            if t.verdict == Verdict::NeedsBrowser && !self.settings.browser_support {
+                actions = actions.child(
+                    button(cx, "Turn on browser support", false, |s, _| s.ask_browser())
+                        .text_size(px(13.)),
+                );
             }
         }
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_center()
-                .items_center()
-                .child(
-                    div()
-                        .id("dismiss-sources")
-                        .occlude()
-                        .absolute()
-                        .inset_0()
-                        .bg(rgba(0x00000099))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.manager.close();
-                            s.setup.browser_prompt = None;
-                            cx.notify();
-                        })),
+        let id = src.id.clone();
+        let source = src.name.clone();
+        actions = actions
+            .child(
+                button_base(cx, "test", false, move |s, _| s.test_sources(Some(&id)))
+                    .debug_selector(move || format!("retest-{i}"))
+                    .size(px(36.))
+                    .p_0()
+                    .tooltip(|w, cx| Tooltip::new("Test this source again").build(w, cx))
+                    .when(testing, |el| el.opacity(0.45).cursor_default())
+                    .child(icon("refresh-cw", INK, 14.)),
+            )
+            .child(
+                button_base(cx, "remove", false, move |s, _| {
+                    s.manager.dialog = Dialog::Remove(pkg.clone(), source.clone());
+                })
+                .debug_selector(move || format!("remove-source-{i}"))
+                .size(px(36.))
+                .p_0()
+                .bg(rgba(0))
+                .tooltip(|w, cx| Tooltip::new("Remove this source").build(w, cx))
+                .child(icon("trash", MUTED, 14.)),
+            );
+        Card {
+            content: row()
+                .items_start()
+                .gap(px(14.))
+                .p(px(14.))
+                .px(px(16.))
+                .child(avatar(&src.name, 44., THIRD))
+                .child(details)
+                .child(actions),
+            recommended: false,
+        }
+    }
+    pub fn source_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let m = &mut self.manager;
+        if std::mem::take(&mut m.reset) {
+            for input in [&m.store, &m.search] {
+                input.update(cx, |field, cx| field.set_value("", window, cx));
+            }
+            m.filter(cx);
+        }
+        let exit = m.closing.map(|at| {
+            cx.background_executor()
+                .now()
+                .duration_since(at)
+                .as_secs_f32()
+                / 0.18
+        });
+        if let Some(t) = exit {
+            if t >= 1. {
+                m.close();
+                return None;
+            }
+            window.request_animation_frame();
+        }
+        let m = &self.manager;
+        match &m.dialog {
+            Dialog::Closed => None,
+            Dialog::Browser => Some(self.browser_confirmation(cx)),
+            Dialog::Remove(pkg, name) => {
+                let pkg = pkg.clone();
+                Some(
+                    self.confirmation(
+                        "Remove this source?",
+                        format!(
+                            "{name} will no longer be searched. You can install it again later."
+                        ),
+                        modal_actions()
+                            .child(modal_button(
+                                cx,
+                                "keep-source",
+                                "Keep",
+                                Tone::Normal,
+                                |s, _| s.manager.close(),
+                            ))
+                            .child(modal_button(
+                                cx,
+                                "confirm-remove-source",
+                                "Remove",
+                                Tone::Danger,
+                                move |s, _| {
+                                    s.manager.close();
+                                    s.extension(Action::Remove(pkg.clone()));
+                                },
+                            )),
+                    ),
                 )
-                .child(body),
-        )
+            }
+            Dialog::Recommended | Dialog::Store => {
+                let viewport = window.viewport_size();
+                let w = f32::from(viewport.width);
+                let h = f32::from(viewport.height);
+                let store = matches!(m.dialog, Dialog::Store);
+                let scroll = m.scroll.clone();
+                let header = row()
+                    .mt(px(-2.))
+                    .justify_between()
+                    .mb(px(14.))
+                    .flex_none()
+                    .child(
+                        label("Add sources")
+                            .text_size(px(18.85))
+                            .line_height(px(23.)),
+                    )
+                    .child(
+                        button_base(cx, "sources-close", false, |s, cx| s.close_sources(cx))
+                            .debug_selector(|| "sources-close".into())
+                            .size(px(34.))
+                            .p_0()
+                            .bg(rgba(0))
+                            .tooltip(|w, cx| Tooltip::new("Close").build(w, cx))
+                            .child(icon("x", MUTED, 16.)),
+                    );
+                let tabs = row().mb(px(16.)).flex_none().child(
+                    segments()
+                        .rounded_full()
+                        .bg(rgb(DARK))
+                        .child(
+                            segment(cx, "recommended", !store, |s, _| s.manager.show_tab(false))
+                                .flex_none()
+                                .px(px(18.))
+                                .h(px(33.))
+                                .child("Recommended"),
+                        )
+                        .child(
+                            segment(cx, "extension-store", store, |s, _| {
+                                s.manager.show_tab(true)
+                            })
+                            .flex_none()
+                            .px(px(18.))
+                            .h(px(33.))
+                            .child("From an extension store"),
+                        ),
+                );
+                let contents = if store {
+                    self.store_view(cx)
+                } else {
+                    self.recommended_view(w, cx)
+                };
+                let panel = div()
+                    .mb(px(-2.))
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        div()
+                            .id("sources-body")
+                            .debug_selector(|| "sources-body".into())
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .when(cfg!(target_os = "linux"), |el| el.line_height(px(46.3)))
+                            .pr(px(if scroll.max_offset().y > px(0.) {
+                                16.
+                            } else {
+                                4.
+                            }))
+                            .child(contents),
+                    )
+                    .child(div().absolute().inset_0().child(styled_scrollbar(
+                        Scrollbar::vertical(&scroll).id("sources-scrollbar"),
+                    )));
+                let body = col()
+                    .gap_0()
+                    .h(px((h * 0.88).min(680.)))
+                    .child(header)
+                    .child(tabs)
+                    .child(panel)
+                    .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                        if s.manager.choosing.is_none() {
+                            s.close_sources(cx);
+                            cx.notify();
+                        }
+                    }));
+                Some(self.modal_with_exit((w * 0.94).min(820.), body, exit))
+            }
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Action, SourceManager, retest, update_store};
-    use catalog::fake::{FakeCatalog, chapter};
-    use library::{AppPaths, HealthDb, JsonFile, SourceState, Verdict};
+fn avatar(title: &str, side: f32, background: u32) -> Div {
+    row()
+        .flex_none()
+        .size(px(side))
+        .justify_center()
+        .rounded_full()
+        .bg(rgb(background))
+        .font_family(PIXEL)
+        .text_size(px(side / 2.))
+        .line_height(px(side / 2.))
+        .child(extensions::initial_of(title))
+}
+fn small(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_color(rgb(MUTED))
+        .text_size(px(12.47))
+        .line_height(px(18.))
+        .child(text.into())
+}
+fn name(text: &str) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .line_height(px(18.))
+        .text_size(px(14.5))
+        .font_weight(FontWeight::BOLD)
+        .child(text.to_owned())
+}
+fn language_tag(lang: &str, warn: bool) -> Div {
+    row()
+        .flex_none()
+        .h(px(16.))
+        .px(px(7.))
+        .rounded_full()
+        .text_size(px(10.))
+        .line_height(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(rgb(THIRD))
+        .when(warn, |el| el.bg(rgba(0xe3b34126)).text_color(rgb(WARN)))
+        .child(lang.to_uppercase())
+}
+fn pill(text: &'static str, color: u32, testing: bool) -> Div {
+    let dot = div().size(px(8.)).rounded_full().bg(rgb(color));
+    let chip = row()
+        .flex_none()
+        .h(px(21.))
+        .pl(px(8.))
+        .pr(px(10.))
+        .gap(px(6.))
+        .rounded_full()
+        .text_size(px(12.))
+        .line_height(px(15.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(color))
+        .bg(rgb(DARK));
+    let chip = if testing {
+        chip.child(dot.with_animation(
+            "testing",
+            Animation::new(std::time::Duration::from_secs(1)).repeat(),
+            |el, t| el.opacity(0.65 + 0.35 * (t * std::f32::consts::TAU).cos()),
+        ))
+    } else {
+        chip.child(dot)
+    };
+    chip.child(text)
+}
+fn empty_message(ms: u64, compact: bool, title: &'static str, message: &'static str) -> Div {
+    let width = if compact { 120. } else { 190. };
+    col()
+        .items_center()
+        .gap_0()
+        .pt(px(if compact { 18. } else { 44. }))
+        .pb(px(if compact { 18. } else { 36. }))
+        .child(
+            illustrations::resting(ms)
+                .w(px(width))
+                .h(px(width * 66. / 64.))
+                .mb(px(8.)),
+        )
+        .child(
+            div()
+                .font_family(PIXEL)
+                .text_size(px(16.))
+                .line_height(px(19.))
+                .mb(px(4.))
+                .child(title),
+        )
+        .child(
+            div()
+                .max_w(px(380.))
+                .line_height(px(21.))
+                .text_color(rgb(MUTED))
+                .text_center()
+                .child(message),
+        )
+}
 
-    #[test]
-    fn custom_store_install_retest_and_remove() -> anyhow::Result<()> {
-        let temp = tempfile::tempdir()?;
-        let paths = AppPaths::new(temp.path());
-        let client = FakeCatalog::new();
-        client.add_extension("extra", "Extra", "en", "extra-en");
-        client.add_manga("extra-en", 1, "Reading");
-        client.set_chapters(1, vec![chapter(7, 1., 0)]);
-        client.set_pages(7, &["page.jpg"]);
-        client.set_bytes(
-            "page.jpg",
-            include_bytes!("../../../docs/screenshots/series.jpg").to_vec(),
-        );
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        rt.block_on(async{
-            let url="https://store.example/index.min.json";
-            let (all,stores)=update_store(&client,&paths,Action::Add(url.into())).await?;
-            assert_eq!(all.len(),1);
-            assert_eq!(stores,[url]);
-            assert!(update_store(&client,&paths,Action::Add("file:///wrong".into())).await.is_err());
-            update_store(&client,&paths,Action::Install("extra".into())).await?;
-            let installed=SourceManager::new(&client).installed("en").await?;
-            assert_eq!(installed.len(),1);
-            let (tx,rx)=async_channel::unbounded();
-            retest(&client,vec![(installed[0].source.clone(),Default::default())],&paths.health_file(),&tx).await;
-            assert!(matches!(rx.try_recv(),Ok(crate::Event::Tested(_,record)) if record.verdict==Verdict::Pass));
-            let health=JsonFile::<HealthDb>::new(paths.health_file()).load();
-            assert_eq!(health.latest("extra-en").unwrap().verdict,Verdict::Pass);
-            update_store(&client,&paths,Action::Remove("extra".into())).await?;
-            assert!(!client.is_installed("extra"));
-            let state=JsonFile::<SourceState>::new(paths.sources_file()).load();
-            assert!(state.custom_extensions.is_empty());
-            assert_eq!(state.custom_stores,[url]);
-            Ok(())
-        })
+#[derive(IntoElement)]
+struct Card {
+    content: Div,
+    recommended: bool,
+}
+impl RenderOnce for Card {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let over = window.use_state(cx, |_, _| false);
+        let target = f32::from(*over.read(cx));
+        let lift = animate_value("lift", target, 0.25, [0.34, 1.45, 0.64, 1.], window, cx);
+        let (from, to, seconds) = if self.recommended {
+            (THIRD, 0x4d3d34, 0.18)
+        } else {
+            (SUB, 0x413530, 0.2)
+        };
+        let tint = animate_value("tint", target, seconds, [0.25, 0.1, 0.25, 1.], window, cx);
+        self.content
+            .id("card")
+            .relative()
+            .top(px(-2. * lift))
+            .rounded(px(18.))
+            .bg(mix_color(from, to, tint))
+            .on_hover(move |value, _, cx| {
+                over.update(cx, |old, cx| {
+                    if *old != *value {
+                        *old = *value;
+                        cx.notify();
+                    }
+                })
+            })
     }
 }

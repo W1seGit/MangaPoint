@@ -68,20 +68,22 @@ impl Engine {
         }
     }
 
-    pub async fn client(&mut self) -> Result<SuwayomiClient> {
+    /// Snapshot the connection request without borrowing the worker while
+    /// Java starts. If browser support is toggled again in the meantime, the
+    /// next generation also satisfies the pending request.
+    pub fn client(&self) -> impl Future<Output = Result<SuwayomiClient>> + use<> {
         let latest = self.request.borrow().generation;
-        anyhow::ensure!(latest > 0, "Install the catalog engine to use sources.");
-        // A browser setting may have changed immediately before a source
-        // install. Never dispatch it to the server that is shutting down.
-        let connection = self
-            .connection
-            .wait_for(|v| v.as_ref().is_some_and(|(id, _)| *id == latest))
-            .await
-            .context("Catalog supervisor stopped")?;
-        let (_, result) = connection.as_ref().unwrap();
-        result.clone().map_err(anyhow::Error::msg)
+        let mut connection = self.connection.clone();
+        async move {
+            anyhow::ensure!(latest > 0, "Install the catalog engine to use sources.");
+            let state = connection
+                .wait_for(|v| v.as_ref().is_some_and(|(id, _)| *id >= latest))
+                .await
+                .context("Catalog supervisor stopped")?;
+            let (_, result) = state.as_ref().unwrap();
+            result.clone().map_err(anyhow::Error::msg)
+        }
     }
-
     pub async fn stop(self) {
         drop(self.request);
         let _ = self.task.await;
@@ -222,7 +224,7 @@ mod tests {
         let (tx, rx) = async_channel::unbounded();
         tokio::task::LocalSet::new()
             .run_until(async {
-                let mut engine = Engine::new(paths.clone(), &library::Settings::default(), tx);
+                let engine = Engine::new(paths.clone(), &library::Settings::default(), tx);
                 assert!(matches!(rx.recv().await, Ok(Event::Installed(false))));
                 assert!(engine.client().await.is_err());
                 tokio::task::yield_now().await;
@@ -248,6 +250,53 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "launches the offline Python catalog with a delayed response"]
+    async fn source_refresh_does_not_block_profile_writes() {
+        use crate::service::{self, Command};
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(temp.path());
+        fixture(&paths);
+        let home = paths.clone();
+        let (events, rx) = async_channel::unbounded();
+        let (tx, commands) = async_channel::unbounded();
+        let worker = tx.downgrade();
+        let thread = std::thread::spawn(move || {
+            service::run(commands, events, worker, home, Default::default())
+        });
+        assert_eq!(wait_for_boot(&rx).await, BootState::Ready);
+        let gate = paths.server_data_dir().join("fixture.hold");
+        fs::write(&gate, []).unwrap();
+        let send = |command| tx.try_send((command, pipeline::CancelFlag::new())).unwrap();
+        send(Command::Discover);
+        let wait_for = |path: std::path::PathBuf| async move {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !path.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_ok()
+        };
+        let blocked = wait_for(paths.server_data_dir().join("fixture.waiting")).await;
+        send(Command::SaveLayout(Default::default()));
+        let saved = wait_for(paths.root.join("export-layout.json")).await;
+        fs::remove_file(gate).unwrap();
+        let refresh = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Event::SourceList(items) = rx.recv().await.unwrap() {
+                    return items.len();
+                }
+            }
+        })
+        .await;
+        send(Command::Quit);
+        thread.join().unwrap().unwrap();
+        assert!(blocked, "the catalog did not enter the delayed response");
+        assert!(saved, "the local profile write stalled on source discovery");
+        assert_eq!(refresh.unwrap(), 2);
+    }
+
+    #[tokio::test]
     #[ignore = "launches the offline Python catalog in a temporary Linux profile"]
     async fn real_child_restart_limit_manual_retry_and_shutdown() {
         let temp = tempfile::tempdir().unwrap();
@@ -267,7 +316,7 @@ mod tests {
             tx,
             Duration::from_millis(25),
         ));
-        let mut engine = Engine {
+        let engine = Engine {
             request,
             connection,
             task,

@@ -142,7 +142,12 @@ impl Point {
         }
         let controls = match section {
             0 => self.reader_settings(window, cx),
-            1 => self.sources_view(cx),
+            1 => self.sources_view(
+                (f32::from((-scroll.offset().y).clamp(px(0.), scroll.max_offset().y.max(px(0.))))
+                    - top)
+                    .max(0.),
+                cx,
+            ),
             2 => self.download_settings(cx),
             3 => self.file_settings(window, cx),
             4 => self.animation_settings(cx),

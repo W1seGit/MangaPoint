@@ -39,11 +39,11 @@ impl Point {
                     if s.busy || matches!(s.boot, BootState::Starting { .. }) {
                         return;
                     }
-                    s.manager.close();
                     s.preferences.browser_size = None;
                     s.preferences.measuring = None;
                     s.settings.browser_support = !enabled;
                     s.save_settings();
+                    s.enable_source_browser();
                     s.refresh_search_sources();
                 },
             ));

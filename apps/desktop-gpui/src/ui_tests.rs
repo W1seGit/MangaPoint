@@ -3368,7 +3368,7 @@ fn source_removal_requires_confirmation(cx: &mut TestAppContext) {
     click(cx, "remove-source-0");
     click(cx, "confirm-remove-source");
     assert!(
-        matches!(rx.try_recv().unwrap().0,super::Command::Extensions(super::source_settings::Action::Remove(pkg)) if pkg=="example.pkg")
+        matches!(rx.try_recv().unwrap().0,super::Command::Extensions(super::service::SourceAction::Remove(pkg)) if pkg=="example.pkg")
     );
 }
 #[gpui::test]
@@ -4653,4 +4653,195 @@ fn compact_reader_names_leave_room_for_dimension_controls(cx: &mut TestAppContex
         (name.center().y - dimensions.center().y).abs() <= px(1.),
         "{name:?} {dimensions:?}"
     );
+}
+
+fn extension(name: &str, lang: &str, adult: bool) -> catalog::Extension {
+    catalog::Extension {
+        pkg_name: format!("test.{lang}.{name}"),
+        name: name.into(),
+        lang: lang.into(),
+        is_installed: false,
+        is_nsfw: adult,
+        has_update: false,
+    }
+}
+fn installed_sources() -> Vec<sources::InstalledSource> {
+    sources::DEFAULTS
+        .iter()
+        .take(2)
+        .enumerate()
+        .map(|(i, source)| {
+            let mut item = extension(source.name, "all", false);
+            item.is_installed = true;
+            item.pkg_name = source.pkg_name();
+            sources::InstalledSource {
+                source: catalog::Source {
+                    id: (i + 1).to_string(),
+                    name: source.name.into(),
+                    lang: "en".into(),
+                    is_nsfw: false,
+                },
+                extension: item,
+                default: Some(source),
+            }
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn installed_sources_have_individual_actions_without_stalling_a_download(cx: &mut TestAppContext) {
+    use super::{Command, Event};
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Settings");
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            s.handle(Event::SourceList(installed_sources()), cx);
+            s.busy = true;
+            s.downloading = true;
+            cx.notify();
+        })
+    });
+    click(cx, "settings-1");
+    let control = cx.debug_bounds("retest-0").unwrap();
+    assert_eq!(control.size, gpui::size(px(36.), px(36.)));
+    assert_eq!(
+        cx.debug_bounds("remove-source-0").unwrap().left() - control.right(),
+        px(6.)
+    );
+    while rx.try_recv().is_ok() {}
+    click(cx, "retest-0");
+    assert!(
+        matches!(rx.try_recv().unwrap().0,Command::Retest(items) if items.len()==1 && items[0].0.id=="1")
+    );
+    click(cx, "retest-0");
+    click(cx, "retest-all");
+    assert!(rx.is_empty());
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(Event::TestsStopped, cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "retest-all");
+    assert!(
+        matches!(rx.try_recv().unwrap().0,Command::Retest(items) if items.len()==2 && items[0].1.step_timeout.as_secs()==45)
+    );
+    click(cx, "remove-source-1");
+    click(cx, "keep-source");
+    assert!(rx.is_empty());
+    click(cx, "add-sources");
+    assert!(cx.debug_bounds("sources-close").is_some());
+    cx.update(|_, cx| {
+        assert!(view.read(cx).downloading && view.read(cx).busy);
+    });
+}
+
+#[gpui::test]
+fn source_store_filters_by_language_and_keeps_trust_and_adult_options_local(
+    cx: &mut TestAppContext,
+) {
+    use super::{Command, Event, service::SourceAction as Action};
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Settings");
+    click(cx, "settings-1");
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            s.handle(Event::SourceList(installed_sources()), cx);
+            s.settings.language = "en".into();
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "add-sources");
+    assert!(cx.debug_bounds("recommended-en.mangapill").is_some());
+    assert!(cx.debug_bounds("recommended-all.mangadex").is_none());
+    let panel = cx.debug_bounds("modal-panel").unwrap();
+    assert_eq!(panel.size, gpui::size(px(820.), px(680.)));
+    click(cx, "extension-store");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let list = vec![
+                extension("Garden", "en", false),
+                extension("Garden Japan", "ja", false),
+                extension("Garden Night", "all", true),
+                extension("Forest", "all", false),
+            ];
+            s.handle(Event::Store(list), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("install-extension-1").is_some());
+    assert!(cx.debug_bounds("install-extension-2").is_none());
+    click(cx, "store-search");
+    cx.simulate_input("garden");
+    assert!(cx.debug_bounds("install-extension-1").is_none());
+    click(cx, "clear-store-search");
+    assert!(cx.debug_bounds("install-extension-1").is_some());
+    cx.simulate_input("garden");
+    assert!(cx.debug_bounds("install-extension-1").is_none());
+    click(cx, "show-adult");
+    click(cx, "store-language");
+    click(cx, "language-any");
+    assert!(cx.debug_bounds("install-extension-2").is_some());
+    while rx.try_recv().is_ok() {}
+    click(cx, "install-extension-1");
+    assert!(
+        matches!(rx.try_recv().unwrap().0,Command::Extensions(Action::Install(pkg)) if pkg=="test.ja.Garden Japan")
+    );
+    click(cx, "sources-close");
+    click(cx, "add-sources");
+    click(cx, "extension-store");
+    assert!(cx.debug_bounds("install-extension-1").is_some());
+    assert!(cx.debug_bounds("install-extension-2").is_none());
+    while rx.try_recv().is_ok() {}
+    click(cx, "store-url");
+    cx.simulate_input("https://store.invalid/index.pb");
+    click(cx, "add-store");
+    assert!(
+        matches!(rx.try_recv().unwrap().0,Command::Extensions(Action::Add(url)) if url=="https://store.invalid/index.pb")
+    );
+    click(cx, "store-language");
+    cx.simulate_keystrokes("end enter");
+    assert!(cx.debug_bounds("language-any").is_none());
+    click(cx, "store-language");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("language-any").is_none());
+    assert!(cx.debug_bounds("sources-close").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("sources-close").is_none());
+}
+
+#[gpui::test]
+fn a_failed_source_refresh_can_be_retried_without_navigating_away(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    click(cx, "dock-Settings");
+    click(cx, "settings-1");
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.tx = tx;
+            s.handle(super::Event::DiscoveryFailed("Timeout".into()), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "retry-sources");
+    assert!(matches!(rx.try_recv().unwrap().0, super::Command::Discover));
+    assert!(cx.debug_bounds("retry-sources").is_none());
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.handle(super::Event::SourceList(installed_sources()), cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("retest-0").is_some());
 }

@@ -409,7 +409,7 @@ def check_colors(env, points):
     for x, y, color in points:
         block = pixels_in(env, x, y, 4, 4)
         if block.count(bytes.fromhex(color)) < 12:
-            raise RuntimeError(f"Unexpected original page or selection at {x},{y}")
+            raise RuntimeError(f"Expected {color} at {x},{y}")
 
 
 def original_exports(name, profile, click, capture, env):
@@ -770,6 +770,73 @@ def devices_walk(name, profile, click, type_keys, capture, env):
     return before
 
 
+def sources_walk(name, profile, click, type_keys, capture, env):
+    """Run the real store against an offline catalog with mixed languages and verdicts."""
+    def snap(label):
+        time.sleep(0.68)
+        capture(label)
+
+    click(1389, 862)
+    time.sleep(0.8)
+    click(223, 188)
+    snap("sources")
+    click(826, 152)  # Retest all
+    snap("tested")
+    records = json.loads((profile / "health.json").read_text())["sources"]
+    health = {}
+    for key, record in records.items():
+        test, = record["history"]
+        health[key] = (record["name"], test["verdict"], test["message"],
+                       [(step["name"], step["ok"]) for step in test["steps"]])
+    if {k: v[1] for k, v in health.items()} != {"1": "Pass", "2": "Failed"}:
+        raise RuntimeError(f"{name} recorded unexpected source health {health}")
+
+    click(966, 149)
+    snap("recommended")
+    click(645, 377)  # MangaPill
+    snap("added")
+    click(611, 198)
+    snap("store")
+    check_colors(env, [(1098, 268, "45362e")])
+    click(810, 566, "scroll", 90)
+    snap("store-end")
+    check_colors(env, [(1098, 730, "45362e")])
+    click(810, 566, "scroll", -90)
+    time.sleep(0.6)
+    click(529, 342)
+    store = "https://test.invalid/index.pb"
+    type_keys(store, "-k", "Return")
+    snap("store-added")
+    click(529, 392)
+    type_keys("garden")
+    snap("garden")
+    check_colors(env, [(865, 493, "45362e"), (865, 553, "3b2f2a")])
+    click(624, 443)
+    snap("adult")
+    check_colors(env, [(865, 553, "45362e"), (865, 613, "3b2f2a")])
+    click(553, 444)
+    snap("languages")
+    click(484, 471)
+    snap("all")
+    check_colors(env, [(865, 673, "45362e"), (865, 733, "3b2f2a")])
+    click(1032, 500)
+    snap("installed")
+    check_colors(env, [(865, 613, "45362e"), (865, 673, "3b2f2a")])
+    click(1080, 146)
+    snap("closed")
+    click(1001, 262)
+    snap("remove")
+    click(892, 497)
+    snap("removed")
+    state = json.loads((profile / "sources.json").read_text())
+    if (not state["default_store_added"]
+            or state["choices"] != {"all.mangadex": "Skip", "en.mangapill": "Install"}
+            or state["custom_stores"] != [store]
+            or state["custom_extensions"] != ["eu.kanade.tachiyomi.extension.en.garden"]):
+        raise RuntimeError(f"{name} saved different source choices {state}")
+    return state, health
+
+
 def compare(binary, runtime, output, env, catalog=False, scenario=None):
     workflow = scenario == "workflow"
     planner = scenario == "planner"
@@ -778,13 +845,15 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
     updates = scenario == "updates"
     settings = scenario == "settings"
     devices = scenario == "devices"
-    start_in_app = imported or export or updates or settings or devices
+    sources = scenario == "sources"
+    start_in_app = imported or export or updates or settings or devices or sources
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
     if address.parent != runtime or not address.is_socket() or address.is_symlink():
         raise RuntimeError("No private compositor socket")
     tool = binary.parent / "examples/headless-click"
+    reference_sources = None
     reference_readers = None
     reference_cover = None
     reference_export = None
@@ -845,7 +914,12 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None):
                        check=True, timeout=5)
                 print(f"Captured {name} {page}", flush=True)
 
-            if devices:
+            if sources:
+                choices = sources_walk(name, profile, click, type_keys, capture, isolated)
+                if reference_sources is not None and reference_sources != choices:
+                    raise RuntimeError("Source choices or health checks differ between apps")
+                reference_sources = choices
+            elif devices:
                 profiles = devices_walk(name, profile, click, type_keys, capture, isolated)
                 if reference_readers is not None and reference_readers != profiles:
                     raise RuntimeError("Reader profiles or saved settings differ between apps")
@@ -950,6 +1024,7 @@ def main():
                         help="Include offline catalog search and chapters in the comparison")
     paths = parser.add_mutually_exclusive_group()
     scenarios = {
+        "sources": "Retest, install, filter and remove sources in an offline catalog",
         "devices": "Edit and add readers and compare the complete saved profiles",
         "settings": "Change downloads, files and animation settings and check on restart",
         "updates": "Test skipped updates, failed verification and retry on loopback",

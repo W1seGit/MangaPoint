@@ -14,6 +14,8 @@ from pathlib import Path
 import re
 import struct
 import sys
+import time
+from threading import Lock
 import zlib
 
 
@@ -28,8 +30,33 @@ TITLES = (
     "The Sky Garden Club", "Sky Garden Notes", "Sky Garden in Winter",
     "Sky Garden Atlas", "Sky Garden: Lanterns on the Water",
 )
-SOURCES = ("MangaDex", "MangaFire")
-PREFIX = "eu.kanade.tachiyomi.extension.all."
+PREFIX = "eu.kanade.tachiyomi.extension."
+# The fixture models catalog metadata only. No extension code is fetched or
+# executed. Stable numeric IDs let the existing chapter tests use the same data.
+EXTENSIONS = (
+    ("all.mangadex", "MangaDex"),
+    ("all.mangafire", "MangaFire"),
+    ("en.mangapill", "MangaPill"),
+    ("en.mangabuddy", "MangaK"),
+    ("en.mangakatana", "MangaKatana"),
+    ("en.asurascans", "Asura Scans"),
+    ("en.flamecomics", "Flame Comics"),
+    ("all.mangaplus", "MANGA Plus by SHUEISHA"),
+    ("all.webtoons", "Webtoons.com"),
+    ("en.garden", "Garden Station"),
+    ("ja.garden", "Garden East"),
+    ("all.night", "Garden at Night"),
+    ("es.garden", "Garden South"),
+) + tuple((f"en.fixture{i}", f"Sample shelf {i:02}") for i in range(1, 61))
+LOCK = Lock()
+INSTALLED = {PREFIX + k for k, _ in EXTENSIONS[:2]}
+
+
+def extensions():
+    return [dict(pkgName=PREFIX + key, name=name, lang=key.split(".")[0],
+                 isInstalled=PREFIX + key in INSTALLED,
+                 isNsfw=(key == "all.night"), hasUpdate=False)
+            for key, name in EXTENSIONS]
 
 
 @lru_cache(maxsize=16)
@@ -77,20 +104,42 @@ def answer(query):
     if "addExtensionStore" in query or "removeExtensionStore" in query:
         return {}
     if "fetchExtensions" in query:
-        return {"fetchExtensions": {"extensions": [
-            dict(pkgName=PREFIX + name.lower(), name=name, lang="all",
-                 isInstalled=True, isNsfw=False, hasUpdate=False) for name in SOURCES
-        ]}}
+        return {"fetchExtensions": {"extensions": extensions()}}
+    if "updateExtension" in query:
+        pkg = re.search(r'updateExtension\(input:\{id:"([^"]+)"', query)[1]
+        if not any(PREFIX + key == pkg for key, _ in EXTENSIONS):
+            raise ValueError("Not in the test store")
+        with LOCK:
+            if "uninstall:true" in query:
+                INSTALLED.discard(pkg)
+            elif "install:true" in query:
+                INSTALLED.add(pkg)
+            else:
+                raise ValueError("Unsupported extension patch")
+            (root / "fixture-installed.json").write_text(json.dumps(sorted(INSTALLED)))
+        return {"updateExtension": {"extension": dict(pkgName=pkg, isInstalled=pkg in INSTALLED)}}
     if "sources(" in query:
+        # The profile-writer test holds a catalog reply while issuing an
+        # unrelated write. A normal launch has no such file.
+        gate = root / "fixture.hold"
+        if gate.exists():
+            (root / "fixture.waiting").touch()
+            end = time.monotonic() + 5
+            while gate.exists() and time.monotonic() < end:
+                time.sleep(0.01)
         return {"sources": {"nodes": [
-            dict(id=str(i), name=name, lang="en", isNsfw=False)
-            for i, name in enumerate(SOURCES, 1)
+            dict(id=str(i), name=ext["name"], lang="en" if ext["lang"] == "all" else ext["lang"],
+                 isNsfw=ext["isNsfw"])
+            for i, ext in enumerate(extensions(), 1) if ext["isInstalled"]
         ]}}
     if "fetchSourceManga" in query:
         source = int(re.search(r'source:"(\d+)"', query)[1])
-        return {"fetchSourceManga": dict(hasNextPage=False, mangas=[
-            series(100 * source + i) for i in range(len(TITLES))
-        ])}
+        items = [series(100 * source + i) for i in range(len(TITLES))]
+        # Let one source fail the reference search. The rest complete all
+        # checks, including the download and validation of a real PNG.
+        if source != 2 and 'query:"One Piece"' in query:
+            items[0]["title"] = "One Piece"
+        return {"fetchSourceManga": dict(hasNextPage=False, mangas=items)}
     if "fetchChapters" in query:
         manga = int(re.search(r'mangaId:(\d+)', query)[1])
         return {"fetchChapters": {"chapters": [
@@ -147,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     assert setting("ip") == "127.0.0.1"
     root = Path(setting("rootDir"))
+    record = root / "fixture-installed.json"
+    if record.exists():
+        INSTALLED = set(json.loads(record.read_text()))
     with ThreadingHTTPServer(("127.0.0.1", int(setting("port"))), Handler) as http:
         pair = (setting("authUsername") + ":" + setting("authPassword")).encode()
         http.expected = "Basic " + base64.b64encode(pair).decode()

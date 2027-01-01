@@ -566,6 +566,8 @@ impl Point {
             Event::Boot(phase) => {
                 if !matches!(phase, BootState::Ready) {
                     self.updates.port = None;
+                    self.manager.ready = false;
+                    self.manager.failure = None;
                 }
                 self.boot = phase;
                 if self.boot == BootState::Ready {
@@ -582,8 +584,15 @@ impl Point {
                 }
             }
             Event::Presets(presets) => self.presets = presets,
-            Event::SourceList(items) => self.manager.installed = items,
-            Event::Store(ext, stores) => self.manager.receive(ext, stores, cx),
+            Event::SourceList(items) => {
+                self.manager.installed = items;
+                self.manager.ready = true;
+                self.manager.failure = None;
+            }
+            Event::Store(ext) => self.manager.receive(ext, cx),
+            Event::DiscoveryFailed(err) => self.manager.failure = Some(err),
+            Event::ExtensionError(err) => self.problem(err),
+            Event::RefreshSources => self.refresh_search_sources(),
             Event::Tested(id, test) => {
                 self.manager.testing.remove(&id);
                 if let Some(item) = self

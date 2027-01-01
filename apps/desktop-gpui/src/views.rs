@@ -421,11 +421,11 @@ impl Point {
                     cx.notify();
                     return;
                 }
-                if s.manager.showing() && e.keystroke.key == "escape" {
-                    s.manager.close();
-                    s.setup.browser_prompt = None;
-                    cx.stop_propagation();
-                    cx.notify();
+                if s.manager.showing() {
+                    if s.source_key(&e.keystroke.key, cx) {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
                     return;
                 }
                 if s.review.active() {
@@ -639,7 +639,7 @@ impl Point {
             .children(self.task_dialog(cx))
             .children(self.folder_dialog(cx))
             .children(self.delete_chapter_dialog(cx))
-            .children(self.source_dialog(h, cx))
+            .children(self.source_dialog(window, cx))
             .children(self.import_dialog(window, cx))
     }
 }

@@ -16,7 +16,10 @@ use std::{
 mod export_jobs;
 #[path = "library_refresh.rs"]
 mod library_refresh;
+#[path = "source_jobs.rs"]
+mod source_jobs;
 use mangapoint_desktop_core::drive_identity::DriveIdentity;
+pub use source_jobs::Action as SourceAction;
 
 pub type Book = library::DownloadedSeries;
 
@@ -91,7 +94,7 @@ pub enum Command {
     InstallRecommended,
     Sources(Option<(String, bool)>),
     Discover,
-    Extensions(super::source_settings::Action),
+    Extensions(SourceAction),
     Retest(Vec<(catalog::Source, sources::CheckOptions)>),
     Search(u64, String),
     SaveResult {
@@ -160,7 +163,10 @@ pub enum Event {
     Library(LibraryDb),
     Exports(library::ExportsDb),
     SourceList(Vec<sources::InstalledSource>),
-    Store(Vec<catalog::Extension>, Vec<String>),
+    Store(Vec<catalog::Extension>),
+    ExtensionError(String),
+    DiscoveryFailed(String),
+    RefreshSources,
     Tested(String, library::TestRecord),
     TestsStopped,
     Offers(Vec<sources::Offer>),
@@ -262,6 +268,7 @@ pub fn files(p: &AppPaths, s: &Settings) -> LibraryFiles {
 }
 struct Service {
     refresh: library_refresh::Refresh,
+    sources: source_jobs::SourceJobs,
     worker: async_channel::WeakSender<Request>,
     paths: AppPaths,
     db: LibraryDb,
@@ -284,6 +291,7 @@ pub fn run(
     mangapoint_desktop_core::updates::clear_leftovers(&paths);
     let mut service = Service {
         refresh: library_refresh::Refresh::new(),
+        sources: Default::default(),
         worker,
         db: JsonFile::new(paths.library_file()).load(),
         settings,
@@ -376,6 +384,7 @@ pub fn run(
                         | Command::EditChapter(..)
                         | Command::SavePresets(..)
                         | Command::Retest(_)
+                        | Command::Extensions(_)
                         | Command::StartEngine
                         | Command::Discover
                         | Command::Search(..)
@@ -468,12 +477,9 @@ impl Service {
     fn connected(&self) -> Option<SuwayomiClient> {
         self.engine.as_ref()?.current()
     }
-    async fn client(&mut self) -> Result<SuwayomiClient> {
-        self.engine
-            .as_mut()
-            .context("Catalog is unavailable")?
-            .client()
-            .await
+    fn client(&self) -> impl Future<Output = Result<SuwayomiClient>> + use<> {
+        let pending = self.engine.as_ref().map(Engine::client);
+        async move { pending.context("Catalog is unavailable")?.await }
     }
     fn series_defaults(&self) -> (library::ConversionSettings, Option<String>) {
         let presets = JsonFile::<library::PresetsDb>::new(self.paths.presets_file()).load();
@@ -1046,43 +1052,15 @@ impl Service {
                 Ok(String::new())
             }
             Command::Extensions(action) => {
-                let client = self.client().await?;
-                let (items, stores) =
-                    super::source_settings::update_store(&client, &self.paths, action).await?;
-                self.emit(Event::Store(items, stores));
-                let state = JsonFile::<SourceState>::new(self.paths.sources_file()).load();
-                self.emit(Event::Offers(
-                    sources::SourceManager::new(&client).offers(&state).await?,
-                ));
+                self.change_extensions(action);
                 Ok(String::new())
             }
             Command::Retest(jobs) => {
-                let client = match self.client().await {
-                    Ok(c) => c,
-                    Err(error) => {
-                        self.emit(Event::TestsStopped);
-                        return Err(error);
-                    }
-                };
-                let events = self.events.clone();
-                let path = self.paths.health_file();
-                tokio::task::spawn_local(async move {
-                    super::source_settings::retest(&client, jobs, &path, &events).await;
-                });
+                self.check_sources(jobs);
                 Ok(String::new())
             }
             Command::Discover => {
-                let client = self.client().await?;
-                let mut items = sources::SourceManager::new(&client)
-                    .installed(&self.settings.language)
-                    .await?;
-                items.sort_by_cached_key(|s| s.source.name.to_lowercase());
-                let sources = items.iter().map(|i| i.source.clone()).collect();
-                self.emit(Event::SourceList(items));
-                self.emit(Event::InstalledSources(
-                    sources,
-                    JsonFile::new(self.paths.health_file()).load(),
-                ));
+                self.discover_sources();
                 Ok(String::new())
             }
             Command::Search(generation, query) => {
@@ -1266,6 +1244,7 @@ mod tests {
         let (events, rx) = async_channel::unbounded();
         let mut s = Service {
             refresh: library_refresh::Refresh::new(),
+            sources: Default::default(),
             paths: AppPaths::new(temp.path()),
             engine: None,
             export: None,
@@ -1384,6 +1363,7 @@ mod tests {
         let (events, rx) = async_channel::unbounded();
         let mut service = Service {
             refresh: library_refresh::Refresh::new(),
+            sources: Default::default(),
             worker: async_channel::unbounded().0.downgrade(),
             paths: AppPaths::new(temp.path()),
             db: Default::default(),
@@ -1443,6 +1423,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let mut s = Service {
             refresh: library_refresh::Refresh::new(),
+            sources: Default::default(),
             worker: async_channel::unbounded().0.downgrade(),
             paths: AppPaths::new(temp.path()),
             db: Default::default(),
@@ -1534,6 +1515,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let mut service = Service {
             refresh: library_refresh::Refresh::new(),
+            sources: Default::default(),
             worker: async_channel::unbounded().0.downgrade(),
             paths: AppPaths::new(temp.path()),
             db: Default::default(),
@@ -1596,6 +1578,7 @@ mod tests {
         let (events, rx) = async_channel::unbounded();
         let mut s = Service {
             refresh: library_refresh::Refresh::new(),
+            sources: Default::default(),
             worker: async_channel::unbounded().0.downgrade(),
             paths,
             db: Default::default(),

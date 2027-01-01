@@ -212,6 +212,25 @@ pub fn button_base(
             cx.notify()
         }))
 }
+/// The native search field's clear affordance stays visible after blur.
+pub fn clear_search(id: &'static str) -> Stateful<Div> {
+    let glyph=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14">
+        <path fill="white" fill-rule="evenodd" d="M0 7 5 2H13Q14 2 14 3V11Q14 12 13 12H5Z M6 5.5 7 4.5 8.5 6 10 4.5 11 5.5 9.5 7 11 8.5 10 9.5 8.5 8 7 9.5 6 8.5 7.5 7Z"/>
+    </svg>"#;
+    row()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex_none()
+        .h(px(30.))
+        .cursor_pointer()
+        .child(
+            svg()
+                .size(px(14.))
+                .text_color(rgb(INK))
+                .data(glyph.as_slice()),
+        )
+}
+
 pub fn field_help(name: &'static str, tip: impl Into<SharedString>) -> Stateful<Div> {
     let tip = tip.into();
     div()
