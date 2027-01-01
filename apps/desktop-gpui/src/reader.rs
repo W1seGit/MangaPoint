@@ -1508,10 +1508,7 @@ impl Point {
             .w(px(l.width))
             .h(px(l.height))
             .overflow_hidden()
-            .on_scroll(cx.listener(|s, e: &ScrollEvent, _window, cx| {
-                #[cfg(target_os = "linux")]
-                let delta = s.wheel.pixels(e, _window, cx);
-                #[cfg(not(target_os = "linux"))]
+            .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
                 let delta = e.delta.pixel_delta(px(60.));
                 let y = f32::from(delta.y);
                 if e.modifiers.control {

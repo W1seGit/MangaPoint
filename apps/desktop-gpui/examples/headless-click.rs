@@ -101,6 +101,9 @@ fn main() -> anyhow::Result<()> {
                 );
                 frame(20)?;
             }
+            // Let the last notch finish before moving the pointer out of
+            // the scroll pane. Leaving it early cancels the remaining motion.
+            std::thread::sleep(Duration::from_millis(180));
         }
         Gesture::Click | Gesture::Hold | Gesture::Drag(..) => {
             const BTN_LEFT: u32 = 0x110;

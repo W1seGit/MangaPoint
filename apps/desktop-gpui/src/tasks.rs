@@ -291,7 +291,13 @@ impl Point {
         rows.extend((0..self.exports.records.len()).rev().map(Row::Record));
         rows
     }
-    pub fn tasks(&mut self, w: f32, h: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub fn tasks(
+        &mut self,
+        w: f32,
+        h: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, Div) {
         self.check_export_paths(cx);
         let rows = self.task_items();
         let count = rows.len();
@@ -330,15 +336,10 @@ impl Point {
             }
             entry.into_any_element()
         })).size_full();
-        div()
-            .relative()
-            .size_full()
-            .child(entries)
-            .child(page_scrollbar(
-                "task-scrollbar",
-                &list_state,
-                window.viewport_size(),
-            ))
+        (
+            div().relative().size_full().child(entries),
+            page_scrollbar("task-scrollbar", &list_state, window.viewport_size()),
+        )
     }
 
     fn empty_tasks(&self, cx: &Context<Self>) -> Div {

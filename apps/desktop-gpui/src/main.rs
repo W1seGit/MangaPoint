@@ -710,6 +710,8 @@ impl Point {
             self.finder.dismiss();
         }
         if self.page != page {
+            #[cfg(target_os = "linux")]
+            self.wheel.cancel();
             if self.page == Planner {
                 self.planner.close();
             }

@@ -625,7 +625,7 @@ impl Point {
         h: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> (Div, Div) {
         self.sync_plan_fields(window, cx);
         let files = service::files(&service::paths(), &self.settings);
         let count = self.planner.entries.len() + 1;
@@ -665,11 +665,10 @@ impl Point {
             }),
         )
         .size_full();
-        div()
-            .size_full()
-            .relative()
-            .child(sections)
-            .child(page_scrollbar("plan-scroll", outer, window.viewport_size()))
+        (
+            div().size_full().relative().child(sections),
+            page_scrollbar("plan-scroll", outer, window.viewport_size()),
+        )
     }
 
     pub fn planner_actions(&self, w: f32, cx: &Context<Self>) -> Div {

@@ -449,6 +449,51 @@ fn search_fixture(s: &mut Point, cx: &mut gpui::Context<Point>) {
 }
 
 #[gpui::test]
+fn dock_panels_shield_results_but_leave_the_gap_interactive(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            search_fixture(s, cx);
+            s.finder.results = s.finder.results.iter().cycle().take(24).cloned().collect();
+            s.finder.reorder();
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    for (button, poster) in [("dock-Search", "result-8"), ("dock-Tasks", "result-11")] {
+        let center = cx.debug_bounds(button).unwrap().center();
+        let card = cx.debug_bounds(poster).unwrap();
+        let padding = center - gpui::point(px(38.), px(0.));
+        for point in [center, padding] {
+            assert!(
+                card.contains(&point),
+                "{poster} {card:?} must be behind {point:?}"
+            );
+            cx.update(|w, cx| w.simulate_mouse_move(point, cx));
+            advance_frame(cx, 0);
+            advance_frame(cx, 350);
+            assert_eq!(cx.debug_bounds(poster).unwrap(), card, "{button} hover");
+        }
+        cx.simulate_click(padding, Default::default());
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Search);
+    }
+    let gap = cx.debug_bounds("result-10").unwrap();
+    let at = gpui::point(
+        gap.center().x,
+        cx.debug_bounds("dock-Search").unwrap().center().y,
+    );
+    cx.update(|w, cx| w.simulate_mouse_move(at, cx));
+    advance_frame(cx, 0);
+    advance_frame(cx, 350);
+    assert_eq!(
+        cx.debug_bounds("result-10").unwrap().top(),
+        gap.top() - px(6.)
+    );
+}
+
+#[gpui::test]
 fn search_has_an_orbit_while_waiting_and_magnifier_when_empty(cx: &mut TestAppContext) {
     use super::catalog_search::Update;
     let (view, cx) = app(cx);
@@ -3468,6 +3513,72 @@ fn reader_refreshes_changed_pages_and_handles_removed_chapters(cx: &mut TestAppC
     cx.run_until_parked();
     click(cx, "reader-gone-back");
     assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Book);
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn linux_wheel_eases_notches_and_stops_for_precise_input(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            for n in 0..120 {
+                s.db.add_saved(&format!("Book {n}"), vec![], &s.settings.conversion, n);
+            }
+            s.go(Page::Library);
+            s.started -= std::time::Duration::from_secs(4);
+            s.settings.animations = library::Animations::Clean;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let start = cx.debug_bounds("poster-119").unwrap().top();
+    let distance =
+        |cx: &mut VisualTestContext| start - cx.debug_bounds("poster-119").unwrap().top();
+    let scroll = |cx: &mut VisualTestContext, delta| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(791.), px(560.)),
+            delta,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    let frame = |cx: &mut VisualTestContext, ms| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    let down = gpui::ScrollDelta::Lines(gpui::point(0., -3.));
+    scroll(cx, down);
+    let jitter = gpui::point(px(793.), px(560.));
+    cx.update(|w, cx| w.simulate_mouse_move(jitter, cx));
+    frame(cx, 16);
+    assert_eq!(cx.update(|w, _| w.mouse_position()), jitter);
+    let first = distance(cx);
+    assert!(first > px(0.) && first < px(139.), "first frame {first:?}");
+    scroll(cx, down);
+    frame(cx, 16);
+    assert!(distance(cx) > first && distance(cx) < px(279.));
+    frame(cx, 200);
+    assert_eq!(distance(cx), px(279.));
+    scroll(cx, down);
+    frame(cx, 16);
+    let partial = distance(cx);
+    scroll(cx, gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(21.))));
+    assert_eq!(distance(cx), partial - px(21.));
+    frame(cx, 200);
+    assert_eq!(distance(cx), partial - px(21.));
+    scroll(cx, down);
+    frame(cx, 16);
+    let turning = distance(cx);
+    scroll(cx, gpui::ScrollDelta::Lines(gpui::point(0., 3.)));
+    frame(cx, 16);
+    let reversed = distance(cx);
+    assert!(reversed < turning);
+    cx.simulate_click(gpui::point(px(12.), px(540.)), Default::default());
+    frame(cx, 200);
+    assert_eq!(distance(cx), reversed);
 }
 
 #[cfg(target_os = "linux")]

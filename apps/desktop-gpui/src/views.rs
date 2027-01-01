@@ -330,13 +330,11 @@ impl Render for Point {
             content
         };
         self.dialogs.sync(window, cx);
-        // The reading stage handles wheel notches itself so it can interpolate
-        // them while preserving one-to-one touch and trackpad motion.
+        // Deliver a single stream of pixel deltas, including in the reader.
         #[cfg(target_os = "linux")]
-        let content = content.when(
-            self.page != Reader || self.ui.reader_options || self.ui.reader_chapters,
-            |el| el.child(self.wheel.listener()),
-        );
+        let content = content.child(self.wheel.listener(
+            self.settings.animations == library::Animations::Clean && !cx.reduce_motion(),
+        ));
         content.capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
             let escape = e.keystroke.key == "escape";
             if s.close_prompt.is_some() {
@@ -619,6 +617,9 @@ impl Point {
                 .children(self.preset_prompt(cx))
                 .children(self.export_picker(h, window, cx));
         }
+        // The page scrollbar sits above the dock so its thumb stays visible
+        // and draggable all the way to the bottom. Dialogs still cover both.
+        let mut scrollbar = None;
         if self.page == Library {
             let inner = (w - 72.).min(1560.);
             let cols = (((inner + 22.) / 212.) as usize).max(1);
@@ -649,7 +650,7 @@ impl Point {
                 .child(self.library(w - gutter - 2. * margin, cx));
             if gutter > 0. {
                 let max = self.shelf.scroll.0.borrow().base_handle.max_offset().y;
-                root = root.child(
+                scrollbar = Some(
                     div().absolute().inset_0().child(styled_scrollbar(
                         gpui_component::scroll::Scrollbar::vertical(&self.shelf.scroll)
                             .id("library-scroll")
@@ -657,13 +658,14 @@ impl Point {
                     )),
                 );
             }
-        } else if self.page == Planner {
-            body = body
-                .p_0()
-                .gap_0()
-                .child(self.planner_page(w, h, window, cx));
-        } else if self.page == Tasks {
-            body = body.p_0().gap_0().child(self.tasks(w, h, window, cx));
+        } else if matches!(self.page, Planner | Tasks | Settings | Sources) {
+            let (page, bar) = match self.page {
+                Planner => self.planner_page(w, h, window, cx),
+                Tasks => self.tasks(w, h, window, cx),
+                _ => self.settings_view(h, window, cx),
+            };
+            body = body.p_0().gap_0().child(page);
+            scrollbar = Some(bar);
         } else if matches!(self.page, Book | Chapters) {
             self.sync_table(window, cx);
             if self.series.loading() && self.settings.animations == library::Animations::Clean {
@@ -677,23 +679,17 @@ impl Point {
                 .pr(px(margin + gutter))
                 .pb(px(140.))
                 .child(self.series_view(w, h, window, cx));
-            body = div()
-                .size_full()
-                .relative()
-                .child(
-                    div()
-                        .id("series-page")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.series.outer)
-                        .child(content),
-                )
-                .child(
-                    div().absolute().inset_0().child(styled_scrollbar(
-                        gpui_component::scroll::Scrollbar::vertical(&self.series.outer)
-                            .id("series-scroll"),
-                    )),
-                );
+            body = div().size_full().relative().child(
+                div()
+                    .id("series-page")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.series.outer)
+                    .child(content),
+            );
+            scrollbar = Some(div().absolute().inset_0().child(styled_scrollbar(
+                gpui_component::scroll::Scrollbar::vertical(&self.series.outer).id("series-scroll"),
+            )));
         } else if self.page == Search && self.boot != BootState::Ready {
             body = body.child(self.engine_starting());
         } else if self.page == Search {
@@ -709,14 +705,13 @@ impl Point {
             if !idle {
                 body = body.child(self.results_grid(inner, window, cx));
             }
-        } else {
-            body = body.p_0().gap_0().child(self.settings_view(h, window, cx));
+            if gutter > 0. {
+                scrollbar = Some(self.results_scrollbar(window.viewport_size()));
+            }
         }
         root.child(body)
-            .when(self.page == Search && self.results_scroll(w, h), |r| {
-                r.child(self.results_scrollbar(window.viewport_size()))
-            })
             .child(self.dock(w, window, cx))
+            .children(scrollbar)
             .when(self.page == Search, |r| {
                 r.children(self.search_panel(window, cx))
             })

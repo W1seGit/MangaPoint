@@ -53,7 +53,12 @@ impl Point {
             }
         }
     }
-    pub fn settings_view(&mut self, h: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub fn settings_view(
+        &mut self,
+        h: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, Div) {
         let section = if self.page == Sources {
             1
         } else {
@@ -167,7 +172,7 @@ impl Point {
             );
         let measured = scroll.clone();
         let view = cx.weak_entity();
-        div()
+        let page = div()
             .relative()
             .size_full()
             .on_children_prepainted(move |_, window, cx| {
@@ -188,10 +193,11 @@ impl Point {
                     .track_scroll(&scroll)
                     .overflow_y_scroll()
                     .child(content),
-            )
-            .child(div().absolute().inset_0().child(styled_scrollbar(
-                Scrollbar::vertical(&scroll).id("settings-scroll"),
-            )))
+            );
+        let bar = div().absolute().inset_0().child(styled_scrollbar(
+            Scrollbar::vertical(&scroll).id("settings-scroll"),
+        ));
+        (page, bar)
     }
 }
 

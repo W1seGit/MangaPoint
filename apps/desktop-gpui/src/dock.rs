@@ -522,7 +522,10 @@ impl Point {
                 (age - if side { 0.1 } else { 0. }) / 0.55,
                 [0.2, 0.9, 0.25, 1.1],
             );
+            // Only the two painted panels cover the page. The gap between
+            // them must still expose the cards and controls underneath.
             let mut dock = row()
+                .occlude()
                 .gap(px(18.))
                 .bg(rgb(DARK))
                 .border_color(rgb(0x292929))
