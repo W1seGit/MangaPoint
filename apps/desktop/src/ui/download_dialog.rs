@@ -1,7 +1,7 @@
 //! The dialog that asks where downloaded files should go, before a download
 //! starts.
 
-use super::widgets::{pick_folder, Icon, Toggle};
+use super::widgets::{Icon, Toggle};
 use super::work::{set_download_folder, start_pending};
 use crate::state::{library_files, AppState};
 use dioxus::prelude::*;
@@ -35,7 +35,7 @@ pub fn DownloadDialogHost() -> Element {
                         onclick: move |_| {
                             spawn(async move {
                                 let start = Some(library_files().root().to_path_buf());
-                                if let Some(dir) = pick_folder("Where should downloads be kept?", start).await {
+                                if let Some(dir) = mangapoint_desktop_core::chooser::Folder::Downloads.pick(start).await {
                                     set_download_folder(state, dir);
                                 }
                             });

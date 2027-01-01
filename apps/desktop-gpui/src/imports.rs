@@ -103,14 +103,10 @@ pub(super) fn read_cover(path: &std::path::Path) -> Option<Vec<u8>> {
 
 /// Cancellation is distinct from selecting a file the decoder cannot read.
 pub(super) async fn pick_cover(cx: &mut AsyncApp) -> Option<Option<Vec<u8>>> {
-    let file = rfd::AsyncFileDialog::new()
-        .set_title("Choose a cover picture")
-        .add_filter("Pictures", &["jpg", "jpeg", "png", "webp", "gif"])
-        .pick_file()
-        .await?;
+    let file = mangapoint_desktop_core::chooser::cover().await?;
     Some(
         cx.background_executor()
-            .spawn(async move { read_cover(file.path()) })
+            .spawn(async move { read_cover(&file) })
             .await,
     )
 }
@@ -258,14 +254,37 @@ impl Review {
 }
 
 impl Point {
-    pub fn scan_import(&mut self, paths: Vec<PathBuf>) {
-        let target = if self.review.active() {
+    fn import_target(&self) -> Option<String> {
+        if self.review.active() {
             self.review.target.clone()
         } else {
             (self.page == Book && self.db.find(&self.book).is_some_and(|b| b.is_imported()))
                 .then(|| self.book.clone())
-        };
-        self.scan_into(paths, target)
+        }
+    }
+
+    pub fn pick_import(&mut self, folder: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let target = self.import_target();
+        let more = self.review.active();
+        cx.spawn(async move |this, cx| {
+            let paths = mangapoint_desktop_core::chooser::import_paths(folder, more).await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                if let Some(paths) = paths {
+                    s.scan_into(paths, target);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn scan_import(&mut self, paths: Vec<PathBuf>) {
+        self.scan_into(paths, self.import_target())
     }
 
     fn scan_into(&mut self, paths: Vec<PathBuf>, target: Option<String>) {

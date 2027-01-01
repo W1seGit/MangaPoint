@@ -515,10 +515,10 @@ impl Point {
         if self.shelf.menu == Some(Menu::Import) {
             let menu = col()
                 .child(item("Choose files…", "file-up", cx, |s, cx| {
-                    s.file_dialog(false, false, cx)
+                    s.pick_import(false, cx)
                 }))
                 .child(item("Choose a folder…", "folder-open", cx, |s, cx| {
-                    s.file_dialog(true, false, cx)
+                    s.pick_import(true, cx)
                 }))
                 .child(
                     div()

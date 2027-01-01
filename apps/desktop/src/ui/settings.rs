@@ -247,7 +247,7 @@ pub fn SettingsPage() -> Element {
                                             state.ui.settings.peek().export.output_dir.clone().unwrap_or_else(|| paths().default_export_dir()),
                                         );
                                         spawn(async move {
-                                            if let Some(dir) = super::widgets::pick_folder("Where should the files go?", start).await {
+                                            if let Some(dir) = mangapoint_desktop_core::chooser::Folder::Export.pick(start).await {
                                                 let mut st = state.ui.settings;
                                                 st.write().export.output_dir = Some(dir);
                                                 state.save_settings();
@@ -275,7 +275,7 @@ pub fn SettingsPage() -> Element {
                                 onclick: move |_| {
                                     spawn(async move {
                                         let start = Some(crate::state::library_files().root().to_path_buf());
-                                        if let Some(dir) = super::widgets::pick_folder("Where should downloads be kept?", start).await {
+                                        if let Some(dir) = mangapoint_desktop_core::chooser::Folder::Downloads.pick(start).await {
                                             super::work::set_download_folder(state, dir);
                                         }
                                     });
@@ -310,9 +310,9 @@ pub fn SettingsPage() -> Element {
                                 button { class: "btn", id: "reading-state-save",
                                     onclick: move |_| {
                                         spawn(async move {
-                                            let Some(path) = super::widgets::save_file("Save the reading state", crate::reading_state::FILE_NAME, "Reading state", &["mpstate", "json"]).await else { return };
+                                            let Some(path) = mangapoint_desktop_core::chooser::reading_state(true).await else { return };
                                             match crate::reading_state::export_to(state, &path) {
-                                                Ok(n) => state.notify(format!("Reading state saved: {n} books in {}.", path.display())),
+                                                Ok(message) => state.notify(message),
                                                 Err(e) => state.error(e),
                                             }
                                         });
@@ -322,10 +322,9 @@ pub fn SettingsPage() -> Element {
                                 button { class: "btn", id: "reading-state-load",
                                     onclick: move |_| {
                                         spawn(async move {
-                                            let Some(files) = super::widgets::pick_files("Load a reading state", None, "Reading state", &["mpstate", "json"]).await else { return };
-                                            let Some(path) = files.into_iter().next() else { return };
+                                            let Some(path) = mangapoint_desktop_core::chooser::reading_state(false).await else { return };
                                             match crate::reading_state::import_from(state, &path) {
-                                                Ok(a) => state.notify(crate::reading_state::describe(a)),
+                                                Ok(message) => state.notify(message),
                                                 Err(e) => state.error(e),
                                             }
                                         });

@@ -948,33 +948,17 @@ impl Service {
                 Ok(String::new())
             }
             Command::ReadingState(path, save) => {
-                use web_engine::state;
-                let other =
-                    JsonFile::<state::State>::new(self.paths.root.join("reading-state-other.json"));
+                use mangapoint_desktop_core::reading_state;
                 if save {
-                    let snapshot = state::export_from_library(
-                        &self.db,
-                        &other.load(),
-                        &state::iso_of_ms(now().saturating_mul(1000)),
-                    );
-                    std::fs::write(path, state::to_json_pretty(&snapshot))?;
-                    Ok(format!(
-                        "Reading state saved for {}.",
-                        super::quantity(snapshot.books.len(), "book")
-                    ))
+                    reading_state::export_to(&self.paths, &self.db, &path, now())
+                        .map_err(anyhow::Error::msg)
                 } else {
-                    let snapshot =
-                        state::parse(&std::fs::read(path)?).map_err(anyhow::Error::msg)?;
                     let mut updated = self.db.clone();
-                    let (applied, rest) =
-                        state::apply_to_library(&mut updated, &snapshot, &other.load());
-                    other.save(&rest)?;
+                    let message = reading_state::import_from(&self.paths, &mut updated, &path)
+                        .map_err(anyhow::Error::msg)?;
                     self.db = updated;
                     self.save()?;
-                    Ok(format!(
-                        "Reading state loaded. {} updated, {} already further along, {} kept for later.",
-                        applied.updated, applied.kept, applied.other
-                    ))
+                    Ok(message)
                 }
             }
             Command::OpenLibraryFolder => {
@@ -1949,13 +1933,20 @@ mod tests {
                     let key = imported.chapters[0].key.clone();
                     s.db.with_reading(&archive_id, |p| p.record(&key, 1, 0.6, 2, now()));
                     let state_path = temp.path().join("reading.mpstate");
-                    s.execute(Command::ReadingState(state_path.clone(), true), &flag)
+                    let saved = s
+                        .execute(Command::ReadingState(state_path.clone(), true), &flag)
                         .await?;
+                    assert_eq!(
+                        saved,
+                        format!("Reading state saved: 1 books in {}.", state_path.display())
+                    );
                     let shared = web_engine::state::parse(&std::fs::read(&state_path)?).unwrap();
                     assert_eq!(shared.books.len(), 1);
                     s.db.reading.remove(&archive_id);
-                    s.execute(Command::ReadingState(state_path, false), &flag)
+                    let loaded = s
+                        .execute(Command::ReadingState(state_path, false), &flag)
                         .await?;
+                    assert_eq!(loaded, "Reading state loaded: 1 updated.");
                     assert_eq!(s.db.reading_of(&archive_id).unwrap().page, 1);
                     s.execute(Command::Delete(vec![archive_id], false), &flag)
                         .await?;

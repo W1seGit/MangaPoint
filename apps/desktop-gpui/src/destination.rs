@@ -21,6 +21,32 @@ pub(super) struct Destination {
     pub(super) folder: Option<Entity<InputState>>,
 }
 impl Point {
+    fn browse_reader(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let reader = self.settings.device.clone();
+        let start = self.settings.reader_setup().reader_dir;
+        cx.spawn(async move |this, cx| {
+            let folder = mangapoint_desktop_core::chooser::Folder::Reader
+                .pick(start)
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                if let Some(dest) = folder {
+                    if s.settings.device == reader {
+                        s.set_mount(dest);
+                    } else {
+                        s.warn("The selected reader changed. Choose its drive again.");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn stop_drive_scan(&mut self) {
         self.ui.target.choosing = false;
         self.ui.target.poll = None;
@@ -254,7 +280,7 @@ impl Point {
                 .child("Browse for a folder…")
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.close_drive_menu();
-                    s.file_dialog(true, true, cx);
+                    s.browse_reader(cx);
                     cx.notify()
                 })),
         );

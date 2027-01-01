@@ -82,6 +82,7 @@ python3 apps/desktop-gpui/headless.py --onboarding
 python3 apps/desktop-gpui/headless.py --sources
 python3 apps/desktop-gpui/headless.py --devices
 python3 apps/desktop-gpui/headless.py --settings
+python3 apps/desktop-gpui/headless.py --files
 python3 apps/desktop-gpui/headless.py --updates
 ```
 
@@ -116,6 +117,8 @@ Use `--onboarding` to check the engine consent screen, reopen with the offline e
 Use `--sources` to retest installed sources, install a recommendation, scroll to the store limit, add an offline store, change language and adult filters, install a custom source and confirm removal. It compares the test steps, verdicts and saved choices and checks how many filtered entries are visible. The fixture serves metadata only and executes no extension code.
 
 Use `--devices` to edit linked dimensions, color, formats, transfer methods, and the destination folder. It saves the draft on a reader change, switches firmware, adds a Kobo, cancels removal and compares the saved profiles. This does not send files to a device.
+
+Use `--files` to compare the file chooser requests through a private session bus. This check needs `dbus-daemon` and Python with PyGObject (Gio and GLib). A test portal returns paths inside the temporary profile or cancels. It checks import, cover, folder and reading-state dialogs, including their titles, file filters, and initial folders. It reloads website progress from JSON and checks that saving preserves a book absent from the local library.
 
 Use `--settings` to cancel the browser prompt, enter custom speed limits, change mixing and image quality, scroll to Files and switch animation styles. It checks the saved values and rendered controls on restart.
 

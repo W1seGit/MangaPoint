@@ -427,18 +427,15 @@ impl Point {
                 .to_path_buf()
         };
         cx.spawn(async move |view, cx| {
-            if let Some(file) = rfd::AsyncFileDialog::new()
-                .set_title(if export {
-                    "Where should the files go?"
-                } else {
-                    "Where should downloads be kept?"
-                })
-                .set_directory(dir)
-                .pick_folder()
-                .await
-            {
+            use mangapoint_desktop_core::chooser::Folder;
+            let picker = if export {
+                Folder::Export
+            } else {
+                Folder::Downloads
+            };
+            if let Some(dir) = picker.pick(Some(dir)).await {
                 let _ = view.update(cx, |s, cx| {
-                    s.set_folder(file.path().to_path_buf(), export);
+                    s.set_folder(dir, export);
                     cx.notify()
                 });
             }
@@ -447,22 +444,9 @@ impl Point {
     }
     fn reading_file(&self, save: bool, cx: &mut Context<Self>) {
         cx.spawn(async move |view, cx| {
-            let picker =
-                rfd::AsyncFileDialog::new().add_filter("MangaPoint reading state", &["mpstate"]);
-            let file = if save {
-                picker
-                    .set_file_name("mangapoint-reading.mpstate")
-                    .save_file()
-                    .await
-            } else {
-                picker.pick_file().await
-            };
-            if let Some(file) = file {
+            if let Some(file) = mangapoint_desktop_core::chooser::reading_state(save).await {
                 let _ = view.update(cx, |s, cx| {
-                    s.send(
-                        Command::ReadingState(file.path().to_path_buf(), save),
-                        "Reading state…",
-                    );
+                    s.send(Command::ReadingState(file, save), "Reading state…");
                     cx.notify()
                 });
             }

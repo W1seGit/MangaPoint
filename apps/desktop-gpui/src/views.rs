@@ -12,7 +12,7 @@ impl Point {
                 .child(div().mt(px(8.)).mb(px(4.)).font_family(PIXEL).text_size(px(16.)).line_height(px(19.)).child("Your library is empty"))
                 .child(div().max_w(px(380.)).line_height(px(21.)).text_color(rgb(0x817f7f)).child("Find a series and add it to your library. You can download its chapters now or whenever you like."))
                 .child(row().id("empty-actions").mt(px(14.)).gap_0().child(find_series(cx)).child(
-                    button_base(cx,"empty-import",false,|s,cx|s.file_dialog(false,false,cx))
+                    button_base(cx,"empty-import",false,|s,cx|s.pick_import(false, cx))
                         .h(px(38.)).gap_2().child(illustrations::icon("file-up",INK,16.)).child("Import files")));
             return content.size_full().child(
                 div()

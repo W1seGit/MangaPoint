@@ -2,6 +2,7 @@
 
 use crate::state::AppState;
 use dioxus::prelude::*;
+use mangapoint_desktop_core::chooser::native_path;
 pub use mangapoint_ui::widgets::*;
 
 /// What a page that needs the catalog engine shows while it is still
@@ -76,17 +77,6 @@ pub fn cover_key(source_id: &str, manga_id: i64) -> String {
     format!("{source_id}:{manga_id}")
 }
 
-/// A path written the way the system expects: on Windows every separator is a
-/// backslash. A path mixing `/` and `\` is not understood by Explorer or the
-/// folder dialog, which then open Documents instead.
-pub fn native_path(path: &std::path::Path) -> std::path::PathBuf {
-    if cfg!(target_os = "windows") {
-        std::path::PathBuf::from(path.display().to_string().replace('/', "\\"))
-    } else {
-        path.to_path_buf()
-    }
-}
-
 /// Open a file's folder in the system file manager, with the file selected.
 pub fn show_in_folder(path: &str) {
     let path = native_path(std::path::Path::new(path));
@@ -144,56 +134,6 @@ pub fn open_link(url: &str) {
     {
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
-}
-
-/// The folder itself if it exists, else the closest parent that does.
-fn nearest_existing(path: &std::path::Path) -> Option<&std::path::Path> {
-    path.ancestors().find(|a| a.is_dir())
-}
-
-/// Ask the user for a folder with the system's own dialog. `start` is where
-/// it opens, or else its nearest parent that exists (a folder not made yet
-/// cannot be shown). `None` if they cancel.
-pub async fn pick_folder(
-    title: &str,
-    start: Option<std::path::PathBuf>,
-) -> Option<std::path::PathBuf> {
-    let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
-    if let Some(dir) = start.as_deref().and_then(nearest_existing) {
-        dialog = dialog.set_directory(native_path(dir));
-    }
-    dialog.pick_folder().await.map(|h| h.path().to_path_buf())
-}
-
-/// Ask the user for files with the system's own dialog. `extensions` are the
-/// kinds shown (without dots). `None` if they cancel.
-pub async fn pick_files(
-    title: &str,
-    start: Option<std::path::PathBuf>,
-    kind: &str,
-    extensions: &[&str],
-) -> Option<Vec<std::path::PathBuf>> {
-    let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title(title)
-        .add_filter(kind, extensions);
-    if let Some(dir) = start.as_deref().and_then(nearest_existing) {
-        dialog = dialog.set_directory(native_path(dir));
-    }
-    dialog
-        .pick_files()
-        .await
-        .map(|files| files.into_iter().map(|h| h.path().to_path_buf()).collect())
-}
-
-/// Ask the user where to save a file, with the system's own dialog. `None` if they cancel.
-pub async fn save_file(title: &str, name: &str, kind: &str, extensions: &[&str]) -> Option<std::path::PathBuf> {
-    rfd::AsyncFileDialog::new()
-        .set_title(title)
-        .set_file_name(name)
-        .add_filter(kind, extensions)
-        .save_file()
-        .await
-        .map(|h| h.path().to_path_buf())
 }
 
 /// Words as a row of pills inside a box: type one and press Enter or a comma to
@@ -266,29 +206,4 @@ pub fn TagBox(
             }
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn the_picker_opens_at_the_closest_folder_that_exists() {
-        let here = std::env::temp_dir();
-        assert_eq!(nearest_existing(&here), Some(here.as_path()));
-        let missing = here.join("mangapoint-not-made").join("deeper");
-        assert_eq!(nearest_existing(&missing), Some(here.as_path()));
-    }
-
-    #[test]
-    fn a_native_path_keeps_a_unix_path_and_unmixes_a_windows_one() {
-        let mixed = native_path(Path::new(r"C:\Data/Series/c1/1.png"));
-        if cfg!(target_os = "windows") {
-            assert_eq!(mixed, Path::new(r"C:\Data\Series\c1\1.png"));
-        } else {
-            assert_eq!(mixed, Path::new(r"C:\Data/Series/c1/1.png"));
-        }
-    }
-
 }

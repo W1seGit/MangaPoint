@@ -529,7 +529,7 @@ impl Point {
             ),
         ] {
             actions = actions.child(
-                button_base(cx, id, false, move |s, cx| s.file_dialog(folder, false, cx))
+                button_base(cx, id, false, move |s, cx| s.pick_import(folder, cx))
                     .h(px(38.))
                     .gap(px(8.))
                     .px(px(18.))

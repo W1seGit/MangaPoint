@@ -208,17 +208,15 @@ impl Point {
                     .child("Edit a number or a name right in the list."),
             )
             .child(
-                button_base(cx, "import-pages", false, |s, cx| {
-                    s.file_dialog(false, false, cx)
-                })
-                .debug_selector(|| "import-pages".into())
-                .gap_2()
-                .h(px(38.))
-                .px(px(18.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(13.775))
-                .child(icon("file-up", INK, 16.))
-                .child("Import pages"),
+                button_base(cx, "import-pages", false, |s, cx| s.pick_import(false, cx))
+                    .debug_selector(|| "import-pages".into())
+                    .gap_2()
+                    .h(px(38.))
+                    .px(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.775))
+                    .child(icon("file-up", INK, 16.))
+                    .child("Import pages"),
             );
         let view = col()
             .w_full()

@@ -1227,12 +1227,13 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     review = scenario == "review"
     export = scenario in ("export", "editor", "original", "preview", "presets")
     updates = scenario == "updates"
+    chooser_test = scenario == "files"
     settings = scenario == "settings"
     devices = scenario == "devices"
     sources = scenario == "sources"
     onboarding = scenario == "onboarding"
     dock = scenario == "dock"
-    start_in_app = reader or tasks or library or chapters or keyboard or filters or review or imported or export or updates or settings or devices or sources or dock
+    start_in_app = reader or tasks or library or chapters or keyboard or filters or review or imported or export or updates or settings or devices or sources or dock or chooser_test
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
     address = runtime / env["WAYLAND_DISPLAY"]
@@ -1245,6 +1246,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
     reference_progress = None
     reference_readers = None
     reference_review = None
+    reference_chooser = None
     reference_presets = None
     reference_download = None
     reference_cover = None
@@ -1260,6 +1262,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
             **({"setup_step": "Engine", "readers_listed": True,
                 "color_screens_checked": True} if onboarding else {}),
             **({"export": {"output_dir": str(profile / "local-export")}} if export else {}),
+            **({"export": {"output_dir": str(profile / "not-made" / "missing")}} if chooser_test else {}),
         }))
         if tasks:
             from runpy import run_path
@@ -1276,7 +1279,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
         if reader:
             from runpy import run_path
             reader_test = run_path(str(Path(__file__).parent / "tests/fixtures/reader.py"))
-        if imported or export or reader:
+        if imported or export or reader or chooser_test:
             seed_import(profile, pages=1 if imported else 5)
         if export:
             (profile / "local-export").mkdir()
@@ -1314,6 +1317,10 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                 release = run_path(str(Path(__file__).parent / "tests/fixtures/updates.py"))
                 url = cleanup.enter_context(release["releases"]())
                 release["configure"](profile, isolated, url)
+            if chooser_test:
+                from runpy import run_path
+                chooser = run_path(str(Path(__file__).parent / "tests/fixtures/chooser.py"))
+                choose = cleanup.enter_context(chooser["portal"](profile, isolated))
             log = cleanup.enter_context((output / f"{name}.log").open("w"))
             process = cleanup.enter_context(running([app], env=isolated, stdout=log, stderr=sp.STDOUT))
             time.sleep(2)
@@ -1378,6 +1385,11 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                 settings_walk(name, profile, click, type_keys, capture, isolated)
             elif updates:
                 update_dialog(name, profile, click, capture, release)
+            elif chooser_test:
+                dialogs = chooser["walk"](profile, choose, click, capture, ROOT)
+                if reference_chooser is not None and dialogs != reference_chooser:
+                    raise RuntimeError("File chooser requests or exported reading positions differ")
+                reference_chooser = dialogs
             elif scenario == "presets":
                 from runpy import run_path
                 panel = run_path(str(Path(__file__).parent / "tests/fixtures/presets.py"))
@@ -1585,6 +1597,7 @@ def main():
         "onboarding": "Check engine consent, source selection, reader and saved setup progress",
         "sources": "Retest, install, filter and remove sources in an offline catalog",
         "devices": "Edit and add readers and compare the complete saved profiles",
+        "files": "Check system file requests and reading-state files on a private D-Bus",
         "settings": "Change downloads, files and animation settings and check on restart",
         "updates": "Test skipped updates, failed verification and retry on loopback",
         "original": "Compare color previews and original-quality CBZ and PDF exports",

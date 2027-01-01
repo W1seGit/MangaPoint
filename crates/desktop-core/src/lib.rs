@@ -14,6 +14,7 @@ use tracing::{info, warn};
 #[rustfmt::skip]
 #[path = "../../ui/src/logic/format.rs"]
 pub mod wording;
+pub mod chooser;
 #[cfg(debug_assertions)]
 pub mod debug_import;
 pub mod drive_identity;
@@ -22,6 +23,7 @@ pub mod extensions;
 mod logfile;
 pub mod reader_target;
 pub mod reading;
+pub mod reading_state;
 pub mod updates;
 use tracing_subscriber::fmt::time::SystemTime;
 use tracing_subscriber::EnvFilter;

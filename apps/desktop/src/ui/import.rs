@@ -2,7 +2,7 @@
 //! can be corrected before anything is written), and the fields for a series'
 //! details, which the page of an imported series uses too.
 
-use super::widgets::{pick_files, Busy, Chip, Help, Icon, NoCover, ProgressBar, TagBox};
+use super::widgets::{Busy, Chip, Help, Icon, NoCover, ProgressBar, TagBox};
 use super::work::{
     add_paths_to_import, add_to_import, cancel_import, close_import, cover_from_file, first_page_cover, import_paths,
     remove_book, run_import,
@@ -15,9 +15,6 @@ use dioxus::prelude::*;
 use std::sync::Arc;
 
 const STATUSES: [&str; 5] = ["", "Ongoing", "Completed", "On hiatus", "Cancelled"];
-
-/// The extensions of pictures that can be a cover.
-const COVER_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
 
 /// The fields of a series' details. Controlled: every change gives the whole
 /// draft back. `first_page` is the series whose first page can be made the
@@ -111,8 +108,7 @@ pub fn InfoFields(
                             onclick: move |_| {
                                 let current = choose_info.clone();
                                 spawn(async move {
-                                    let picked = pick_files("Choose a cover picture", None, "Pictures", &COVER_EXTENSIONS).await;
-                                    let Some(path) = picked.and_then(|p| p.first().cloned()) else { return };
+                                    let Some(path) = mangapoint_desktop_core::chooser::cover().await else { return };
                                     // Read and shrunk off the thread the window runs on.
                                     if let Some((bytes, url)) = cover_from_file(path).await {
                                         let mut next = current;
@@ -335,8 +331,7 @@ fn BookCard(index: usize, book: BookDraft, follower: bool, adding: bool, series:
                                         class: "import-cover-change", r#type: "button", title: "Choose a different cover picture",
                                         onclick: move |_| {
                                             spawn(async move {
-                                                let picked = pick_files("Choose a cover picture", None, "Pictures", &COVER_EXTENSIONS).await;
-                                                let Some(path) = picked.and_then(|p| p.first().cloned()) else { return };
+                                                let Some(path) = mangapoint_desktop_core::chooser::cover().await else { return };
                                                 if let Some((bytes, url)) = cover_from_file(path).await {
                                                     edit_book(state, index, |b| {
                                                         b.info.cover = Some(bytes);

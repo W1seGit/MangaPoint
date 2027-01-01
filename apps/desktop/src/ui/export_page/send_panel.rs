@@ -5,7 +5,7 @@ use crate::logic::{self, TargetChoice};
 use crate::state::{AppState, GroupingChoice};
 use crate::ui::readers::ReaderPicker;
 use crate::ui::presets;
-use crate::ui::widgets::{pick_folder, Help, Icon};
+use crate::ui::widgets::{Help, Icon};
 use dioxus::prelude::*;
 use library::OutputFormat;
 use pipeline::export::removable_drives;
@@ -177,7 +177,7 @@ pub(super) fn SendPanel() -> Element {
                         onclick: move |_| {
                             let start = Some(folder.clone());
                             spawn(async move {
-                                if let Some(dir) = pick_folder("Where should the files go?", start).await {
+                                if let Some(dir) = mangapoint_desktop_core::chooser::Folder::Export.pick(start).await {
                                     let mut s = state.ui.settings;
                                     s.write().export.output_dir = Some(dir);
                                     state.save_settings();
@@ -253,7 +253,7 @@ pub(super) fn SendPanel() -> Element {
                                                 choosing.set(false);
                                                 let start = reader_dir.clone();
                                                 spawn(async move {
-                                                    if let Some(dir) = pick_folder("Where is your reader?", start).await {
+                                                    if let Some(dir) = mangapoint_desktop_core::chooser::Folder::Reader.pick(start).await {
                                                         let mut s = state.ui.settings;
                                                         s.write().update_reader_setup(|r| r.reader_dir = Some(dir));
                                                         state.save_settings();

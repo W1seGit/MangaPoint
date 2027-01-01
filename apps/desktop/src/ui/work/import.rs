@@ -197,19 +197,7 @@ fn apply_edits(book: &mut ImportBook, draft: &BookDraft) {
 /// is the series pages are being added to, if any.
 pub fn start_import(state: AppState, target: Option<String>, folder: bool) {
     spawn_forever(async move {
-        let paths = if folder {
-            crate::ui::widgets::pick_folder("Choose a folder to import", None)
-                .await
-                .map(|p| vec![p])
-        } else {
-            crate::ui::widgets::pick_files(
-                "Choose books and pictures to import",
-                None,
-                "Comics, books and pictures",
-                &pipeline::import::IMPORT_EXTENSIONS,
-            )
-            .await
-        };
+        let paths = mangapoint_desktop_core::chooser::import_paths(folder, false).await;
         if let Some(paths) = paths.filter(|p| !p.is_empty()) {
             import_paths(state, target, paths);
         }
@@ -226,19 +214,7 @@ pub fn import_paths(state: AppState, target: Option<String>, paths: Vec<std::pat
 pub fn add_to_import(state: AppState, folder: bool) {
     let target = state.import.peek().as_ref().and_then(|s| s.target.clone());
     spawn_forever(async move {
-        let paths = if folder {
-            crate::ui::widgets::pick_folder("Choose a folder to import", None)
-                .await
-                .map(|p| vec![p])
-        } else {
-            crate::ui::widgets::pick_files(
-                "Choose more books and pictures to import",
-                None,
-                "Comics, books and pictures",
-                &pipeline::import::IMPORT_EXTENSIONS,
-            )
-            .await
-        };
+        let paths = mangapoint_desktop_core::chooser::import_paths(folder, true).await;
         if let Some(paths) = paths.filter(|p| !p.is_empty()) {
             read_paths(state, target, paths, true);
         }

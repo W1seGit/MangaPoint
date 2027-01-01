@@ -850,56 +850,6 @@ impl Point {
             }
         }
     }
-    fn file_dialog(&mut self, folder: bool, mount: bool, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        let reader = self.settings.device.clone();
-        let dest = if mount {
-            self.settings.reader_setup().reader_dir
-        } else {
-            None
-        };
-        cx.spawn(async move |this, cx| {
-            let mut picker = rfd::AsyncFileDialog::new();
-            if let Some(path) = dest {
-                picker = picker.set_directory(path)
-            }
-            let paths: Vec<_> = if folder {
-                picker
-                    .pick_folder()
-                    .await
-                    .into_iter()
-                    .map(|p| p.path().to_owned())
-                    .collect()
-            } else {
-                picker
-                    .pick_files()
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|p| p.path().to_owned())
-                    .collect()
-            };
-            let _ = this.update(cx, |s, cx| {
-                s.busy = false;
-                if let Some(dest) = paths.first() {
-                    if mount {
-                        if s.settings.device == reader {
-                            s.set_mount(dest.clone());
-                        } else {
-                            s.warn("The selected reader changed. Choose its drive again.");
-                        }
-                    } else {
-                        s.scan_import(paths)
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
 }
 fn init_ui(cx: &mut App) {
     gpui_component::init(cx);
