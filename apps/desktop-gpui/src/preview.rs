@@ -33,7 +33,7 @@ pub struct Row {
     pub group: std::ops::Range<usize>,
     pub note: Option<String>,
     pub seam: Option<rules::Seam>,
-    partial: bool,
+    pub partial: bool,
 }
 impl Row {
     pub fn art(&self, index: usize, editing: bool) -> Art {
@@ -236,6 +236,13 @@ impl Cache {
 }
 
 impl Sheet {
+    pub fn is_strip(&self) -> bool {
+        self.plan
+            .pages
+            .first()
+            .is_some_and(|page| matches!(page.source, Source::Strip { .. }))
+    }
+
     pub fn shading_samples(&self, index: usize) -> Vec<PreviewImage> {
         if self.color {
             return Vec::new();

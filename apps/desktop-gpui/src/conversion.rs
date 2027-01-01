@@ -145,7 +145,9 @@ impl Point {
         {
             return;
         }
-        ed.retired.append(&mut controls.samples);
+        if !visible {
+            ed.retired.append(&mut controls.samples);
+        }
         controls.sampling = None;
         controls.sample_key = None;
         let Some(sheet) = ed.sheet.clone().filter(|_| visible) else {
@@ -158,6 +160,7 @@ impl Point {
                 .spawn(async move { sheet.shading_samples(active) })
                 .await;
             let _ = this.update(cx, |s, cx| {
+                s.ui.editor.retired.append(&mut s.ui.controls.samples);
                 s.ui.controls.samples = images.into_iter().map(image_from_preview).collect();
                 cx.notify();
             });

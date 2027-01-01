@@ -428,6 +428,9 @@ pub(super) fn stepper(
                 .map(|(i, (label, delta))| {
                     row()
                         .id((id, i))
+                        .debug_selector(move || {
+                            format!("{id}-{}", if i == 0 { "next" } else { "previous" })
+                        })
                         .flex_1()
                         .min_h_0()
                         .justify_center()

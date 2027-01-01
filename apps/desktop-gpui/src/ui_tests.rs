@@ -4120,3 +4120,69 @@ fn draft_crops_stay_local_and_advanced_edges_are_conversion_settings(cx: &mut Te
     settle(cx);
     cx.update(|_, cx| assert!(view.read(cx).edits.conversion.margins.is_none()));
 }
+
+#[gpui::test]
+fn editor_fits_the_reader_page_and_positions_the_rail_below_the_toolbar(cx: &mut TestAppContext) {
+    let (_, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    let check = |cx: &mut VisualTestContext, name: &'static str, expected: [f32; 4]| {
+        let b = cx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let actual = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from);
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!(
+                (a - b).abs() <= 1.5,
+                "{name} actual {actual:?}, reference {expected:?}"
+            );
+        }
+    };
+    check(cx, "page-jump", [348., 11., 72., 35.]);
+    check(cx, "thumb-1", [297., 65., 71., 128.]);
+    check(cx, "preview-overview", [297., 731., 71., 34.]);
+    check(cx, "result-page-1", [743., 133., 324., 540.]);
+    check(cx, "result-page-2", [743., 727., 324., 540.]);
+    click(cx, "preview-compare");
+    check(cx, "result-page-1", [552., 159., 360., 600.]);
+    click(cx, "preview-compare");
+    click(cx, "preview-overview");
+    check(cx, "overview-panel", [170., 307., 1100., 287.]);
+    check(cx, "thumb-1", [189., 389., 122., 186.]);
+    click(cx, "thumb-3");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("source-mark-3").is_some());
+    assert!(cx.debug_bounds("source-mark-4").is_some());
+    let mark = cx.debug_bounds("source-mark-3").unwrap();
+    assert!(mark.origin.x > px(540.));
+    // In compare mode the saved crop is shown on its own source piece,
+    // including when the interactive handles are closed.
+    let guide = cx.debug_bounds("source-guide-3").expect("the crop guide");
+    assert_eq!(guide, mark);
+}
+
+#[gpui::test]
+fn editing_whole_source_retains_a_zoomed_reader_region(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Export");
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.edits.conversion.zoom = converter::process::PageZoom::Percent(135);
+            s.edits.conversion.zoom_mode = converter::process::ZoomMode::Crop;
+            s.reset_preview();
+            cx.notify();
+        })
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(220));
+    cx.run_until_parked();
+    let mark = cx.debug_bounds("source-mark-1").unwrap();
+    toggle_group(cx, "edit-Crop");
+    click(cx, "crop-manual");
+    assert!(cx.debug_bounds("crop-move").is_some());
+    assert_eq!(cx.debug_bounds("source-mark-1"), Some(mark));
+}

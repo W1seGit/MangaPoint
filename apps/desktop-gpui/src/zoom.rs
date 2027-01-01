@@ -111,7 +111,6 @@ impl Point {
                     ZoomPick::Width => Zoom::Width,
                     ZoomPick::Percent(n) => Zoom::Custom(n),
                 };
-                self.ui.editor.follow = true;
             }
         }
     }
@@ -342,7 +341,13 @@ impl Point {
                 .enumerate()
             {
                 if i == 2 {
-                    list = list.child(div().h(px(1.)).mx(px(6.)).my(px(2.)).bg(rgb(THIRD)));
+                    list = list.child(
+                        div()
+                            .h(px(1.))
+                            .mx(px(6.))
+                            .my(px(if conversion { 2. } else { 5. }))
+                            .bg(rgb(THIRD)),
+                    );
                 }
                 let label = pick.label();
                 let selector = format!("{prefix}-{label}");
@@ -353,7 +358,7 @@ impl Point {
                         .w_full()
                         .h(px(if conversion { 29. } else { 35. }))
                         .flex_none()
-                        .rounded(px(10.))
+                        .rounded(px(13.))
                         .px(px(12.))
                         .cursor_pointer()
                         .when(pick == selected, |e| e.bg(rgb(THIRD)))
@@ -382,9 +387,9 @@ impl Point {
                     .left_0()
                     .top_0()
                     .w_full()
-                    .pt(px(33.))
+                    .pt(px(35.))
                     .on_mouse_down_out(dismiss)
-                    .child(list);
+                    .child(list.w(px(150.)));
                 root.child(deferred(popup).with_priority(1))
             };
         }

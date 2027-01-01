@@ -89,7 +89,10 @@ impl Point {
         width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        let height = width / ratio;
+        let outer_width = width;
+        let outer_height = width / ratio;
+        let width = (outer_width - 2.).max(1.);
+        let height = (outer_height - 2.).max(1.);
         let size = gpui::size(px(width), px(height));
         let [l, t, r, b] = self.crop.as_array();
         let x = l * width;
@@ -99,8 +102,10 @@ impl Point {
         let mut editor = div()
             .relative()
             .flex_none()
-            .w(px(width))
-            .h(px(height))
+            .w(px(outer_width))
+            .h(px(outer_height))
+            .border_1()
+            .border_color(rgb(scene::INK))
             .overflow_hidden()
             .child(img(image).size_full())
             .children(

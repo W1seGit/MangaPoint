@@ -4,7 +4,26 @@
 use super::*;
 use std::{collections::BTreeMap, ops::Range};
 
+use gpui_component::scroll::Scrollbar;
+use illustrations::icon;
 use preview::{Art, rules::Zoom};
+use send_panel::{LINE, MUTED};
+
+#[path = "editor_chrome.rs"]
+mod chrome;
+
+// Dimensions in logical pixels. The toolbar and rail are outside the
+// scrollable canvas. Inside, the comparison headings stay pinned.
+const RAIL: f32 = 84.;
+const PAD: f32 = 22.;
+const TOOLBAR: f32 = 56.;
+const THUMB: f32 = 132.;
+const GRID_ROW: f32 = 198.;
+const ROW_TOP: f32 = 40.;
+const ROW_BOTTOM: f32 = 14.;
+const SEAM: f32 = 21.;
+const TAIL: f32 = 60.;
+const LOWER_GAP: f32 = 7.;
 
 enum Tile {
     Full(preview::Frame),
@@ -33,9 +52,15 @@ pub(super) struct Editor {
     grid: ScrollHandle,
     visible: Range<usize>,
     small: Range<usize>,
+    rail_items: Range<usize>,
+    area: f32,
+    header: f32,
+    page_height: f32,
+    strip: bool,
     row_height: f32,
     page_width: f32,
     columns: usize,
+    grid_width: f32,
     overview: bool,
     pub(super) zoom: Zoom,
     jump: Option<Entity<InputState>>,
@@ -49,6 +74,10 @@ fn visible(start: f32, height: f32, stride: f32, n: usize) -> Range<usize> {
     first.saturating_sub(1).min(n)..end.saturating_add(1).min(n)
 }
 impl Editor {
+    fn canvas_height(&self, n: usize) -> f32 {
+        self.header + self.row_height * n as f32 + TAIL - if self.strip { SEAM } else { 0. }
+    }
+
     pub(super) fn ready(&self) -> bool {
         self.sheet.is_some()
     }
@@ -59,6 +88,7 @@ impl Editor {
         self.overview = false;
         self.visible = 0..0;
         self.small = 0..0;
+        self.rail_items = 0..0;
         self.displayed = None;
         self.retired
             .extend(std::mem::take(&mut self.thumbs).into_values());
@@ -133,7 +163,11 @@ impl Editor {
             }
         }
         self.thumbs.retain(|i, t| {
-            if self.small.contains(i) || self.visible.contains(i) || *i == page {
+            if self.small.contains(i)
+                || self.rail_items.contains(i)
+                || self.visible.contains(i)
+                || *i == page
+            {
                 return true;
             }
             self.retired.push(t.clone());
@@ -150,6 +184,7 @@ impl Point {
     pub(super) fn start_editor(&mut self, mut frame: preview::Frame, key: String) {
         let ed = &mut self.ui.editor;
         ed.sheet = frame.sheet.take();
+        ed.strip = ed.sheet.as_ref().is_some_and(|sheet| sheet.is_strip());
         ed.chapter = key;
         ed.accept(frame);
         ed.follow = true;
@@ -302,9 +337,13 @@ impl Point {
         }
         let narrow = w < 1080.;
         let (_, canvas, _) = self.ui.split.layout.widths(w);
-        let pane = (canvas - 84. - 44. - if self.ui.compare { 22. } else { 0. })
-            / if self.ui.compare { 2. } else { 1. };
-        let area = (h - DOCK - 56. - 42. - if narrow { 50. } else { 0. }).max(120.);
+        let content = canvas - 2. - RAIL;
+        let pane = if self.ui.compare {
+            (content - 3. * PAD) * 0.5
+        } else {
+            content - 2. * PAD
+        };
+        let area = (h - DOCK - TOOLBAR - LOWER_GAP - 2. - if narrow { 50. } else { 0. }).max(120.);
         let n = self.ui.count;
         let ed = &mut self.ui.editor;
         if ed.jump.is_none() {
@@ -313,10 +352,14 @@ impl Point {
                 if s.page == Export
                     && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
                 {
+                    let entered = f.read(cx).value();
+                    if let Ok(n) = entered.trim().parse::<usize>()
+                        && (1..=s.ui.count).contains(&n)
+                        && n != s.ui.page + 1
+                    {
+                        s.jump_preview(n - 1);
+                    }
                     if matches!(event, InputEvent::PressEnter { .. }) {
-                        if let Ok(n) = f.read(cx).value().trim().parse::<usize>() {
-                            s.jump_preview(n.saturating_sub(1).min(s.ui.count.saturating_sub(1)));
-                        }
                         window.focus(&s.page_focus, cx);
                     }
                     s.ui.editor.displayed = None;
@@ -333,30 +376,41 @@ impl Point {
             return;
         }
         let ratio = width as f32 / height.max(1) as f32;
-        let page_width = match ed.zoom {
-            Zoom::Fit => pane.min((area - 100.).max(120.) * ratio),
-            Zoom::Width => pane,
-            Zoom::Custom(p) => width as f32 * p as f32 / 100.,
-        }
-        .max(32.);
-        let stride = page_width / ratio + 80.;
-        if ed.row_height != stride {
-            ed.follow = true;
-        }
+        let header = if self.ui.compare { 36. } else { 62. };
+        let (page_width, page_height) = match ed.zoom {
+            Zoom::Fit => {
+                let height = (area - TAIL - 95.).max(120.).min(pane / ratio);
+                (height * ratio, height)
+            }
+            Zoom::Width => (pane, pane / ratio),
+            Zoom::Custom(p) => (
+                ((width * u32::from(p)) / 100) as f32,
+                ((height * u32::from(p)) / 100) as f32,
+            ),
+        };
+        // In a strip every row except the last carries a short seam note.
+        // Index the rows arithmetically even for a chapter with thousands of pages.
+        let stride = page_height + ROW_TOP + ROW_BOTTOM + if ed.strip { SEAM } else { 0. };
+        let changed = ed.row_height != stride || ed.header != header || ed.area != area;
         ed.row_height = stride;
-        ed.page_width = page_width;
-        let offset = ed.rows.offset();
-        let mut y = -f32::from(offset.y);
+        ed.page_height = page_height;
+        ed.page_width = page_width.min(pane);
+        ed.header = header;
+        ed.area = area;
+        let max = (ed.canvas_height(n) - area).max(0.);
+        let mut y = (-f32::from(ed.rows.offset().y)).clamp(0., max);
         if ed.follow {
-            y = (self.ui.page as f32 * stride).min((n as f32 * stride - area).max(0.));
+            y = if self.ui.page == 0 {
+                0.
+            } else {
+                (header + self.ui.page as f32 * stride - 44.).clamp(0., max)
+            };
             ed.rows.set_offset(point(px(0.), px(-y)));
             ed.follow = false;
-        } else if ed.last_top != y && self.drag.is_none() && !self.ui.controls.manual {
-            let current = if y > 0. && y + area + 2. >= n as f32 * stride {
-                n.saturating_sub(1)
-            } else {
-                ((y + 34.) / stride) as usize
-            };
+        } else if (ed.last_top != y || changed) && self.drag.is_none() && !self.ui.controls.manual {
+            // The reference selects the first row crossing a point 30%
+            // below the top of the viewport. This also works with short pages.
+            let current = ((y + area * 0.3 - header).max(0.) / stride) as usize;
             if current != self.ui.page && current < n {
                 self.ui.page = current;
                 self.current_images();
@@ -364,7 +418,7 @@ impl Point {
         }
         let ed = &mut self.ui.editor;
         ed.last_top = y;
-        ed.visible = visible(y, area, stride, n);
+        ed.visible = visible((y - header).max(0.), area, stride, n);
         if ed.displayed != Some(self.ui.page) {
             ed.displayed = Some(self.ui.page);
             if let Some(jump) = &ed.jump {
@@ -372,142 +426,36 @@ impl Point {
                     field.set_value((self.ui.page + 1).to_string(), window, cx)
                 });
             }
-            let t = self.ui.page as f32 * 132.;
+            let t = 8. + self.ui.page as f32 * THUMB;
             let top = -f32::from(ed.rail.offset().y);
-            if t < top || t + 132. > top + area {
-                ed.rail
-                    .set_offset(point(px(0.), px(-(t - area / 2. + 66.).max(0.))));
+            let nearest = if t < top {
+                t
+            } else {
+                (t + 128. + 46. - area).max(top)
+            };
+            if nearest != top {
+                ed.rail.set_offset(point(px(0.), px(-nearest)));
             }
         }
-        ed.columns = (((w * 0.94).min(1100.) - 32.) / 124.).floor().max(1.) as usize;
+        ed.rail_items = visible(-f32::from(ed.rail.offset().y), area, THUMB, n);
+        ed.grid_width = (w - 64.).min(1100.);
+        ed.columns = ((ed.grid_width - 38. + 12.) / 124.).floor().max(1.) as usize;
         ed.small = if ed.overview {
             let range = visible(
                 -f32::from(ed.grid.offset().y),
                 h * 0.88,
-                192.,
+                GRID_ROW,
                 n.div_ceil(ed.columns),
             );
             range.start * ed.columns..(range.end * ed.columns).min(n)
         } else {
-            visible(-f32::from(ed.rail.offset().y), area, 132., n)
+            ed.rail_items.clone()
         };
         ed.keep_visible(self.ui.page);
         self.page_job(cx);
     }
 }
 impl Point {
-    fn thumb(&self, i: usize, large: bool, cx: &Context<Self>) -> Stateful<Div> {
-        let (w, h) = if large { (88., 146.) } else { (56., 91.) };
-        let active = self.ui.page == i;
-        col()
-            .id(("preview-thumb", i))
-            .debug_selector(move || format!("thumb-{}", i + 1))
-            .gap_1()
-            .h(px(if large { 184. } else { 128. }))
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(if active {
-                rgb(INK).into()
-            } else {
-                transparent_black()
-            })
-            .when(active, |el| el.bg(rgb(SUB)).text_color(rgb(LIGHT)))
-            .hover(|el| el.bg(rgb(SUB)))
-            .child(
-                div()
-                    .w(px(w))
-                    .h(px(h))
-                    .bg(rgb(THIRD))
-                    .rounded(px(3.))
-                    .overflow_hidden()
-                    .when_some(self.ui.editor.thumbs.get(&i), |a, thumb| {
-                        a.bg(white()).child(
-                            img(thumb.clone())
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
-                        )
-                    }),
-            )
-            .child((i + 1).to_string())
-            .on_click(cx.listener(move |s, _, _, cx| {
-                s.jump_preview(i);
-                cx.notify();
-            }))
-    }
-    pub fn editor_overview(&self, cx: &Context<Self>) -> Option<Div> {
-        let ed = &self.ui.editor;
-        if !ed.overview {
-            return None;
-        }
-        let count = self.ui.count;
-        let columns = ed.columns.max(1);
-        let mut grid = div()
-            .relative()
-            .w_full()
-            .h(px(192. * count.div_ceil(columns) as f32));
-        for i in ed.small.clone() {
-            grid = grid.child(
-                div()
-                    .absolute()
-                    .w(relative(1. / columns as f32))
-                    .px_1()
-                    .left(relative((i % columns) as f32 / columns as f32))
-                    .top(px((i / columns) as f32 * 192.))
-                    .child(self.thumb(i, true, cx)),
-            );
-        }
-        let close = button(cx, "Close", false, |s, _| {
-            s.close_overview();
-        })
-        .debug_selector(|| "overview-close".into());
-        let panel = col()
-            .id("overview")
-            .occlude()
-            .w(relative(0.94))
-            .max_w(px(1100.))
-            .max_h(relative(0.88))
-            .rounded(px(18.))
-            .p_4()
-            .bg(rgb(BG))
-            .child(
-                row()
-                    .justify_between()
-                    .child(label("Overview"))
-                    .child(close),
-            )
-            .child(
-                div()
-                    .id("overview-grid")
-                    .track_scroll(&ed.grid)
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(grid),
-            );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .id("close-overview")
-                        .occlude()
-                        .absolute()
-                        .inset_0()
-                        .bg(rgba(0x000000bf))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.close_overview();
-                            cx.notify();
-                        })),
-                )
-                .child(panel),
-        )
-    }
     fn source_cell(&self, i: usize, content: f32, cx: &Context<Self>) -> Option<Div> {
         let ed = &self.ui.editor;
         let layout = ed.sheet.as_ref()?.rows.get(i)?;
@@ -519,13 +467,16 @@ impl Point {
         let editing = self.ui.controls.manual && group.contains(&active);
         let key = layout.art(if editing { active } else { i }, editing);
         let (source, ratio) = ed.artwork.get(&key)?;
-        let width = ed.page_width.min((ed.row_height - 80.) * ratio);
+        let width = ((content - 3. * PAD) * 0.5).min(ed.page_height * ratio);
         let height = width / ratio;
-        let top = group.start as f32 * ed.row_height + 40.;
+        let top = ed.header + group.start as f32 * ed.row_height + ROW_TOP;
         let y = if group.len() == 1 {
-            top + (ed.row_height - 80. - height) / 2.
+            top + (ed.page_height - height) / 2.
         } else {
-            (ed.last_top + 10.).clamp(top, (group.end - 1) as f32 * ed.row_height + 40.)
+            (ed.last_top + 52.).clamp(
+                top,
+                (ed.header + group.end as f32 * ed.row_height - height).max(top),
+            )
         };
         let mut art = if editing {
             self.crop_editor(source.clone(), *ratio, width, cx)
@@ -535,27 +486,51 @@ impl Point {
                 .relative()
                 .w(px(width))
                 .h(px(height))
-                .child(img(source.clone()).size_full())
+                .overflow_hidden()
+                .bg(white())
+                .border_1()
+                .border_color(rgb(if group.contains(&active) { INK } else { LINE }))
+                .child(img(source.clone()).size_full().object_fit(ObjectFit::Fill))
         };
-        if !editing {
+        if !(editing && layout.partial) {
+            // Paint all visible page labels before the active region. Shade
+            // the outside of the selection without allocating a large shadow.
+            let mut current = None;
             for (&page, images) in ed.pages.range(group.clone()) {
                 if let Some(region) = images.region.filter(|r| !r.is_whole()) {
-                    let [x, y, w, h] = region.page;
-                    art = art.child(
-                        div()
-                            .absolute()
-                            .debug_selector(move || format!("source-mark-{}", page + 1))
-                            .left(relative(x))
-                            .top(relative(y))
-                            .w(relative(w))
-                            .h(relative(h))
-                            .border_1()
-                            .border_color(rgba(0x00000066))
-                            .when(page == active, |el| {
-                                el.border_2().border_color(rgb(INK)).bg(rgba(0xac908024))
-                            }),
-                    );
+                    if page == active {
+                        current = Some(region.page);
+                    } else {
+                        art = art.child(region_mark(page, region.page, false));
+                    }
                 }
+            }
+            if let Some(bounds) = current {
+                art = shade_outside(art, bounds, 0x8c).child(region_mark(active, bounds, true));
+            }
+            if !editing
+                && group.contains(&active)
+                && let Some(page) = ed.pages.get(&active)
+                && let Some([fx, fy, fw, fh]) = page
+                    .region
+                    .map(|r| r.piece)
+                    .or_else(|| (!layout.partial).then_some([0., 0., 1., 1.]))
+            {
+                // The crop is measured in the source piece, not in the
+                // zoomed output rectangle. Retain both masks on spreads.
+                let [l, t, r, b] = self.crop.normalized().as_array();
+                let bounds = [
+                    fx + l * fw,
+                    fy + t * fh,
+                    (1. - l - r) * fw,
+                    (1. - t - b) * fh,
+                ];
+                art = shade_outside(art, bounds, 0x9e).child(
+                    region_box(bounds)
+                        .debug_selector(move || format!("source-guide-{}", active + 1))
+                        .border_1()
+                        .border_color(rgb(INK)),
+                );
             }
         }
         let first = group.start;
@@ -574,7 +549,7 @@ impl Point {
     fn preview_row(&self, i: usize, content: f32, cx: &Context<Self>) -> Div {
         let ed = &self.ui.editor;
         let width = ed.page_width;
-        let height = ed.row_height - 80.;
+        let height = ed.page_height;
         let current = i == self.ui.page;
         let page = ed.pages.get(&i);
         let layout = ed.sheet.as_ref().and_then(|sheet| sheet.rows.get(i));
@@ -595,8 +570,9 @@ impl Point {
             .w(px(width))
             .h(px(height))
             .border_1()
-            .border_color(rgb(if current { INK } else { SUB }))
-            .bg(rgb(DARK));
+            .border_color(rgb(if current { INK } else { LINE }))
+            .bg(white())
+            .overflow_hidden();
         if let Some(page) = page {
             output = output.child(
                 img(page.reader.clone())
@@ -612,19 +588,36 @@ impl Point {
                     .w_full()
                     .top(relative(seam.band_top / 100.))
                     .h(relative(seam.band_height / 100.))
-                    .bg(rgba(0xe3b34147)),
+                    .bg(rgba(0xe3b34147))
+                    .border_t_1()
+                    .border_dashed()
+                    .border_color(rgb(0xe3b341))
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(6.))
+                            .bottom(px(3.))
+                            .rounded_full()
+                            .bg(rgba(0x000000c7))
+                            .text_color(rgb(0xe3b341))
+                            .text_size(px(10.15))
+                            .px(px(7.))
+                            .py(px(1.))
+                            .child("Repeated on the next page"),
+                    ),
             );
         }
         let mut item = col()
             .absolute()
             .right(px(22.))
             .w(px(pane_width))
-            .top(px(i as f32 * ed.row_height))
+            .top(px(ed.header + i as f32 * ed.row_height))
             .h(px(ed.row_height))
             .items_center()
             .gap_2()
             .pt(px(12.))
-            .text_size(px(12.))
+            .text_size(px(11.31))
+            .text_color(rgb(MUTED))
             .child(
                 div()
                     .h(px(20.))
@@ -632,7 +625,7 @@ impl Point {
                     .w_full()
                     .text_center()
                     .truncate()
-                    .when(current, |el| el.text_color(rgb(LIGHT)))
+                    .when(current, |el| el.text_color(rgb(INK)))
                     .child(match layout.and_then(|row| row.note.as_ref()) {
                         Some(note) => format!("Page {} · {note}", i + 1),
                         None => format!("Page {}", i + 1),
@@ -641,170 +634,151 @@ impl Point {
             .child(output.flex_none());
         if let Some(seam) = seam {
             let rows = seam.rows;
-            item = item.child(if rows > 0 {
-                format!("{rows} rows repeat on the next page")
+            let (asset, caption, color) = if rows > 0 {
+                (
+                    "layers",
+                    format!("Next page repeats these last {rows} rows"),
+                    0xe3b341,
+                )
             } else {
-                "Clean cut, the next page starts right below".into()
-            });
+                (
+                    "check",
+                    "Clean cut: the next page starts right below".into(),
+                    MUTED,
+                )
+            };
+            item = item.child(
+                row()
+                    .flex_none()
+                    .gap(px(6.))
+                    .text_size(px(11.02))
+                    .line_height(px(13.))
+                    .text_color(rgb(color))
+                    .child(icon(asset, color, 13.))
+                    .child(caption),
+            );
         }
         item
     }
     pub(super) fn editor_pane(&self, middle: f32, narrow: bool, cx: &Context<Self>) -> Div {
         let ed = &self.ui.editor;
         let count = self.ui.count;
-        let field = div()
-            .w(px(66.))
-            .debug_selector(|| "page-jump".into())
-            .when_some(ed.jump.as_ref(), |el, f| el.child(Input::new(f)));
-        let mut toolbar = row()
-            .h(px(56.))
-            .flex_none()
-            .w_full()
-            .px_3()
-            .bg(rgb(DARK))
-            .gap_2()
-            .child("Page")
-            .child(field)
-            .child(format!("/ {count}"))
-            .child(
-                button(cx, "‹", false, |s, _| s.move_preview(false))
-                    .debug_selector(|| "preview-previous".into())
-                    .px_2(),
-            )
-            .child(
-                button(cx, "›", false, |s, _| s.move_preview(true))
-                    .debug_selector(|| "preview-next".into())
-                    .px_2(),
-            )
-            .child(div().flex_1());
-        if self.ui.compare && self.ui.controls.manual && narrow && self.ui.crop_key.is_some() {
-            toolbar = toolbar.child(button(cx, "Apply crop", true, |s, _| {
-                s.apply_crop(Some(s.crop))
-            }));
-        }
-        toolbar = toolbar.child(self.zoom_field(zoom::Target::Preview, cx));
-        let mut rail = div().relative().w_full().h(px(count as f32 * 132.));
-        if !ed.overview {
-            for i in ed.small.clone() {
-                rail = rail.child(
-                    div()
-                        .absolute()
-                        .top(px(i as f32 * 132.))
-                        .w_full()
-                        .px(px(6.))
-                        .child(self.thumb(i, false, cx)),
-                );
-            }
-        }
-        let sidebar = col()
-            .gap_0()
-            .flex_none()
-            .w(px(84.))
-            .border_r_1()
-            .border_color(rgb(SUB))
-            .text_size(px(12.))
-            .child(
-                div()
-                    .id("rail")
-                    .track_scroll(&ed.rail)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(rail),
-            )
-            .child(
-                button(cx, "Overview", false, |s, _| s.ui.editor.overview = true)
-                    .debug_selector(|| "preview-overview".into())
-                    .h(px(30.))
-                    .px_1()
-                    .rounded_md()
-                    .text_size(px(12.))
-                    .m_1(),
-            );
-        let dims = self.ui.dimensions.unwrap_or_default();
-        let compare = button(cx, "Compare", self.ui.compare, |s, _| {
-            s.ui.compare ^= true;
-            s.ui.editor.follow = true;
-            s.ui.editor.work = None;
-        })
-        .debug_selector(|| "preview-compare".into())
-        .text_size(px(12.))
-        .h(px(25.))
-        .rounded_t_none()
-        .rounded_b_lg();
-        let header = row()
-            .h(px(42.))
-            .flex_none()
-            .text_size(px(12.))
-            .w_full()
-            .gap_0()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_center()
-                    .truncate()
-                    .when(self.ui.compare, |el| el.child("Source artwork")),
-            )
-            .child(div().h_full().child(compare))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .text_center()
-                    .truncate()
-                    .child(format!("Reader result · {} × {}", dims.0, dims.1)),
-            );
-        let content = (middle - 84.).max(
-            44. + if self.ui.compare {
-                ed.page_width * 2. + 22.
-            } else {
-                ed.page_width
-            },
-        );
+        let content = middle - 2. - RAIL;
         let mut pages = div()
             .relative()
             .w(px(content))
-            .h(px(ed.row_height * count as f32));
+            .h(px(ed.canvas_height(count)));
         for i in ed.visible.clone() {
             pages = pages.child(self.preview_row(i, content, cx));
             if self.ui.compare {
                 pages = pages.children(self.source_cell(i, content, cx));
             }
         }
-        let mut main = col().flex_1().min_w_0().gap_0().child(header);
+        let mut main = col().relative().flex_1().min_w_0().gap_0();
         if let Some(error) = &self.ui.preview_error {
             main = main
                 .child(error.clone())
                 .child(button(cx, "Retry preview", false, |s, _| s.reset_preview()));
         } else if count == 0 {
-            main = main.child(div().text_center().child(if self.export_keys.is_empty() {
-                "Select chapters to preview"
-            } else {
-                "Rendering preview…"
-            }));
-        } else {
             main = main.child(
                 div()
-                    .id("reader-preview")
-                    .debug_selector(|| "editor-pages".into())
-                    .track_scroll(&ed.rows)
-                    .overflow_scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .child(pages),
+                    .mt(px(48.))
+                    .text_center()
+                    .text_color(rgb(MUTED))
+                    .child(if self.export_keys.is_empty() {
+                        "Select chapters to preview"
+                    } else {
+                        "Rendering preview…"
+                    }),
             );
+        } else {
+            main = main
+                .child(
+                    div()
+                        .id("reader-preview")
+                        .debug_selector(|| "editor-pages".into())
+                        .track_scroll(&ed.rows)
+                        .overflow_y_scroll()
+                        .flex_1()
+                        .min_h_0()
+                        .when(cfg!(target_os = "linux"), |e| e.line_height(px(46.3)))
+                        .child(pages.line_height(relative(1.5))),
+                )
+                .child(div().absolute().inset_0().child(styled_scrollbar(
+                    Scrollbar::vertical(&ed.rows).id("pages-scroll"),
+                )));
         }
-        col().gap_0().min_w_0().flex_1().child(toolbar).child(
-            row()
-                .min_h_0()
-                .flex_1()
-                .gap_0()
-                .items_stretch()
-                .child(sidebar)
-                .child(main),
-        )
+        main = main
+            .child(self.comparison_header())
+            .child(self.compare_toggle(cx));
+        col()
+            .gap_0()
+            .min_w_0()
+            .flex_1()
+            .mb(px(LOWER_GAP))
+            .border_1()
+            .border_color(rgb(THIRD))
+            .rounded(px(12.))
+            .overflow_hidden()
+            .child(self.editor_toolbar(narrow, cx))
+            .child(
+                row()
+                    .min_h_0()
+                    .flex_1()
+                    .gap_0()
+                    .items_stretch()
+                    .child(self.thumbnail_rail(cx))
+                    .child(main),
+            )
     }
+}
+
+fn region_box([x, y, w, h]: [f32; 4]) -> Div {
+    div()
+        .absolute()
+        .left(relative(x))
+        .top(relative(y))
+        .w(relative(w))
+        .h(relative(h))
+}
+
+fn shade_outside(art: Div, [x, y, w, h]: [f32; 4], opacity: u32) -> Div {
+    art.children(
+        [
+            [0., 0., 1., y],
+            [0., y + h, 1., 1. - y - h],
+            [0., y, x, h],
+            [x + w, y, 1. - x - w, h],
+        ]
+        .into_iter()
+        .filter(|&[_, _, w, h]| w > 0. && h > 0.)
+        .map(move |rect| region_box(rect).bg(rgba(opacity))),
+    )
+}
+
+fn region_mark(page: usize, bounds: [f32; 4], active: bool) -> Div {
+    region_box(bounds)
+        .debug_selector(move || format!("source-mark-{}", page + 1))
+        .when(active, |e| e.border_2().border_color(rgb(INK)))
+        .when(!active, |e| {
+            e.border_1().border_dashed().border_color(rgba(0xffffffb3))
+        })
+        .child(
+            div()
+                .absolute()
+                .left(px(4.))
+                .top(px(4.))
+                .min_w(px(20.))
+                .px(px(6.))
+                .py(px(1.))
+                .text_size(px(10.44))
+                .line_height(px(15.66))
+                .text_center()
+                .rounded_full()
+                .bg(if active { rgb(INK) } else { rgba(0x000000bf) })
+                .text_color(rgb(if active { DARK } else { INK }))
+                .child((page + 1).to_string()),
+        )
 }
 
 #[cfg(test)]
