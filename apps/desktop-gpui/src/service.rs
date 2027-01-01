@@ -701,26 +701,70 @@ impl Service {
         self.emit(Event::ImportReport(Ok(report)));
         Ok(true)
     }
-    fn delete_downloads(&mut self, files: &LibraryFiles, id: &str, keys: &[String]) -> Result<()> {
+    async fn delete_downloads(
+        &mut self,
+        files: &LibraryFiles,
+        id: &str,
+        keys: Vec<String>,
+    ) -> Result<usize> {
         let book = self.db.find(id).context("Book no longer exists")?;
         ensure!(
             !book.is_imported() || keys.len() == 1,
             "Delete imported chapters one at a time."
         );
+        let mut deleted: std::collections::HashSet<_> = keys.into_iter().collect();
         ensure!(
-            keys.iter().all(|key| book.chapter(key).is_some()),
+            book.chapters
+                .iter()
+                .filter(|c| deleted.contains(&c.key))
+                .count()
+                == deleted.len(),
             "These downloads have changed. Check your selection."
         );
-        for key in keys {
-            if let Err(error) = files.remove_chapter(id, key) {
-                self.save()?;
-                return Err(error.into());
-            }
-            self.db.remove_chapter(id, key);
-        }
-        Ok(())
-    }
 
+        // Directory removal can take seconds on a slow disk. The profile
+        // writer keeps its place while other async work remains responsive.
+        let storage = files.clone();
+        let series = id.to_owned();
+        let count = book.chapters.len();
+        let (deleted, cleared, failure) = tokio::task::spawn_blocking(move || {
+            let mut failure = None;
+            deleted.retain(|key| match storage.remove_chapter(&series, key) {
+                Ok(()) => true,
+                Err(e) => {
+                    failure = Some(e);
+                    false
+                }
+            });
+            // The original also drops the cover, but only after the last
+            // chapter is gone. Keep it when even one chapter remains.
+            let cleared = !deleted.is_empty()
+                && deleted.len() == count
+                && storage.remove_series(&series).is_ok();
+            (deleted, cleared, failure)
+        })
+        .await?;
+        let removed = self.db.remove_chapters(id, &deleted);
+        if cleared {
+            if let Some(info) = self
+                .db
+                .series
+                .iter_mut()
+                .find(|s| s.id == id)
+                .and_then(|s| s.info.as_mut())
+            {
+                info.has_cover = false;
+            }
+            self.emit(Event::InvalidateCover(files.cover_path(id)));
+        }
+        if removed > 0 {
+            self.save()?;
+        }
+        if let Some(error) = failure {
+            return Err(error).context("Could not delete that chapter");
+        }
+        Ok(removed)
+    }
     async fn execute(&mut self, job: Command, flag: &CancelFlag) -> Result<String> {
         let files = files(&self.paths, &self.settings);
         match job {
@@ -960,9 +1004,8 @@ impl Service {
             }
             Command::DeleteChapters(id, keys) => {
                 self.stop_exports_for(std::slice::from_ref(&id)).await?;
-                self.delete_downloads(&files, &id, &keys)?;
-                self.save()?;
-                Ok(format!("Deleted {}.", quantity(keys.len(), "download")))
+                let removed = self.delete_downloads(&files, &id, keys).await?;
+                Ok(format!("Deleted {}.", quantity(removed, "chapter")))
             }
             Command::Delete(ids, downloads_only) => {
                 if downloads_only {
@@ -973,23 +1016,31 @@ impl Service {
                     );
                 }
                 self.stop_exports_for(&ids).await?;
+                let mut removed = 0;
                 for id in ids {
                     let book = self.db.find(&id).context("Book no longer exists")?;
                     if downloads_only {
-                        let keys: Vec<_> = book.chapters.iter().map(|c| c.key.clone()).collect();
-                        self.delete_downloads(&files, &id, &keys)?;
+                        let keys = book.chapters.iter().map(|c| c.key.clone()).collect();
+                        removed += self.delete_downloads(&files, &id, keys).await?;
                     } else {
-                        files.remove_series(&id)?;
+                        let storage = files.clone();
+                        let series = id.clone();
+                        tokio::task::spawn_blocking(move || storage.remove_series(&series))
+                            .await??;
+                        self.emit(Event::InvalidateCover(files.cover_path(&id)));
                         self.db.remove_series(&id);
+                        self.save()?;
+                        removed += 1;
                     }
-                    self.save()?;
                 }
                 Ok(if downloads_only {
-                    "Downloads deleted"
+                    format!(
+                        "Deleted {}. The series stay in your library.",
+                        quantity(removed, "downloaded chapter")
+                    )
                 } else {
-                    "Removed from library"
-                }
-                .into())
+                    format!("Removed {removed} series from your library.")
+                })
             }
             Command::StartEngine => {
                 self.engine
@@ -1425,6 +1476,7 @@ mod tests {
     #[test]
     fn deleting_a_selection_preserves_other_chapters_and_the_series() -> Result<()> {
         let temp = tempfile::tempdir()?;
+        let (events, rx) = async_channel::unbounded();
         let mut s = Service {
             refresh: library_refresh::Refresh::new(),
             sources: Default::default(),
@@ -1432,7 +1484,7 @@ mod tests {
             paths: AppPaths::new(temp.path()),
             db: Default::default(),
             settings: Default::default(),
-            events: async_channel::unbounded().0,
+            events,
             engine: None,
             export: None,
         };
@@ -1451,6 +1503,12 @@ mod tests {
             std::fs::create_dir_all(files.chapter_dir(&id, key))?;
             std::fs::write(files.page_path(&id, key, 0), key)?;
         }
+        s.db.series[0].info = Some(library::SeriesInfo {
+            has_cover: true,
+            ..Default::default()
+        });
+        let cover = files.cover_path(&id);
+        std::fs::write(&cover, b"book-cover")?;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -1463,13 +1521,68 @@ mod tests {
             .is_err()
         );
         assert!(files.page_path(&id, "a", 0).exists());
-        rt.block_on(s.execute(Command::DeleteChapters(id.clone(), vec!["a".into()]), &flag))?;
+        let message =
+            rt.block_on(s.execute(Command::DeleteChapters(id.clone(), vec!["a".into()]), &flag))?;
+        assert_eq!(std::fs::read(&cover)?, b"book-cover");
         let db: LibraryDb = JsonFile::new(s.paths.library_file()).load();
         assert!(db.find(&id).unwrap().chapter("a").is_none());
         assert!(!files.chapter_dir(&id, "a").exists());
         assert_eq!(std::fs::read_to_string(files.page_path(&id, "b", 0))?, "b");
         rt.block_on(s.execute(Command::DeleteChapters(id.clone(), vec!["b".into()]), &flag))?;
         assert!(s.db.find(&id).unwrap().chapters.is_empty());
+        assert!(
+            !files.series_dir(&id).exists(),
+            "last chapter must release the cached cover"
+        );
+        let stored: LibraryDb = JsonFile::new(s.paths.library_file()).load();
+        let saved = stored.find(&id).unwrap();
+        assert!(saved.chapters.is_empty());
+        assert!(!saved.info.as_ref().unwrap().has_cover);
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|e| matches!(e, Event::InvalidateCover(path) if path==cover))
+        );
+        assert_eq!(message, "Deleted 1 chapter.");
+        // A failed deletion must keep both the cover and the failed chapter,
+        // while successful deletions and their reading progress are durable.
+        for key in ["broken", "ok"] {
+            s.db.record_chapter(
+                "Book",
+                &s.settings.conversion,
+                library::DownloadedChapter {
+                    key: key.into(),
+                    ..Default::default()
+                },
+                0,
+            );
+        }
+        s.db.with_reading(&id, |p| {
+            p.mark_read("broken", 1, 10);
+            p.record("ok", 1, 0., 4, 11);
+        });
+        std::fs::create_dir_all(files.chapter_dir(&id, "ok"))?;
+        std::fs::write(files.chapter_dir(&id, "broken"), b"not a folder")?;
+        std::fs::write(&cover, b"saved again")?;
+        s.db.series[0].info.as_mut().unwrap().has_cover = true;
+        let delete_all = || Command::Delete(vec![id.clone()], true);
+        let result = rt.block_on(s.execute(delete_all(), &flag));
+        assert!(result.is_err());
+        let stored: LibraryDb = JsonFile::new(s.paths.library_file()).load();
+        assert!(stored.find(&id).unwrap().chapter("broken").is_some());
+        assert!(stored.find(&id).unwrap().chapter("ok").is_none());
+        assert!(stored.reading_of(&id).unwrap().is_read("broken"));
+        assert!(stored.reading_of(&id).unwrap().chapter.is_none());
+        assert_eq!(std::fs::read(&cover)?, b"saved again");
+        std::fs::remove_file(files.chapter_dir(&id, "broken"))?;
+        assert_eq!(
+            rt.block_on(s.execute(delete_all(), &flag))?,
+            "Deleted 1 downloaded chapter. The series stay in your library."
+        );
+        assert!(!files.series_dir(&id).exists());
+        assert_eq!(
+            rt.block_on(s.execute(Command::Delete(vec![id.clone()], false), &flag))?,
+            "Removed 1 series from your library."
+        );
         Ok(())
     }
 

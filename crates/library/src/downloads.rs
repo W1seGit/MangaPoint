@@ -353,6 +353,27 @@ impl LibraryDb {
         removed
     }
 
+    /// Forget a batch of chapters whose files have been deleted. Keep the
+    /// series and the progress for any chapters that could not be deleted.
+    /// A bulk download removal scans the series once.
+    pub fn remove_chapters(
+        &mut self,
+        series_id: &str,
+        keys: &std::collections::HashSet<String>,
+    ) -> usize {
+        let Some(series) = self.series.iter_mut().find(|s| s.id == series_id) else {
+            return 0;
+        };
+        let before = series.chapters.len();
+        series.chapters.retain(|c| !keys.contains(&c.key));
+        if let Some(progress) = self.reading.get_mut(series_id) {
+            for key in keys {
+                progress.forget_chapter(key);
+            }
+        }
+        before - series.chapters.len()
+    }
+
     /// Put a series in the library without downloading anything. If it is
     /// already there its sources are brought up to date. Returns its id.
     pub fn add_saved(
