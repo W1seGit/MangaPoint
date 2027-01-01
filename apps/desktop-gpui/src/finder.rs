@@ -557,16 +557,18 @@ impl Point {
     fn result_card(
         &mut self,
         i: usize,
-        order: usize,
         width: f32,
+        height: Pixels,
+        motion: card::Card,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let scale = motion.scale;
         let hit = &self.finder.results[i];
         let mut art = None;
         let mut picture = div()
             .w_full()
-            .h(px(width * 1.5))
-            .rounded_t(px(25.))
+            .h(px(width * 1.5 * scale))
+            .rounded_t(px(25. * scale))
             .flex_none()
             .bg(rgb(SUB))
             .overflow_hidden();
@@ -593,7 +595,7 @@ impl Point {
         }
         picture = picture.child(
             art.unwrap_or_else(illustrations::placeholder)
-                .rounded_t(px(25.)),
+                .rounded_t(px(25. * scale)),
         );
         let in_library = self.db.find(&library::series_id(&hit.title)).is_some();
         let info = hit.best().enrichment.as_ref();
@@ -604,18 +606,18 @@ impl Point {
             .map(|v| wording::ago(service::now(), v as u64 / 1000));
         let fact = |s: String| {
             div()
-                .px(px(10.))
-                .py(px(3.))
-                .rounded(px(13.))
+                .px(px(10. * scale))
+                .py(px(3. * scale))
+                .rounded(px(13. * scale))
                 .bg(rgb(SUB))
                 .whitespace_nowrap()
-                .text_size(px(12.))
-                .line_height(px(15.))
+                .text_size(px(12. * scale))
+                .line_height(px(15. * scale))
                 .font_weight(FontWeight::MEDIUM)
                 .child(s)
         };
         let facts = row()
-            .gap(px(6.))
+            .gap(px(6. * scale))
             .flex_wrap()
             .when_some(total, |r, n| r.child(fact(quantity(n as usize, "chapter"))))
             .when_some(updated, |r, t| r.child(fact(format!("Updated {t}"))));
@@ -629,17 +631,17 @@ impl Point {
                 );
             }
         })
-        .occlude()
+        .effect(button::Effect::Save { saved: in_library })
         .debug_selector(move || format!("save-result-{i}"))
         .w_full()
         .px_0()
-        .gap(px(9.))
-        .h(px(35.))
-        .text_size(px(17.))
+        .gap(px(9. * scale))
+        .h(px(35. * scale))
+        .text_size(px(17. * scale))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(if in_library { INK } else { THIRD }))
         .whitespace_nowrap()
-        .when(in_library, |b| b.border_2().border_color(rgb(INK)))
+        .when(in_library, |b| b.bg(transparent_black()))
         .child(icon(
             if in_library {
                 "bookmark-check"
@@ -658,25 +660,31 @@ impl Point {
             .id(("result", i))
             .debug_selector(move || format!("result-{i}"))
             .gap_0()
-            .w(px(width))
+            .w(px(width * scale))
+            .when(scale != 1. && height > px(0.), |el| {
+                let inset = (1. - scale) * 0.5;
+                el.mx(px(width * inset))
+                    .my(height * inset)
+                    .h(height * scale)
+            })
             .relative()
             .flex_none()
             .cursor_pointer()
-            .rounded(px(25.))
+            .rounded(px(25. * scale))
             .overflow_hidden()
             .bg(rgb(THIRD))
             .child(picture)
             .child(
                 col()
-                    .px(px(15.))
-                    .pt(px(13.))
-                    .gap_2()
-                    .pb(px(60.))
+                    .px(px(15. * scale))
+                    .pt(px(13. * scale))
+                    .gap(px(8. * scale))
+                    .pb(px(60. * scale))
                     .child(
                         div()
-                            .text_size(px(14.5))
+                            .text_size(px(14.5 * scale))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(px(18.125))
+                            .line_height(px(18.125 * scale))
                             .line_clamp(2)
                             .child(hit.title.clone()),
                     )
@@ -685,9 +693,9 @@ impl Point {
             .child(
                 div()
                     .absolute()
-                    .left(px(13.))
-                    .right(px(13.))
-                    .bottom(px(13.))
+                    .left(px(13. * scale))
+                    .right(px(13. * scale))
+                    .bottom(px(13. * scale))
                     .child(save),
             )
             .on_click(cx.listener(move |s, _, _, cx| {
@@ -696,7 +704,7 @@ impl Point {
                     cx.notify()
                 }
             }));
-        self.card_motion(i, order, card, cx)
+        motion.apply(card)
     }
     pub fn results_scroll(&self, w: f32, h: f32) -> bool {
         if self.boot != BootState::Ready || self.finder.order.is_empty() {
@@ -863,14 +871,41 @@ impl Point {
         body.child(
             list(
                 f.list.clone(),
-                cx.processor(move |s, line: usize, _, cx| {
+                cx.processor(move |s, line: usize, window, cx| {
+                    // Results stretch to the tallest title and facts in this row.
+                    // Remember that measured height before a press so re-shaping
+                    // one title never moves its neighbors or the next row.
+                    let height =
+                        window.with_global_id(("result-height", line).into(), |id, window| {
+                            window.with_element_state(id, |last: Option<Rc<Cell<Pixels>>>, _| {
+                                let value = last.unwrap_or_default();
+                                (value.clone(), value)
+                            })
+                        });
                     let mut cards = row()
                         .items_stretch()
                         .gap(px(22.))
                         .pt(px(6.))
                         .pb(px(if line + 1 == rows { 140. } else { 20. }));
+                    let mut resting = true;
                     for order in line * columns..((line + 1) * columns).min(s.finder.order.len()) {
-                        cards = cards.child(s.result_card(s.finder.order[order], order, width, cx))
+                        let i = s.finder.order[order];
+                        let motion = s.card(i, order, window, cx);
+                        let transformed = motion.scale != 1. && height.get() > px(0.);
+                        resting &= !transformed;
+                        let card = s.result_card(i, width, height.get(), motion, cx);
+                        cards = if transformed {
+                            cards.child(div().flex_none().w(px(width)).h(height.get()).child(card))
+                        } else {
+                            cards.child(card)
+                        };
+                    }
+                    if resting {
+                        cards = cards.on_children_prepainted(move |children, _, _| {
+                            if let Some(card) = children.first() {
+                                height.set(card.size.height);
+                            }
+                        });
                     }
                     cards.into_any_element()
                 }),

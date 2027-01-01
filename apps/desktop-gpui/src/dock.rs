@@ -83,12 +83,10 @@ pub(super) struct Motion {
     hover: [Hover; 6],
     pressed: Option<usize>,
     pub results: Option<Instant>,
-    cards: std::collections::HashMap<usize, Hover>,
 }
 impl Motion {
     pub fn change(&mut self, from: Page, to: Page) {
         self.leaving = None;
-        self.cards.clear();
         if from != to {
             self.selected = Some((from, Instant::now()));
         }
@@ -244,20 +242,11 @@ impl Point {
                 .changed
                 .is_some_and(|t| t.elapsed().as_secs_f32() < 0.18);
         }
-        m.cards.retain(|_, v| {
-            v.over
-                || v.changed
-                    .is_some_and(|at| at.elapsed().as_secs_f32() < 0.51)
-        });
-        let moving = m.cards.values().any(|v| {
-            v.changed
-                .is_some_and(|at| at.elapsed().as_secs_f32() < 0.51)
-        });
         if m.leaving.is_some()
             || (full
-                && (moving
-                    || m.actions
-                        .is_some_and(|(_, at)| at.elapsed().as_secs_f32() < 0.3)
+                && (m
+                    .actions
+                    .is_some_and(|(_, at)| at.elapsed().as_secs_f32() < 0.3)
                     || pressing
                     || filling
                     || m.badge.is_some_and(|t| t.elapsed().as_secs_f32() < 0.3)
@@ -325,74 +314,6 @@ impl Point {
                 .border_t_1()
                 .rounded_tr(px(40.))
         }
-    }
-    pub fn card_hover(&self, i: usize) -> f32 {
-        self.motion.cards.get(&i).map_or(0., |v| {
-            if self.settings.animations == library::Animations::Clean {
-                v.sample(0.12, FADE)
-            } else {
-                f32::from(v.over)
-            }
-        })
-    }
-    pub fn cover_zoom(&self, i: usize) -> f32 {
-        if self.settings.animations != library::Animations::Clean {
-            return 1.;
-        }
-        1. + 0.04
-            * self
-                .motion
-                .cards
-                .get(&i)
-                .map_or(0., |v| v.sample(0.5, [0.2, 0.8, 0.2, 1.]))
-    }
-    pub fn card_motion(
-        &self,
-        index: usize,
-        order: usize,
-        el: Stateful<Div>,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        if self.settings.animations != library::Animations::Clean {
-            return el.on_hover(cx.listener(move |s, over: &bool, _, cx| {
-                s.motion.cards.entry(index).or_default().set(*over);
-                cx.notify()
-            }));
-        }
-        let search = self.page == Search;
-        let t = if search {
-            self.motion
-                .results
-                .map_or(self.time(), |at| at.elapsed().as_secs_f32())
-        } else {
-            self.time()
-        };
-        let p = ease(
-            (t - 0.14 - 0.035 * order.min(15) as f32) / 0.36,
-            [0.2, 0.8, 0.2, 1.],
-        );
-        let lift = if !search
-            && self
-                .db
-                .series
-                .get(index)
-                .is_some_and(|b| self.shelf.menu_open(&b.id))
-        {
-            1.
-        } else {
-            self.motion
-                .cards
-                .get(&index)
-                .map_or(0., |v| v.sample(0.32, [0.34, 1.45, 0.64, 1.]))
-        };
-        el.relative()
-            .top(px((1. - p) * 12. - lift * if search { 6. } else { 7. }))
-            .opacity(p)
-            .when(lift > 0.1, |e| e.shadow_lg())
-            .on_hover(cx.listener(move |s, over: &bool, _, cx| {
-                s.motion.cards.entry(index).or_default().set(*over);
-                cx.notify()
-            }))
     }
     pub fn hover_scale(&self, i: usize) -> f32 {
         if self.settings.animations == library::Animations::Clean {

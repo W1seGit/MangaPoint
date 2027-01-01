@@ -1,7 +1,7 @@
 //! Interaction paint for the native counterpart of .btn. The control keeps
 //! its original layout, id, hit target and keyboard semantics during a press.
 use super::*;
-use scene::{DARK, INK, LIGHT, THIRD, ease};
+use scene::{DARK, INK, LIGHT, THIRD, Transition, lerp};
 use std::{cell::Cell, rc::Rc};
 
 const EASE: [f32; 4] = [0.25, 0.1, 0.25, 1.];
@@ -15,16 +15,22 @@ pub enum Effect {
     Pill(bool),
     Navigation(bool),
     Segment(bool),
+    Poster,
+    Save { saved: bool },
 }
 
 impl Effect {
-    fn shrinks(self) -> bool {
-        matches!(self, Self::Segment(_) | Self::Navigation(true))
+    fn scales(self) -> bool {
+        matches!(
+            self,
+            Self::Segment(_) | Self::Navigation(true) | Self::Poster | Self::Save { .. }
+        )
     }
 
     fn timing(self, clean: bool) -> (f32, f32, [f32; 4]) {
         let (color, movement, curve) = match self {
             Self::Segment(_) => return (0.2, 0.15, EASE),
+            Self::Poster | Self::Save { .. } => return (0.18, 0.18, [0.34, 1.6, 0.64, 1.]),
             Self::Navigation(_) => (0.22, 0.22, NAV_EASE),
             _ => (0.18, 0.12, EASE),
         };
@@ -41,7 +47,8 @@ impl Effect {
         }
         match self {
             Self::Pill(_) => -1.,
-            Self::Navigation(false) => 0.,
+            Self::Poster | Self::Save { .. } if !pointer.down => -1.,
+            Self::Poster | Self::Navigation(false) => 0.,
             _ => f32::from(pointer.down),
         }
     }
@@ -52,6 +59,7 @@ impl Effect {
             Self::Segment(true) | Self::Pill(true) | Self::Navigation(true) => {}
             Self::Navigation(false) => paint.foreground = rgb(LIGHT).into(),
             Self::Pill(false) if ghost => {}
+            Self::Save { saved: true } => {}
             _ => {
                 paint.background =
                     rgb(color.unwrap_or(if ghost { THIRD } else { 0x52413a })).into();
@@ -172,7 +180,7 @@ impl InteractiveElement for Button {
 impl StatefulInteractiveElement for Button {}
 impl ParentElement for Button {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        if self.effect.shrinks() {
+        if self.effect.scales() {
             self.contents.extend(elements);
         } else {
             self.inner.extend(elements)
@@ -191,10 +199,6 @@ struct Paint {
     background: Hsla,
     foreground: Hsla,
     opacity: f32,
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 fn tint(a: Hsla, b: Hsla, t: f32) -> Hsla {
@@ -220,49 +224,6 @@ impl Paint {
             foreground: tint(a.foreground, b.foreground, t),
             opacity: lerp(a.opacity, b.opacity, t),
         }
-    }
-}
-
-struct Transition<T> {
-    from: T,
-    to: T,
-    start: Instant,
-}
-impl<T: Copy + PartialEq> Transition<T> {
-    fn still(value: T, now: Instant) -> Self {
-        Self {
-            from: value,
-            to: value,
-            start: now,
-        }
-    }
-
-    fn sample(
-        &mut self,
-        target: T,
-        now: Instant,
-        seconds: f32,
-        curve: [f32; 4],
-        mix: fn(T, T, f32) -> T,
-    ) -> T {
-        if self.from == self.to && self.to == target {
-            return target;
-        }
-        let t = now.duration_since(self.start).as_secs_f32() / seconds;
-        let current = if t >= 1. || self.from == self.to {
-            self.from = self.to;
-            self.to
-        } else {
-            mix(self.from, self.to, ease(t, curve))
-        };
-        if self.to != target {
-            *self = Self {
-                from: current,
-                to: target,
-                start: now,
-            };
-        }
-        current
     }
 }
 
@@ -295,7 +256,7 @@ impl RenderOnce for Button {
         let enabled = self.activate.is_some();
         let effect = self.effect;
         let (fade, duration, curve) = effect.timing(clean);
-        let (pointer, paint, offset, x) = window.with_global_id(id, |id, window| {
+        let (pointer, paint, offset, slide) = window.with_global_id(id, |id, window| {
             window.with_element_state(id, |old: Option<State>, window| {
                 let mut state = old.unwrap_or_else(|| State {
                     pointer: Rc::default(),
@@ -316,18 +277,19 @@ impl RenderOnce for Button {
                 let movement = effect.movement(pointer);
                 let paint = state.paint.sample(target, now, fade, EASE, Paint::between);
                 let offset = state.movement.sample(movement, now, duration, curve, lerp);
-                // A nav item can become selected halfway through a slide.
-                // Keep translation independent of the press scale.
-                let shift = if pointer.over && matches!(effect, Effect::Navigation(false)) {
-                    5.
-                } else {
-                    0.
+                // Selection and press scale can change during a slide.
+                let shift = match effect {
+                    Effect::Navigation(false) if pointer.over => 5.,
+                    // The original Read and Download buttons take the
+                    // common active button's vertical nudge when held.
+                    Effect::Poster if pointer.over && pointer.down => 1.,
+                    _ => 0.,
                 };
-                let x = state.slide.sample(shift, now, duration, curve, lerp);
-                if paint != target || offset != movement || x != shift {
+                let slide = state.slide.sample(shift, now, duration, curve, lerp);
+                if paint != target || offset != movement || slide != shift {
                     window.request_animation_frame();
                 }
-                ((state.pointer.clone(), paint, offset, x), state)
+                ((state.pointer.clone(), paint, offset, slide), state)
             })
         });
         let over = pointer.clone();
@@ -337,13 +299,18 @@ impl RenderOnce for Button {
         if paint.opacity < 1. {
             element = element.opacity(paint.opacity);
         }
-        if x != 0. {
-            element = element.left(px(x));
+        if slide != 0. {
+            element = if matches!(effect, Effect::Poster) {
+                element.top(px(slide))
+            } else {
+                element.left(px(slide))
+            };
         }
-        if effect.shrinks() {
+        if effect.scales() {
             // Keep the flex slot and input surface stationary. Scale the
             // fill around its center and shape the label at the new size.
-            if offset != 0. {
+            let saved = matches!(effect, Effect::Save { saved: true });
+            if saved || offset != 0. || (matches!(effect, Effect::Poster) && slide != 0.) {
                 let inset = 0.015 * offset;
                 if let Some(font) = element.style().text.font_size {
                     element =
@@ -354,6 +321,11 @@ impl RenderOnce for Button {
                         .absolute()
                         .inset(relative(inset))
                         .rounded_full()
+                        .when(
+                            matches!(effect, Effect::Poster | Effect::Save { .. }),
+                            |el| el.debug_selector(|| "card-action-fill".into()),
+                        )
+                        .when(saved, |el| el.border_2().border_color(rgb(INK)))
                         .bg(paint.background),
                 );
             }

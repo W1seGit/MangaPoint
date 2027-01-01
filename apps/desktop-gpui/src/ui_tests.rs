@@ -6045,3 +6045,207 @@ fn quit_prompt_is_keyboard_accessible_over_another_confirmation(cx: &mut TestApp
     assert!(cx.debug_bounds("keep-picked").is_none());
     assert!(!cx.update(|_, cx| view.read(cx).flag.is_cancelled()));
 }
+
+#[gpui::test]
+fn poster_press_keeps_its_slot_and_menu_does_not_pin_hover(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.db.add_saved("Later", vec![], &s.settings.conversion, 5);
+            s.go(Page::Library);
+            s.started -= std::time::Duration::from_secs(4);
+            s.settings.animations = library::Animations::Clean;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let poster = |cx: &mut VisualTestContext| cx.debug_bounds("poster-0").unwrap();
+    let first = poster(cx);
+    let next = cx.debug_bounds("poster-1").unwrap();
+    hover_poster(cx, 0);
+    advance_frame(cx, 0);
+    advance_frame(cx, 510);
+    assert_eq!(poster(cx).top(), first.top() - px(7.));
+    let menu = cx.debug_bounds("more-0").unwrap().center();
+    cx.simulate_mouse_down(menu, Left, Default::default());
+    advance_frame(cx, 0);
+    advance_frame(cx, 320);
+    let held = poster(cx);
+    assert!((held.center().y - first.center().y + px(3.)).abs() <= px(1.));
+    assert!((held.size.width - first.size.width * 0.99).abs() <= px(1.));
+    assert_eq!(cx.debug_bounds("poster-1").unwrap(), next);
+    cx.simulate_mouse_up(menu, Left, Default::default());
+    cx.run_until_parked();
+    cx.update(|w, cx| w.simulate_mouse_move(gpui::point(px(8.), px(800.)), cx));
+    advance_frame(cx, 0);
+    advance_frame(cx, 510);
+    assert_eq!(poster(cx), first);
+    assert!(
+        cx.debug_bounds("more-0").is_some(),
+        "menu closed on pointer exit"
+    );
+    assert!(cx.debug_bounds("check-0").is_none(), "menu pinned hover");
+}
+
+#[gpui::test]
+fn search_press_releases_outside_without_moving_other_results(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            search_fixture(s, cx);
+            s.started -= std::time::Duration::from_secs(4);
+            s.settings.animations = library::Animations::Clean;
+            s.motion.results = None;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let result = |cx: &mut VisualTestContext| cx.debug_bounds("result-0").unwrap();
+    let first = result(cx);
+    let next = cx.debug_bounds("result-1").unwrap();
+    cx.update(|w, cx| w.simulate_mouse_move(first.center(), cx));
+    advance_frame(cx, 0);
+    advance_frame(cx, 300);
+    assert_eq!(result(cx).top(), first.top() - px(6.));
+    cx.simulate_mouse_down(first.center(), Left, Default::default());
+    advance_frame(cx, 0);
+    advance_frame(cx, 300);
+    let held = result(cx);
+    assert!((held.size.width - first.size.width * 0.99).abs() <= px(1.));
+    assert!((held.center().y - first.center().y + px(2.)).abs() <= px(1.));
+    assert_eq!(cx.debug_bounds("result-1").unwrap(), next);
+    let outside = gpui::point(px(4.), px(840.));
+    cx.simulate_mouse_up(outside, Left, Default::default());
+    cx.update(|w, cx| w.simulate_mouse_move(outside, cx));
+    advance_frame(cx, 0);
+    advance_frame(cx, 320);
+    assert_eq!(result(cx), first);
+}
+
+#[gpui::test]
+fn poster_actions_animate_with_their_parent_and_keep_a_stable_hit_area(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    for (name, action, lift) in [
+        ("poster-0", "poster-action-0", 7.),
+        ("result-0", "save-result-0", 6.),
+    ] {
+        cx.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                if name == "poster-0" {
+                    sample(s, dir.path());
+                    s.go(Page::Library);
+                } else {
+                    s.go(Page::Search);
+                    search_fixture(s, cx);
+                    s.motion.results = None;
+                }
+                s.started -= std::time::Duration::from_secs(4);
+                s.settings.animations = library::Animations::Clean;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let card = cx.debug_bounds(name).unwrap();
+        let button = cx.debug_bounds(action).unwrap();
+        cx.update(|w, cx| w.simulate_mouse_move(button.center(), cx));
+        advance_frame(cx, 0);
+        advance_frame(cx, 520);
+        assert_eq!(
+            cx.debug_bounds(name).unwrap().top(),
+            card.top() - px(lift),
+            "{action} detached from {name}"
+        );
+        let target = cx.debug_bounds(action).unwrap();
+        assert_eq!(target.size, button.size);
+        let fill = cx.debug_bounds("card-action-fill").unwrap();
+        assert!((fill.size.width - target.size.width * 1.03).abs() <= px(1.));
+        cx.simulate_mouse_down(target.center(), Left, Default::default());
+        advance_frame(cx, 0);
+        advance_frame(cx, 350);
+        let pressed = cx.debug_bounds(action).unwrap();
+        let fill = cx.debug_bounds("card-action-fill").unwrap();
+        // A held Read returns to its base width. The more specific
+        // Add to library style contracts another 3% inside the card.
+        let held_scale = if name == "poster-0" { 1. } else { 0.97 };
+        assert!((fill.size.width - pressed.size.width * held_scale).abs() <= px(1.));
+        assert!(
+            (cx.debug_bounds(name).unwrap().size.width - card.size.width * 0.99).abs() <= px(1.)
+        );
+        let outside = gpui::point(px(4.), px(840.));
+        cx.simulate_mouse_up(outside, Left, Default::default());
+        cx.update(|w, cx| w.simulate_mouse_move(outside, cx));
+        advance_frame(cx, 0);
+        advance_frame(cx, 525);
+        assert_eq!(cx.debug_bounds(action).unwrap(), button);
+    }
+}
+
+#[gpui::test]
+fn an_empty_import_has_no_download_action(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            sample(s, dir.path());
+            s.db.series[0].chapters.clear();
+            s.db.add_saved("Saved", vec![], &s.settings.conversion, 2);
+            s.go(Page::Library);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("poster-0").is_some());
+    assert!(cx.debug_bounds("poster-action-0").is_none());
+    assert!(cx.debug_bounds("poster-action-1").is_some());
+}
+
+#[gpui::test]
+fn pressing_the_tallest_result_keeps_the_row_height(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let (view, cx) = app(cx);
+    for width in [1280., 1350., 1440., 1600., 1920.] {
+        cx.simulate_resize(gpui::size(px(width), px(950.)));
+        cx.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                if s.finder.results.is_empty() {
+                    search_fixture(s, cx);
+                }
+                s.started -= std::time::Duration::from_secs(4);
+                s.settings.animations = library::Animations::Clean;
+                s.motion.results = None;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let card = cx.debug_bounds("result-1").unwrap();
+        let neighbor = cx.debug_bounds("result-0").unwrap();
+        cx.update(|w, cx| w.simulate_mouse_move(card.center(), cx));
+        advance_frame(cx, 0);
+        advance_frame(cx, 520);
+        cx.simulate_mouse_down(card.center(), Left, Default::default());
+        advance_frame(cx, 0);
+        for delta in [12, 35, 50, 60, 100, 50] {
+            advance_frame(cx, delta);
+            assert_eq!(
+                cx.debug_bounds("result-0").unwrap(),
+                neighbor,
+                "result row shifted at width {width}"
+            );
+        }
+        let outside = gpui::point(px(4.), px(840.));
+        cx.simulate_mouse_up(outside, Left, Default::default());
+        cx.update(|w, cx| w.simulate_mouse_move(outside, cx));
+        advance_frame(cx, 0);
+        advance_frame(cx, 525);
+    }
+}

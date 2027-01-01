@@ -610,13 +610,19 @@ impl Point {
             .child(self.library_popup(menu, (width - 16.).min(210.), false, cx))
     }
 
-    pub fn poster_controls(&self, i: usize, width: f32, cx: &Context<Self>) -> Div {
+    pub fn poster_controls(
+        &self,
+        i: usize,
+        width: f32,
+        scale: f32,
+        motion: &card::Card,
+        cx: &Context<Self>,
+    ) -> Div {
         let b = &self.db.series[i];
         let id = b.id.clone();
         let more = id.clone();
         let checked = self.shelf.selected.contains(&id);
         let open = self.shelf.menu_open(&id);
-        let alpha = if open { 1. } else { self.card_hover(i) };
         let mut controls = div().absolute().inset_0();
         if self.queue.series_has_work(&b.id) {
             controls = controls.child(
@@ -631,33 +637,33 @@ impl Point {
                     .child(icon("download", DARK, 12.)),
             );
         }
-        let shade = if self.shelf.selecting() { 1. } else { alpha };
+        let shade = motion.shade;
         if shade > 0. {
-            controls =
-                controls.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(shade)
-                        .shadow(vec![BoxShadow {
-                            inset: true,
-                            color: rgba(0x0a0807c7).into(),
-                            offset: Default::default(),
-                            blur_radius: px(19.),
-                            spread_radius: px(16.),
-                        }]),
-                );
+            controls = controls.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_t(px(25. * scale))
+                    .opacity(shade)
+                    .shadow(vec![BoxShadow {
+                        inset: true,
+                        color: rgba(0x0a0807c7).into(),
+                        offset: Default::default(),
+                        blur_radius: px(19.),
+                        spread_radius: px(16.),
+                    }]),
+            );
         }
-        if alpha > 0. || self.shelf.selecting() {
+        if motion.check > 0. || motion.hovered() || self.shelf.selecting() {
             controls = controls.child(
                 row()
                     .id(("check", i))
                     .debug_selector(move || format!("check-{i}"))
                     .absolute()
-                    .top_2()
-                    .left_2()
-                    .opacity(if !self.shelf.selecting() { alpha } else { 1. })
-                    .size(px(32.))
+                    .top(px(8. * scale))
+                    .left(px(8. * scale))
+                    .opacity(motion.check)
+                    .size(px(32. * scale))
                     .justify_center()
                     .rounded(px(10.))
                     .border_2()
@@ -671,16 +677,16 @@ impl Point {
                     })),
             )
         }
-        if alpha > 0. || open {
+        if motion.more > 0. || motion.hovered() || open {
             controls = controls.child(
                 row()
                     .id(("more", i))
                     .debug_selector(move || format!("more-{i}"))
                     .absolute()
-                    .top_2()
-                    .right_2()
-                    .opacity(if open { 1. } else { alpha })
-                    .size(px(32.))
+                    .top(px(8. * scale))
+                    .right(px(8. * scale))
+                    .opacity(motion.more)
+                    .size(px(32. * scale))
                     .justify_center()
                     .rounded_full()
                     .bg(rgba(if open { 0x161210ff } else { 0x161210cc }))

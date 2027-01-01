@@ -61,6 +61,53 @@ pub(super) fn ease(t: f32, control: [f32; 4]) -> f32 {
     }
     cubic(lo, y1, y2)
 }
+pub(super) fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+pub(super) struct Transition<T> {
+    from: T,
+    to: T,
+    start: Instant,
+}
+impl<T: Copy + PartialEq> Transition<T> {
+    pub fn still(value: T, now: Instant) -> Self {
+        Self {
+            from: value,
+            to: value,
+            start: now,
+        }
+    }
+
+    pub fn sample(
+        &mut self,
+        target: T,
+        now: Instant,
+        seconds: f32,
+        curve: [f32; 4],
+        mix: fn(T, T, f32) -> T,
+    ) -> T {
+        if self.from == self.to && self.to == target {
+            return target;
+        }
+        let t = now.duration_since(self.start).as_secs_f32() / seconds;
+        let current = if t >= 1. || self.from == self.to {
+            self.from = self.to;
+            self.to
+        } else {
+            mix(self.from, self.to, ease(t, curve))
+        };
+        if self.to != target {
+            *self = Self {
+                from: current,
+                to: target,
+                start: now,
+            };
+        }
+        current
+    }
+}
+
 /// Animate a scalar for the lifetime of the enclosing GPUI element. A new
 /// target starts at the current presentation value, including mid-gesture.
 /// No task, timer, or retained entry is required when the control disappears.
@@ -72,33 +119,12 @@ pub fn animate_value(
     window: &mut Window,
     cx: &App,
 ) -> f32 {
-    struct Track {
-        from: f32,
-        to: f32,
-        start: Instant,
-    }
     let now = cx.background_executor().now();
     window.with_global_id(key.into(), |id, window| {
-        window.with_element_state(id, |old: Option<Track>, window| {
-            let mut state = old.unwrap_or(Track {
-                from: target,
-                to: target,
-                start: now,
-            });
-            let t = now.duration_since(state.start).as_secs_f32() / seconds;
-            let value = if t >= 1. || state.from == state.to {
-                state.to
-            } else {
-                state.from + (state.to - state.from) * ease(t, curve)
-            };
-            if target != state.to {
-                state = Track {
-                    from: value,
-                    to: target,
-                    start: now,
-                };
-            }
-            if state.from != state.to && now.duration_since(state.start).as_secs_f32() < seconds {
+        window.with_element_state(id, |old: Option<Transition<f32>>, window| {
+            let mut state = old.unwrap_or_else(|| Transition::still(target, now));
+            let value = state.sample(target, now, seconds, curve, lerp);
+            if state.from != state.to {
                 window.request_animation_frame();
             }
             (value, state)

@@ -9,6 +9,7 @@ mod chapter_rules;
 #[path="../../desktop/src/logic/busy.rs"]
 mod busy_rules;
 mod button;
+mod card;
 mod catalog_search;
 mod finder;
 mod lifecycle;

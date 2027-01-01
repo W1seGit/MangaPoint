@@ -33,11 +33,16 @@ impl Point {
             uniform_list(
                 "books",
                 indices.len().div_ceil(cols),
-                cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                cx.processor(move |s, range: std::ops::Range<usize>, window, cx| {
                     let files = service::files(&service::paths(), &s.settings);
                     range
                         .map(|line| {
-                            let mut cards = row().gap(px(22.)).pt(px(8.)).pb(px(18.)).px(px(12.));
+                            let mut cards = row()
+                                .items_stretch()
+                                .gap(px(22.))
+                                .pt(px(8.))
+                                .pb(px(18.))
+                                .px(px(12.));
                             for (column, &i) in indices
                                 [line * cols..((line + 1) * cols).min(indices.len())]
                                 .iter()
@@ -47,9 +52,11 @@ impl Point {
                                     continue;
                                 }
                                 let slot = line * cols + column;
-                                let pose = s.shelf.pose(i, slot, cols);
-                                let card = s.book_card(i, width, pose.scale, &files, cx);
-                                let card = s.card_motion(i, slot, card, cx);
+                                let motion = s.card(i, slot, window, cx);
+                                let mut pose = s.shelf.pose(i, slot, cols);
+                                pose.scale *= motion.scale;
+                                let card = s.book_card(i, width, pose.scale, &motion, &files, cx);
+                                let card = motion.apply(card);
                                 if pose.scale == 1. && pose.x == 0. && pose.y == 0. && !pose.leaving
                                 {
                                     cards = cards.child(card);
@@ -113,6 +120,7 @@ impl Point {
         i: usize,
         width: f32,
         scale: f32,
+        motion: &card::Card,
         files: &library::LibraryFiles,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -129,13 +137,6 @@ impl Point {
         let open = id.clone();
         let height = width * 337. / 238.;
         let selected = self.shelf.selected.contains(&id);
-        let zoom = if self.shelf.menu_open(&id)
-            && self.settings.animations == library::Animations::Clean
-        {
-            1.04
-        } else {
-            self.cover_zoom(i)
-        };
         let counter = |icon: &'static [u8], value: String, light: bool| {
             let (bg, fg) = if light { (INK, THIRD) } else { (SUB, INK) };
             row()
@@ -208,18 +209,14 @@ impl Point {
                     .relative()
                     .h(px(height))
                     .overflow_hidden()
+                    .rounded_t(px(25. * scale))
                     .bg(rgb(SUB))
-                    .child(
-                        illustrations::cover(files.cover_path(&id))
-                            .absolute()
-                            .left(px(width * (1. - zoom) / 2.))
-                            .top(px(height * (1. - zoom) / 2.))
-                            .w(px(width * zoom))
-                            .h(px(height * zoom))
-                            .object_fit(ObjectFit::Cover)
-                            .rounded_t(px(25. * scale)),
-                    )
-                    .child(self.poster_controls(i, width, cx))
+                    .child(card::Cover {
+                        path: files.cover_path(&id),
+                        zoom: motion.zoom,
+                        radius: 25. * scale,
+                    })
+                    .child(self.poster_controls(i, width, scale, motion, cx))
                     .when_some(
                         resume.as_ref().and_then(|r| r.fraction),
                         |cover, fraction| {
@@ -252,30 +249,32 @@ impl Point {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(b.title.clone()),
                     )
-                    .child(
-                        button(cx, action, true, move |s, cx| {
-                            cx.stop_propagation();
-                            if s.shelf.selecting() {
-                                s.shelf.toggle(&open);
-                            } else if let Some(choice) = &resume {
-                                s.send(
-                                    Command::Read(open.clone(), choice.chapter.clone()),
-                                    "Opening…",
-                                )
-                            } else {
-                                s.open_download_plan(vec![open.clone()])
-                            }
-                        })
-                        .occlude()
-                        .debug_selector(move || format!("poster-action-{i}"))
-                        .font_weight(FontWeight::MEDIUM)
-                        .h(px(38. * scale))
-                        .px_1()
-                        .truncate()
-                        .whitespace_nowrap()
-                        .text_size(px(17. * scale))
-                        .text_color(rgb(THIRD)),
-                    ),
+                    .when(resume.is_some() || !b.is_imported(), |info| {
+                        info.child(
+                            button_base(cx, "poster-action", true, move |s, cx| {
+                                cx.stop_propagation();
+                                if s.shelf.selecting() {
+                                    s.shelf.toggle(&open);
+                                } else if let Some(choice) = &resume {
+                                    s.send(
+                                        Command::Read(open.clone(), choice.chapter.clone()),
+                                        "Opening…",
+                                    )
+                                } else {
+                                    s.open_download_plan(vec![open.clone()])
+                                }
+                            })
+                            .effect(button::Effect::Poster)
+                            .debug_selector(move || format!("poster-action-{i}"))
+                            .font_weight(FontWeight::MEDIUM)
+                            .h(px(38. * scale))
+                            .px_1()
+                            .whitespace_nowrap()
+                            .text_size(px(17. * scale))
+                            .text_color(rgb(THIRD))
+                            .child(div().min_w_0().truncate().child(action)),
+                        )
+                    }),
             )
             .on_click(cx.listener(move |s, _, _, cx| {
                 if s.shelf.selecting() {
