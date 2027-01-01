@@ -593,8 +593,10 @@ impl Point {
             ));
         } else if have > 0 {
             actions = actions.child(labelled(
-                button_base(cx, "export-picked", true, |s, _| s.export_chapters())
-                    .debug_selector(|| "export-picked".into()),
+                button_base(cx, "export-picked", true, |s, _| {
+                    s.export_only(s.book.clone())
+                })
+                .debug_selector(|| "export-picked".into()),
                 "file-down",
                 DARK,
                 "Export them".into(),
@@ -729,27 +731,6 @@ impl Point {
             self.title
         ));
         self.start_next()
-    }
-    fn export_chapters(&mut self) {
-        let keys = self
-            .picked
-            .iter()
-            .filter_map(|i| self.saved_chapter(*i))
-            .map(|c| c.key.clone())
-            .collect::<BTreeSet<_>>();
-        self.export_only(self.book.clone());
-        if !keys.is_empty() {
-            self.set_export_keys(keys);
-            self.first_preview();
-            self.ui.chapter = self
-                .export_book()
-                .and_then(|b| {
-                    b.chapters
-                        .iter()
-                        .position(|c| self.export_keys.contains(&c.key))
-                })
-                .unwrap_or(0);
-        }
     }
     fn table_tools(&self, cx: &Context<Self>) -> Div {
         let b = self.db.find(&self.book);

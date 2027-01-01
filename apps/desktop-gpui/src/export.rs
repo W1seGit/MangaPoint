@@ -198,17 +198,14 @@ impl Point {
         if keys.is_empty() {
             keys.extend(book.chapters.iter().map(|c| c.key.clone()))
         }
-        let chapter = book
-            .chapters
-            .iter()
-            .position(|c| keys.contains(&c.key))
-            .unwrap_or(0);
         Some(Item {
             totals: Default::default(),
             id,
             keys,
             enabled: true,
-            chapter,
+            // The first preview is independent of the checks for chapters
+            // that were already exported. Subsequent visits restore it.
+            chapter: 0,
             page: 0,
         })
     }

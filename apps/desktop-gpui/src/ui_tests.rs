@@ -2037,8 +2037,10 @@ fn series_sort_range_filter_and_export(cx: &mut TestAppContext) {
         assert_eq!(s.page, Page::Export);
         assert_eq!(
             s.export_keys,
-            std::collections::BTreeSet::from(["chapter-1".into()])
-        )
+            std::collections::BTreeSet::from(["chapter-1".into(), "chapter-2".into()]),
+            "the series action opens the standard export plan, independently of the download selection",
+        );
+        assert_eq!(s.ui.chapter, 0);
     });
 }
 
@@ -2887,6 +2889,10 @@ fn multi_series_selection_survives_panel_switches(cx: &mut TestAppContext) {
             assert_eq!(s.book, "One");
             assert_eq!(s.export_keys.len(), 1);
             assert!(s.export_keys.contains("c2"));
+            assert_eq!(
+                s.ui.chapter, 0,
+                "the preview starts on the first chapter even if already exported"
+            );
             let batch = s.export_batch(cx).unwrap();
             assert_eq!(batch.books.len(), 2);
             assert!(

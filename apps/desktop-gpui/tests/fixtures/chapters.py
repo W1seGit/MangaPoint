@@ -114,3 +114,19 @@ def exercise(profile, click, type_keys, capture, check, pixels):
         files = profile / "offline" / book["id"] / chapter["key"]
         if sum(f.stat().st_size for f in files.glob("*.img")) != chapter["bytes"]:
             raise RuntimeError("Chapter file sizes changed while testing source replies")
+
+    # The bottom action opens the same export plan as the series toolbar.
+    # Select just chapter 2, but verify both the inclusion defaults and
+    # the preview position when entering the editor for the first time.
+    back()
+    visit("restored")
+    click(1107, 373)
+    type_keys("2", "-k", "Return")
+    snap("one-download")
+    check([(192, 851, "aa8d7e")])
+    click(200, 862)
+    snap("opening-export", 1.45)
+    for y in (96, 129):
+        if pixels(1113, y, 15, 15).count(bytes.fromhex("aa8d7e")) < 95:
+            raise RuntimeError(f"{profile.name} omitted a chapter from the export plan")
+    check([(1300, 113, "45362e"), (1148, 128, "161210")])
