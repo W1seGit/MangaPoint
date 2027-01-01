@@ -160,9 +160,17 @@ impl Point {
                 Some(
                     line()
                         .id(("imported-row", idx))
+                        .relative()
+                        .when(self.series.cursor == Some(idx), |r| {
+                            r.child(grid::keyboard_outline())
+                        })
                         .h(px(42.))
                         .border_b_1()
-                        .border_color(rgb(THIRD))
+                        .border_color(rgb(if self.series.cursor == Some(idx) {
+                            INK
+                        } else {
+                            THIRD
+                        }))
                         .hover(|r| r.bg(rgb(BG)))
                         .child(input(number, true, idx, window, cx))
                         .child(input(name, false, idx, window, cx))

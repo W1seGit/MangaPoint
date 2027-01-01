@@ -5712,3 +5712,122 @@ fn keyboard_search_obeys_unsaved_reader_changes(cx: &mut TestAppContext) {
         assert!(!s.settings.device_profile().color);
     });
 }
+
+#[gpui::test]
+fn keyboard_chapter_cursor_follows_sorted_rows_and_respects_text_fields(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            online_series(s, cx);
+            s.picked.clear();
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let picked = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).picked.iter().copied().collect::<Vec<_>>())
+    };
+    press_keys(cx, "down down space");
+    assert_eq!(picked(cx), [3]);
+    assert_eq!(
+        cx.debug_bounds("chapter-cursor").unwrap().center().y,
+        cx.debug_bounds("chapter-row-3").unwrap().center().y
+    );
+    press_keys(cx, "end down space home space");
+    assert_eq!(picked(cx), [0, 3, 4]);
+    click(cx, "chapter-filter");
+    press_keys(cx, "down end space");
+    assert_eq!(picked(cx), [0, 3, 4]);
+    press_keys(cx, "escape");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Chapters);
+    assert_eq!(picked(cx), [0, 3, 4]);
+    press_keys(cx, "escape");
+    assert_eq!(cx.update(|_, cx| view.read(cx).page), Page::Search);
+}
+
+#[gpui::test]
+fn keyboard_chapter_cursor_reaches_the_virtual_ends_without_selecting_on_move(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let data = planner_listing(1000);
+            s.start_series("Large".into(), data.sources, Page::Chapters);
+            s.chapters = data.requests;
+            s.series.merged = data.merged;
+            s.sort_chapters(cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chapter-row-0").is_none());
+    for (key, selector) in [
+        ("up", "chapter-row-0"),
+        ("home", "chapter-row-999"),
+        ("end", "chapter-row-0"),
+        ("up", "chapter-row-1"),
+    ] {
+        press_keys(cx, key);
+        let marker = cx.debug_bounds("chapter-cursor").unwrap();
+        let row = cx.debug_bounds(selector).unwrap();
+        let table = cx.debug_bounds("chapter-table").unwrap();
+        assert_eq!(marker.center().y, row.center().y);
+        assert!(marker.top() >= cx.debug_bounds("chapter-head").unwrap().bottom());
+        assert!(marker.bottom() <= table.bottom());
+        assert!(cx.update(|_, cx| view.read(cx).picked.is_empty()));
+    }
+}
+
+#[gpui::test]
+fn keyboard_download_plan_skips_locked_rows_and_visits_only_open_series(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            online_series(s, cx);
+            s.tx = tx;
+            let other = s.db.add_saved("Other", vec![], &s.settings.conversion, 1);
+            s.go(Page::Library);
+            s.open_download_plan(vec![s.book.clone(), other]);
+            let (super::Command::PlanChapters(generation, ids), _) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            for id in ids {
+                s.handle(
+                    super::Event::PlanChapters(generation, id, Ok(planner_listing(5))),
+                    cx,
+                );
+            }
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    press_keys(cx, "down");
+    assert!(cx.debug_bounds("chapter-cursor").is_none());
+    click(cx, "plan-toggle-0");
+    press_keys(cx, "home space");
+    let picked = |cx: &mut VisualTestContext, i| {
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            s.planner
+                .grid(i, s)
+                .unwrap()
+                .picked
+                .iter()
+                .copied()
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(picked(cx, 0), [1, 2]);
+    press_keys(cx, "end space");
+    assert_eq!(picked(cx, 0), [2]);
+    click(cx, "plan-toggle-1");
+    press_keys(cx, "down space");
+    assert_eq!(picked(cx, 1), [4]);
+    press_keys(cx, "up space");
+    assert_eq!(picked(cx, 0), [1, 2]);
+}

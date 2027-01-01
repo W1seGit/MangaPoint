@@ -95,6 +95,7 @@ impl Point {
             .rounded(px(25.))
             .bg(rgb(SUB));
         let host = div()
+            .key_context("Modal")
             .absolute()
             .inset_0()
             .occlude()

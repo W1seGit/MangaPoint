@@ -452,6 +452,12 @@ impl Point {
                     }
                     return;
                 }
+                if s.table_key(&e.keystroke, window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if s.page == Planner && e.keystroke.key == "escape" {
                     if s.download_prompt.take().is_none() {
                         s.go(Library);

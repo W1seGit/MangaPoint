@@ -87,7 +87,7 @@ The runner uses `swaymsg` on the private compositor socket to give both apps the
 
 Use `--dock` to compare both apps at 100% and 150% display scale. It captures all five buttons at rest, on hover and after selection, holds Library down to check the pressed state, then measures the icon movement, selected circles, label bounds and letter coverage. All input stays on the private compositor.
 
-Use `--keyboard` to search by typing after launch, open and close Filters, traverse the dock with Shift+Tab, open Library with Space and return with `/`. It checks the visible focus outlines and verifies that Ctrl+K selects the existing query before typing a replacement.
+Use `--keyboard` to search by typing after launch, open and close Filters, traverse the dock with Shift+Tab, open Library with Space and return with `/`. It checks the visible focus outlines and verifies that Ctrl+K selects the existing query before typing a replacement. In a series it measures the chapter outlines after moving between the first and last rows and checks Space selection and Escape navigation.
 
 Use `--filters` to scroll the filters before searching, narrow and clear the results, dismiss the source panel over a poster, then change and save the enabled sources. The fixture checks the query and the source IDs it receives, including a rerun while the search box holds an unsubmitted draft.
 

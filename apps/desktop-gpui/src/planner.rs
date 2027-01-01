@@ -14,6 +14,7 @@ pub struct DownloadPlan {
     generation: u64,
     cancel: Option<CancelFlag>,
     entries: Vec<Entry>,
+    cursor: Option<(usize, usize)>,
     outer: Option<(f32, ListState)>,
 }
 
@@ -119,6 +120,7 @@ impl DownloadPlan {
             cancel.cancel();
         }
         self.entries.clear();
+        self.cursor = None;
         self.outer = None;
     }
 
@@ -134,6 +136,7 @@ impl DownloadPlan {
         Some(ChapterGrid {
             app,
             slot: Some(slot),
+            cursor: self.cursor.filter(|(i, _)| *i == slot).map(|(_, row)| row),
             book: &entry.id,
             shown: &entry.shown,
             picked: &entry.picked,
@@ -145,6 +148,69 @@ impl DownloadPlan {
             chapter_sources: &data.sources,
             scroll: &entry.scroll,
         })
+    }
+
+    fn clear_cursor(&mut self, slot: usize) {
+        if self.cursor.is_some_and(|(i, _)| i == slot) {
+            self.cursor = None;
+        }
+    }
+
+    /// The planner is one keyboard sequence across the expanded tables.
+    /// Scan from the current location, skipping locked or collapsed rows
+    /// without flattening the tables into a second list.
+    pub fn table_key(&mut self, key: &str) -> bool {
+        if key == "space" {
+            let Some((slot, row)) = self.cursor else {
+                return false;
+            };
+            let Some(&index) = self.entries.get(slot).and_then(|e| e.shown.get(row)) else {
+                return false;
+            };
+            self.toggle(slot, index);
+            return true;
+        }
+        let backwards = matches!(key, "up" | "end");
+        let cursor = self.cursor.filter(|_| !matches!(key, "home" | "end"));
+        let mut slot = cursor.map_or_else(
+            || {
+                if backwards {
+                    self.entries.len().saturating_sub(1)
+                } else {
+                    0
+                }
+            },
+            |(slot, _)| slot,
+        );
+        while let Some(entry) = self.entries.get(slot) {
+            if entry.open {
+                let from = cursor.filter(|(i, _)| *i == slot).map(|(_, row)| row);
+                let available = |&row: &usize| !entry.locked[entry.shown[row]];
+                let n = entry.shown.len();
+                let row = if backwards {
+                    (0..from.unwrap_or(n).min(n)).rev().find(available)
+                } else {
+                    (from.map_or(0, |row| row + 1)..n).find(available)
+                };
+                if let Some(row) = row {
+                    self.cursor = Some((slot, row));
+                    if let Some((_, outer)) = &self.outer {
+                        outer.scroll_to_reveal_item(slot + 1);
+                    }
+                    entry.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                    return true;
+                }
+            }
+            if backwards {
+                let Some(prev) = slot.checked_sub(1) else {
+                    break;
+                };
+                slot = prev;
+            } else {
+                slot += 1;
+            }
+        }
+        self.cursor.is_some()
     }
 
     pub fn toggle(&mut self, slot: usize, i: usize) {
@@ -169,6 +235,7 @@ impl DownloadPlan {
     }
 
     pub fn sort(&mut self, slot: usize, order: (SortKey, bool), cx: &App) {
+        self.clear_cursor(slot);
         if let Some(entry) = self.entries.get_mut(slot) {
             entry.sort = order;
             if let Some(fields) = &entry.fields {
@@ -306,6 +373,7 @@ impl Point {
                     && let Some(entry) = s.planner.entries.get_mut(slot)
                 {
                     entry.project(&input.read(cx).value());
+                    s.planner.clear_cursor(slot);
                     cx.notify()
                 }
             })
@@ -487,6 +555,7 @@ impl Point {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             let entry = &mut s.planner.entries[slot];
                             entry.open = !entry.open;
+                            s.planner.clear_cursor(slot);
                             cx.notify();
                         })),
                 )

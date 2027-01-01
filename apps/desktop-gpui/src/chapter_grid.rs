@@ -5,6 +5,7 @@ use super::*;
 pub struct ChapterGrid<'a> {
     pub app: &'a Point,
     pub slot: Option<usize>,
+    pub cursor: Option<usize>,
     pub book: &'a str,
     pub shown: &'a [usize],
     pub picked: &'a BTreeSet<usize>,
@@ -15,6 +16,12 @@ pub struct ChapterGrid<'a> {
     pub chapters: &'a [ChapterRequest],
     pub chapter_sources: &'a [library::SavedSource],
     pub scroll: &'a UniformListScrollHandle,
+}
+
+fn tabular_numbers() -> FontFeatures {
+    static FEATURES: std::sync::LazyLock<FontFeatures> =
+        std::sync::LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+    FEATURES.clone()
 }
 
 fn selector(slot: Option<usize>, name: impl Into<String>) -> String {
@@ -30,6 +37,7 @@ impl Point {
         ChapterGrid {
             app: self,
             slot: None,
+            cursor: self.series.cursor,
             book: &self.book,
             shown: &self.series.shown,
             picked: &self.picked,
@@ -41,6 +49,97 @@ impl Point {
             chapter_sources: &self.chapter_sources,
             scroll: &self.series.scroll,
         }
+    }
+}
+
+pub(super) fn keyboard_outline() -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .bottom(px(-1.))
+        .border_2()
+        .border_color(rgb(INK))
+        .debug_selector(|| "chapter-cursor".into())
+}
+
+impl Point {
+    /// Navigate the projected order, including rows beyond the virtual
+    /// viewport. An input owns its editing keys until it is blurred.
+    pub fn table_key(
+        &mut self,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(self.page, Chapters | Book | Planner)
+            || !matches!(
+                key.key.as_str(),
+                "down" | "up" | "home" | "end" | "space" | "escape"
+            )
+            || self.download_prompt.is_some()
+            || self.series.picker.is_some()
+            || !self.series.delete.is_empty()
+            || self.series.local.editor.is_some()
+            || key.modifiers.control
+            || key.modifiers.platform
+            || key.modifiers.alt
+        {
+            return false;
+        }
+        let contexts = window.context_stack();
+        if contexts.iter().any(|v| v.contains("Modal")) {
+            return false;
+        }
+        if contexts.iter().any(|v| v.contains("Input")) {
+            if key.key == "escape" {
+                window.focus(&self.page_focus, cx);
+                return true;
+            }
+            return false;
+        }
+        if key.key == "escape" {
+            return false;
+        }
+        if self.page == Planner {
+            return self.planner.table_key(&key.key);
+        }
+        let local = self.db.find(&self.book).filter(|b| b.is_imported());
+        let count = local.map_or(self.series.shown.len(), |b| b.chapters.len());
+        if count == 0 {
+            return false;
+        }
+        let last = count - 1;
+        let current = self.series.cursor.filter(|&row| row < count);
+        let row = match key.key.as_str() {
+            "home" => 0,
+            "end" => last,
+            "down" => current.map_or(0, |i| (i + 1).min(last)),
+            "up" => current.map_or(last, |i| i.saturating_sub(1)),
+            "space"
+                if let Some(row) = current
+                    && local.is_none() =>
+            {
+                self.toggle_chapter(row, false);
+                return true;
+            }
+            _ => return false,
+        };
+        self.series.cursor = Some(row);
+        self.series
+            .scroll
+            .scroll_to_item(row, ScrollStrategy::Nearest);
+        // A wrapped description or small window can put the table itself
+        // beneath the fixed action bar. Reveal the table before its row.
+        let offset = self.series.outer.offset();
+        let top = px(self.series.table_top) + offset.y;
+        let limit = window.viewport_size().height - px(96. + 222.);
+        if top > limit || top < px(0.) {
+            self.series.outer.set_offset(point(
+                offset.x,
+                offset.y + top.clamp(px(0.), limit.max(px(0.))) - top,
+            ));
+        }
+        true
     }
 }
 
@@ -98,7 +197,7 @@ impl ChapterGrid<'_> {
         if compact {
             145.
         } else if self.slot.is_some() || self.saved.is_empty() {
-            135.
+            130.
         } else if self
             .app
             .db
@@ -134,8 +233,8 @@ impl ChapterGrid<'_> {
                     .id("check-all")
                     .debug_selector(move || selector(slot, "check-all"))
                     .cursor_pointer()
-                    .w(px(43.))
-                    .pl(px(3.))
+                    .w(px(44.))
+                    .pl(px(2.))
                     .child(checkbox(all))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if let Some(slot) = slot {
@@ -158,7 +257,7 @@ impl ChapterGrid<'_> {
             ("Status", None, self.status_width(compact)),
             ("Size", None, 90.),
             ("Sources", Some(SortKey::Sources), 210.),
-            ("Updated", Some(SortKey::Date), 88.),
+            ("Updated", Some(SortKey::Date), 94.),
         ] {
             if compact && matches!(name, "Sources" | "Size") {
                 continue;
@@ -187,6 +286,7 @@ impl ChapterGrid<'_> {
                 cell = cell
                     .debug_selector(move || selector(slot, format!("sort-{name}")))
                     .cursor_pointer()
+                    .hover(|r| r.text_color(rgb(INK)))
                     .child(icon(
                         glyph,
                         if current.0 == key { INK } else { 0x817f7f },
@@ -367,26 +467,35 @@ impl ChapterGrid<'_> {
         let name = c.name.clone();
         row()
             .id(("chapter-row", i))
+            .relative()
+            .when(self.cursor == Some(row_index) && !locked, |v| {
+                v.child(keyboard_outline())
+            })
             .w_full()
             .debug_selector(move || selector(slot, format!("chapter-row-{i}")))
             .h(px(42.))
             .px_3()
             .gap_0()
-            .when(!locked, |el| el.cursor_pointer())
+            .when(!locked, |el| el.cursor_pointer().hover(|r| r.bg(rgb(SUB))))
+            .when(locked, |el| el.opacity(0.6))
             .border_b_1()
-            .border_color(rgb(THIRD))
+            .border_color(rgb(if !locked && self.cursor == Some(row_index) {
+                INK
+            } else {
+                THIRD
+            }))
             .when(checked, |r| r.bg(rgb(SUB)))
-            .hover(|r| r.bg(rgb(SUB)))
             .child(
                 div()
-                    .w(px(43.))
-                    .pl(px(3.))
+                    .w(px(44.))
+                    .pl(px(2.))
                     .flex_none()
                     .child(checkbox(checked).when(locked, |c| c.opacity(0.45))),
             )
             .child(
                 div()
                     .w(px(84.))
+                    .font_features(tabular_numbers())
                     .flex_none()
                     .truncate()
                     .child(c.number.map(format_number).unwrap_or_else(|| "–".into())),
@@ -408,6 +517,7 @@ impl ChapterGrid<'_> {
                 r.child(
                     div()
                         .w(px(90.))
+                        .font_features(tabular_numbers())
                         .text_color(rgb(0x817f7f))
                         .pr(px(24.))
                         .text_right()
@@ -418,7 +528,8 @@ impl ChapterGrid<'_> {
             })
             .child(
                 div()
-                    .w(px(88.))
+                    .w(px(94.))
+                    .font_features(tabular_numbers())
                     .flex_none()
                     .whitespace_nowrap()
                     .child(format_date(latest_upload(c))),

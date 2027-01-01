@@ -123,7 +123,7 @@ def check_option(env, x, y, rows, selected_row):
         raise RuntimeError(f"Expected row {selected_row + 1} at {x},{y}, highlighted pixels {counts}")
 
 
-def keyboard_walk(profile, type_keys, capture, env):
+def keyboard_walk(profile, click, type_keys, capture, env):
     """Use a real key-down and key-up for every activation, including Space."""
     trace = profile / "server-data/fixture-searches"
     trace.touch()
@@ -182,6 +182,31 @@ def keyboard_walk(profile, type_keys, capture, env):
     type_keys("-k", "Return")
     snap("results", 2)
     require_query()
+
+    # Open a real series. The marked row must move and scroll independently
+    # of the ticks. Inspect both long edges away from the text and checkbox.
+    click(140, 305)
+    snap("table", 2)
+    for key, label, y, checked in [
+        ("Down", "first", 437, False),
+        ("Down", "second", 479, False),
+        ("space", "picked", 479, True),
+        ("End", "last", 714, False),
+        ("space", "picked-last", 714, True),
+        ("Up", "previous", 672, False),
+    ]:
+        type_keys("-k", key)
+        snap(label)
+        for edge in (y, y + 40):
+            block = pixels_in(env, 360, edge - 2, 280, 6)
+            if block.count(bytes.fromhex("aa8d7e")) < 500:
+                raise RuntimeError(f"{profile.name} missing chapter outline at {edge} after {key}")
+        check_colors(env, [(480, y + 18, "3b2f2a" if checked else "161210")])
+    type_keys("-k", "Home")
+    snap("home")
+    type_keys("-k", "Escape")
+    snap("back-to-results", 1.25)
+    check_colors(env, [(150, 302, "793f59")])
 
 
 def filter_walk(profile, click, type_keys, capture, env):
@@ -1328,7 +1353,7 @@ def compare(binary, runtime, output, env, catalog=False, scenario=None, scale=1)
                         raise RuntimeError("Text weight or placement differs from the original")
                 reference_coverage = coverage
             elif keyboard:
-                keyboard_walk(profile, type_keys, capture, isolated)
+                keyboard_walk(profile, click, type_keys, capture, isolated)
             elif filters:
                 filter_walk(profile, click, type_keys, capture, isolated)
             elif review:

@@ -54,9 +54,11 @@ pub struct Table {
     reset: bool,
     expanded: bool,
     anchor: Option<usize>,
+    cursor: Option<usize>,
 }
 impl Table {
     pub fn dismiss(&mut self) {
+        self.cursor = None;
         self.picker = None;
         self.delete.clear();
     }
@@ -94,6 +96,7 @@ impl Table {
             reset: true,
             expanded: false,
             anchor: None,
+            cursor: None,
         }
     }
 }
@@ -195,6 +198,7 @@ impl Point {
         );
         table.scroll.scroll_to_item(0, ScrollStrategy::Top);
         table.anchor = None;
+        table.cursor = None;
     }
     pub fn sync_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.series.reset) {
@@ -208,11 +212,7 @@ impl Point {
         if self.series.picker.is_some() || !self.series.delete.is_empty() {
             self.series.dismiss()
         } else if !self.dismiss_details(cx) {
-            if self.picked.is_empty() {
-                self.go(self.series.origin)
-            } else {
-                self.picked.clear()
-            }
+            self.go(self.series.origin);
         }
     }
     pub fn select_range(&mut self, cx: &App) {
