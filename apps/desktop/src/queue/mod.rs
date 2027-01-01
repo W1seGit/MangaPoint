@@ -7,6 +7,7 @@
 //! actually downloading is in `ui/work.rs`.
 
 mod batch;
+pub mod downloads;
 mod saved;
 #[cfg(test)]
 mod tests;
@@ -351,26 +352,34 @@ impl DownloadQueue {
     /// What the chapter list of one series needs of the queue, with none of the
     /// progress inside it, so the list is not drawn again for every page.
     pub fn view_of(&self, series_id: &str) -> SeriesQueueView {
-        let mut states = std::collections::HashMap::new();
+        // Scan each plan once. Calling chapter_state for every key would
+        // repeatedly walk the full batch on every progress notification.
+        let mut view = SeriesQueueView::default();
         for batch in self.batches.iter().filter(|b| b.series_id == series_id) {
-            for key in &batch.plan {
-                if !states.contains_key(key) {
-                    if let Some(state) = self.chapter_state(series_id, key) {
-                        states.insert(key.clone(), state);
-                    }
+            if batch.status.is_active() {
+                view.working = true;
+                view.states.reserve(batch.plan.len());
+                // Newer active work overrides earlier states. Within a batch
+                // use the first occurrence of a key, as chapter_state does.
+                for (index, key) in batch.plan.iter().enumerate().rev() {
+                    let state = match batch.progress.active.get(&index) {
+                        Some(a) if batch.status == BatchStatus::Running => QueuedChapter::Downloading {
+                            pages_done: a.pages_done,
+                            pages_total: a.pages_total,
+                        },
+                        _ => QueuedChapter::Waiting,
+                    };
+                    view.states.insert(key.clone(), state);
+                }
+            } else if !batch.failed.is_empty() {
+                view.retry_ids.push(batch.id);
+                let failed: std::collections::HashSet<_> = batch.failed.iter().collect();
+                for key in batch.plan.iter().filter(|key| failed.contains(key)) {
+                    view.states.entry(key.clone()).or_insert(QueuedChapter::Failed);
                 }
             }
         }
-        SeriesQueueView {
-            working: self.series_has_work(series_id),
-            retry_ids: self
-                .batches
-                .iter()
-                .filter(|b| b.series_id == series_id && !b.status.is_active() && !b.failed.is_empty())
-                .map(|b| b.id)
-                .collect(),
-            states,
-        }
+        view
     }
 
     /// Where a chapter of a series stands in the queue, if it is in it.

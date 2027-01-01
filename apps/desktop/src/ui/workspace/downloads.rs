@@ -2,13 +2,13 @@
 //! whole queue, for every series, is on the Downloads page.
 
 use crate::logic::{self, plural, ChapterStatus};
-use crate::queue::{BatchStatus, QueuedChapter};
+use crate::queue::downloads::SeriesDownloads;
+use crate::queue::QueuedChapter;
 use crate::state::{AppState, Modal, ModalAction, Page};
 use crate::ui::widgets::{Chip, EmptyState, Icon, ProgressBar};
 use crate::ui::work::{open_export, retry_batch, start_import};
 use dioxus::prelude::*;
 use library::PageQuality;
-use std::collections::HashSet;
 
 /// The chapters of an imported series: the list of what is saved, which can be
 /// edited, with a button to import more pages into the series.
@@ -33,15 +33,6 @@ pub fn ImportedChapters() -> Element {
     }
 }
 
-/// A chapter shown in the table: saved already, or on its way, or failed.
-struct Row {
-    key: String,
-    number: Option<f64>,
-    name: String,
-    pages: Option<usize>,
-    bytes: Option<u64>,
-}
-
 #[component]
 pub fn DownloadsTab() -> Element {
     let state = use_context::<AppState>();
@@ -50,92 +41,18 @@ pub fn DownloadsTab() -> Element {
     };
     let queue = state.queue.read();
 
-    // Saved chapters, then the others that are in the queue for this series.
-    let mut rows: Vec<Row> = state
-        .library
-        .read()
-        .find(&ws.series_id)
-        .map(|s| {
-            s.chapters
-                .iter()
-                .map(|c| Row {
-                    key: c.key.clone(),
-                    number: c.number,
-                    name: c.name.clone(),
-                    pages: Some(c.pages),
-                    bytes: Some(c.bytes),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let saved_keys: HashSet<String> = rows.iter().map(|r| r.key.clone()).collect();
-    let saved_count = rows.len();
-    let saved_bytes: u64 = rows.iter().filter_map(|r| r.bytes).sum();
-    let mut seen = saved_keys.clone();
-    for batch in queue.batches.iter().filter(|b| b.series_id == ws.series_id) {
-        for (request, key) in batch.requests.iter().zip(batch.plan.iter()) {
-            if seen.insert(key.clone()) && queue.chapter_state(&ws.series_id, key).is_some() {
-                rows.push(Row {
-                    key: key.clone(),
-                    number: request.number,
-                    name: request.name.clone(),
-                    pages: None,
-                    bytes: None,
-                });
-            }
-        }
-    }
-    rows.sort_by(|a, b| {
-        a.number
-            .unwrap_or(f64::MAX)
-            .total_cmp(&b.number.unwrap_or(f64::MAX))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-
-    let working = queue.series_has_work(&ws.series_id);
-    let on_the_way = rows
-        .iter()
-        .filter(|r| {
-            !saved_keys.contains(&r.key)
-                && matches!(
-                    queue.chapter_state(&ws.series_id, &r.key),
-                    Some(QueuedChapter::Waiting | QueuedChapter::Downloading { .. })
-                )
-        })
-        .count();
-    let failed_count = rows
-        .iter()
-        .filter(|r| {
-            !saved_keys.contains(&r.key)
-                && queue.chapter_state(&ws.series_id, &r.key) == Some(QueuedChapter::Failed)
-        })
-        .count();
-    let running_here = queue
-        .running()
-        .filter(|b| b.series_id == ws.series_id)
-        .cloned();
-    // The finished batches of this series that left chapters undone.
-    let retry_ids: Vec<u64> = queue
-        .batches
-        .iter()
-        .filter(|b| b.series_id == ws.series_id && !b.status.is_active() && !b.failed.is_empty())
-        .map(|b| b.id)
-        .collect();
-    let notes: Vec<String> = queue
-        .batches
-        .iter()
-        .rev()
-        .filter(|b| b.series_id == ws.series_id && matches!(b.status, BatchStatus::Done))
-        .flat_map(|b| b.skipped.iter().cloned())
-        .take(3)
-        .collect();
+    let library = state.library.read();
+    let book = library.find(&ws.series_id);
+    let saved = book.map_or(&[][..], |b| b.chapters.as_slice());
+    let saved_count = saved.len();
+    let saved_bytes: u64 = saved.iter().map(|c| c.bytes).sum();
+    let imported = book.is_some_and(|s| s.is_imported());
+    let SeriesDownloads { rows, queue: view, on_the_way, failed_count, notes } =
+        queue.series_downloads(&ws.series_id, saved);
+    let working = view.working;
+    let retry_ids = view.retry_ids;
+    let running_here = queue.running().filter(|b| b.series_id == ws.series_id).cloned();
     let quality = state.ui.settings.read().page_quality;
-
-    let imported = state
-        .library
-        .read()
-        .find(&ws.series_id)
-        .is_some_and(|s| s.is_imported());
     if rows.is_empty() {
         let (title, message) = if imported {
             ("No chapters left", "Use Import pages to add chapters to this series.")
@@ -150,20 +67,20 @@ pub fn DownloadsTab() -> Element {
     let table_rows: Vec<Element> = rows
         .iter()
         .map(|r| {
-            let status = if saved_keys.contains(&r.key) {
+            let status = if r.pages.is_some() {
                 ChapterStatus::Saved
             } else {
-                match queue.chapter_state(&ws.series_id, &r.key) {
+                match view.states.get(&r.key) {
                     Some(QueuedChapter::Downloading { .. }) => ChapterStatus::Downloading,
                     Some(QueuedChapter::Failed) => ChapterStatus::Failed,
                     _ => ChapterStatus::Waiting,
                 }
             };
-            let progress = match queue.chapter_state(&ws.series_id, &r.key) {
+            let progress = match view.states.get(&r.key) {
                 Some(QueuedChapter::Downloading {
                     pages_done,
                     pages_total,
-                }) => Some((pages_done, pages_total)),
+                }) => Some((*pages_done, *pages_total)),
                 _ => None,
             };
             rsx! {

@@ -424,3 +424,93 @@ fn the_quality_and_replacing_survive_a_restart_and_a_retry() {
     let retried = q.batches.last().unwrap();
     assert!(retried.replace && retried.quality == Some(library::PageQuality::Full));
 }
+
+#[test]
+fn series_view_keeps_the_newest_active_work_and_ignores_completed_or_unrelated_rows() {
+    let mut q = DownloadQueue::default();
+    q.add(batch("a", &[1, 2, 3, 4]));
+    let old = q.next_to_start().unwrap();
+    q.start(old);
+    q.finish(
+        old,
+        BatchStatus::Done,
+        String::new(),
+        vec![],
+        vec!["c2".into(), "c3".into()],
+    );
+    q.add(batch("a", &[2, 5]));
+    let current = q.next_to_start().unwrap();
+    q.start(current);
+    q.get_mut(current)
+        .unwrap()
+        .progress
+        .apply(&pipeline::JobEvent::ChapterStarted {
+            index: 0,
+            total: 2,
+            name: "Chapter 2".into(),
+        });
+    q.get_mut(current)
+        .unwrap()
+        .progress
+        .apply(&pipeline::JobEvent::PageDone {
+            chapter_index: 0,
+            done: 3,
+            total: 9,
+        });
+    q.add(batch("b", &[3, 6]));
+    let view = q.view_of("a");
+    assert!(view.working);
+    assert_eq!(view.retry_ids, [old]);
+    for id in 1..=6 {
+        let key = format!("c{id}");
+        assert_eq!(view.states.get(&key), q.chapter_state("a", &key).as_ref());
+    }
+    assert_eq!(view.states.len(), 3);
+}
+
+#[test]
+fn series_view_for_a_long_download_batch() {
+    let mut q = DownloadQueue::default();
+    q.add(batch("a", &(1..=12_000).collect::<Vec<_>>()));
+    let now = std::time::Instant::now();
+    let view = q.view_of("a");
+    eprintln!("12,000-chapter queue projection took {:?}", now.elapsed());
+    assert_eq!(view.states.len(), 12_000);
+    assert_eq!(view.states["c12000"], QueuedChapter::Waiting);
+}
+
+#[test]
+fn offline_series_rows_prioritize_saved_files_and_keep_missing_work_in_number_order() {
+    let mut q = DownloadQueue::default();
+    q.add(batch("a", &[1, 2, 3, 4]));
+    let id = q.next_to_start().unwrap();
+    q.start(id);
+    q.finish(
+        id,
+        BatchStatus::Done,
+        String::new(),
+        vec!["3 failed".into()],
+        vec!["c2".into(), "c3".into()],
+    );
+    q.add(batch("a", &[4, 5]));
+    q.add(batch("b", &[1, 3, 6]));
+    let saved = [library::DownloadedChapter {
+        key: "c2".into(),
+        name: "Saved title".into(),
+        number: Some(2.),
+        pages: 6,
+        bytes: 3054,
+        ..Default::default()
+    }];
+    let local = q.series_downloads("a", &saved);
+    let keys: Vec<_> = local.rows.iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["c2", "c3", "c4", "c5"]);
+    assert_eq!(local.rows[0].name, "Saved title");
+    assert_eq!(local.rows[0].pages, Some(6));
+    assert_eq!(local.rows[0].bytes, Some(3054));
+    assert_eq!(local.rows[1].pages, None);
+    assert_eq!(local.on_the_way, 2);
+    assert_eq!(local.failed_count, 1);
+    assert_eq!(local.notes, ["3 failed"]);
+    assert_eq!(local.queue.retry_ids, [id]);
+}
