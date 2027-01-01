@@ -15,6 +15,7 @@ pub enum Effect {
     Pill(bool),
     Navigation(bool),
     Segment(bool),
+    Compare(bool),
     Poster,
     Save { saved: bool },
 }
@@ -29,6 +30,7 @@ impl Effect {
 
     fn timing(self, clean: bool) -> (f32, f32, [f32; 4]) {
         let (color, movement, curve) = match self {
+            Self::Compare(_) => return (0.18, 0.18, EASE),
             Self::Segment(_) => return (0.2, 0.15, EASE),
             Self::Poster | Self::Save { .. } => return (0.18, 0.18, [0.34, 1.6, 0.64, 1.]),
             Self::Navigation(_) => (0.22, 0.22, NAV_EASE),
@@ -48,7 +50,7 @@ impl Effect {
         match self {
             Self::Pill(_) => -1.,
             Self::Poster | Self::Save { .. } if !pointer.down => -1.,
-            Self::Poster | Self::Navigation(false) => 0.,
+            Self::Poster | Self::Navigation(false) | Self::Compare(_) => 0.,
             _ => f32::from(pointer.down),
         }
     }
@@ -57,6 +59,8 @@ impl Effect {
         let ghost = paint.background.a == 0.;
         match self {
             Self::Segment(true) | Self::Pill(true) | Self::Navigation(true) => {}
+            Self::Compare(true) => {}
+            Self::Compare(false) => paint.foreground = rgb(INK).into(),
             Self::Navigation(false) => paint.foreground = rgb(LIGHT).into(),
             Self::Pill(false) if ghost => {}
             Self::Save { saved: true } => {}
@@ -344,6 +348,7 @@ impl RenderOnce for Button {
         let enabled = self.activate.is_some();
         let effect = self.effect;
         let (fade, duration, curve) = effect.timing(clean);
+        let mut compare_edge = None;
         let (pointer, paint, offset, slide) = window.with_global_id(id, |id, window| {
             window.with_element_state(id, |old: Option<State>, window| {
                 let mut state = old.unwrap_or_else(|| State {
@@ -362,6 +367,16 @@ impl RenderOnce for Button {
                 } else {
                     base
                 };
+                if let Effect::Compare(on) = effect {
+                    compare_edge = Some(scene::animate_value(
+                        "edge",
+                        f32::from(on || pointer.over),
+                        fade,
+                        EASE,
+                        window,
+                        cx,
+                    ));
+                }
                 let movement = effect.movement(pointer);
                 let paint = state.paint.sample(target, now, fade, EASE, Paint::between);
                 let offset = state.movement.sample(movement, now, duration, curve, lerp);
@@ -384,6 +399,9 @@ impl RenderOnce for Button {
         let down = pointer.clone();
         let up = pointer.clone();
         let mut element = self.inner.bg(paint.background).text_color(paint.foreground);
+        if let Some(edge) = compare_edge {
+            element = element.border_color(scene::mix_color(0x5a4739, INK, edge));
+        }
         if paint.opacity < 1. {
             element = element.opacity(paint.opacity);
         }

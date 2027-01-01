@@ -28,7 +28,7 @@ impl RenderOnce for Card {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.body.interactivity().element_id.clone().unwrap();
         window.with_id(id, |window| {
-            let (body, over) = track(self.body, window, cx);
+            let (body, over) = track_hover(self.body, window, cx);
             let highlight = self.active || over;
             let fill = fade("fill", highlight, 0.18, window, cx);
             let edge = fade("edge", self.active, 0.18, window, cx);
@@ -39,7 +39,7 @@ impl RenderOnce for Card {
                 for (color, mut item) in self.actions {
                     let id = item.interactivity().element_id.clone().unwrap();
                     actions = actions.child(window.with_id(id, |window| {
-                        let (item, hover) = track(item, window, cx);
+                        let (item, hover) = track_hover(item, window, cx);
                         let t = fade("icon", hover, 0.15, window, cx);
                         item.opacity(alpha)
                             .focus_visible(|e| button::focus_outline(e).opacity(1.))
@@ -67,20 +67,6 @@ impl RenderOnce for Card {
     }
 }
 
-fn track(item: Stateful<Div>, window: &mut Window, cx: &mut App) -> (Stateful<Div>, bool) {
-    let over = window.use_state(cx, |_, _| false);
-    let hovered = *over.read(cx);
-    let item = item.on_hover(move |over_now, _, cx| {
-        over.update(cx, |old, cx| {
-            if *old != *over_now {
-                *old = *over_now;
-                cx.notify();
-            }
-        })
-    });
-    (item, hovered)
-}
-
 #[derive(IntoElement)]
 pub(super) struct Add(pub Stateful<Div>);
 
@@ -88,7 +74,7 @@ impl RenderOnce for Add {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.0.interactivity().element_id.clone().unwrap();
         window.with_id(id, |window| {
-            let (item, hover) = track(self.0, window, cx);
+            let (item, hover) = track_hover(self.0, window, cx);
             let t = fade("fill", hover, 0.18, window, cx);
             item.bg(mix_color(DARK, SUB, t))
                 .child(outline(mix_color(LINE, MUTED, t)))

@@ -3194,13 +3194,15 @@ fn export_overview_traps_focus_and_accepts_a_page_without_leaving_the_editor(
     });
     cx.run_until_parked();
     advance_frame(cx, 220);
-    for (pane, page) in [
-        ("source-title", "source-art-1"),
-        ("reader-title", "result-page-1"),
+    // The two captions reserve 44px each beside Compare. Their text
+    // sits 22px outward from its page center while the pages stay put.
+    for (pane, page, inset) in [
+        ("source-title", "source-art-1", -22.),
+        ("reader-title", "result-page-1", 22.),
     ] {
         let x = cx.debug_bounds(pane).expect("comparison title").center().x;
         let content = cx.debug_bounds(page).unwrap();
-        assert!((x - content.center().x).abs() <= px(1.));
+        assert!((x - content.center().x - px(inset)).abs() <= px(1.));
     }
     click(cx, "preview-overview");
     press_keys(cx, "ctrl-k");
@@ -5959,7 +5961,7 @@ fn setup_slides_page_by_page_and_keeps_navigation_stationary(cx: &mut TestAppCon
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a wgpu adapter"]
-fn preset_cards_fade_and_actions_have_distinct_tints() -> anyhow::Result<()> {
+fn export_controls_fade_and_actions_have_distinct_tints() -> anyhow::Result<()> {
     use gpui::{HeadlessAppContext, point, size};
     use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
     use std::{sync::Arc, time::Duration};
@@ -6000,6 +6002,8 @@ fn preset_cards_fade_and_actions_have_distinct_tints() -> anyhow::Result<()> {
         Ok(())
     };
     frame(&mut cx, 0)?;
+    // The test pointer starts at the top-left inside the first title.
+    hover(&mut cx, 900., 820.)?;
     let rest = frame(&mut cx, 300)?;
     // The reference draws one three-pixel dash per six pixels on the
     // straight edge. GPUI's default dashed border repeats twice as often.
@@ -6007,6 +6011,19 @@ fn preset_cards_fade_and_actions_have_distinct_tints() -> anyhow::Result<()> {
         .filter(|&x| rest.get_pixel(x, 254)[0] > 56 && rest.get_pixel(x - 1, 254)[0] <= 56)
         .count();
     assert!((29..=31).contains(&dashes), "saw {dashes} dashes");
+    assert_eq!(rest.get_pixel(235, 15)[0], 0x45);
+    // A heading is one hover target, even over its nested Add action.
+    hover(&mut cx, 128., 15.)?;
+    let mid = frame(&mut cx, 53)?;
+    let red = mid.get_pixel(235, 15)[0];
+    assert!((0x46..0x52).contains(&red), "heading snapped to {red}");
+    assert_eq!(frame(&mut cx, 200)?.get_pixel(235, 15)[0], 0x52);
+    hover(&mut cx, 233., 680.)?;
+    assert_eq!(
+        frame(&mut cx, 200)?.get_pixel(148, 680)[0],
+        0x52,
+        "Add should also highlight the Series heading"
+    );
     assert_eq!(rest.get_pixel(128, 70)[0], 0x16);
     hover(&mut cx, 128., 70.)?;
     let mid = frame(&mut cx, 53)?;
@@ -6027,6 +6044,40 @@ fn preset_cards_fade_and_actions_have_distinct_tints() -> anyhow::Result<()> {
             .unwrap();
         assert!((low..high).contains(&red), "unexpected tint {red} at {x}");
     }
+    // Compare has its own hover behavior: the selected tab stays solid
+    // and a deselected tab highlights only its text and outline.
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    let position = point(px(734.), px(64.));
+    hover(&mut cx, 734., 64.)?;
+    assert_eq!(frame(&mut cx, 200)?.get_pixel(696, 65)[0], 0xaa);
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    frame(&mut cx, 0)?;
+    let off = frame(&mut cx, 200)?;
+    assert_eq!(off.get_pixel(696, 65)[0], 0x3b);
+    assert_eq!(off.get_pixel(690, 65)[0], 0xaa);
+    hover(&mut cx, 922., 85.)?;
+    let mid = frame(&mut cx, 53)?;
+    assert!((0x5b..0xaa).contains(&mid.get_pixel(690, 65)[0]));
+    assert_eq!(frame(&mut cx, 200)?.get_pixel(690, 65)[0], 0x5a);
     Ok(())
 }
 

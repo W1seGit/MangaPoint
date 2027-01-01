@@ -143,6 +143,26 @@ pub fn mix_color(from: u32, to: u32, amount: f32) -> Rgba {
         (to << 8) | (255. * amount.clamp(0., 1.)).round() as u32,
     ))
 }
+/// Track pointer changes using the enclosing element ID. The caller
+/// samples its transitions while it renders.
+pub fn track_hover(
+    item: Stateful<Div>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Stateful<Div>, bool) {
+    let over = window.use_state(cx, |_, _| false);
+    let hovered = *over.read(cx);
+    let item = item.on_hover(move |over_now, _, cx| {
+        over.update(cx, |old, cx| {
+            if *old != *over_now {
+                *old = *over_now;
+                cx.notify();
+            }
+        })
+    });
+    (item, hovered)
+}
+
 /// The three zoom controls share their focus ring, toggle and reversible
 /// chevron motion. Keep the text input mounted while the menu changes.
 #[derive(IntoElement)]

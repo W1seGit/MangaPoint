@@ -1,9 +1,35 @@
 //! Shared chrome for the five resizable panels and the pinned chapter controls.
 use super::*;
 use gpui_component::scroll::Scrollbar;
-use illustrations::icon;
 
-pub(super) fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
+#[derive(IntoElement)]
+pub(super) struct Heading(Stateful<Div>);
+impl Styled for Heading {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.0.style()
+    }
+}
+impl RenderOnce for Heading {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.0.interactivity().element_id.clone().unwrap();
+        window.with_id(id, |window| {
+            let (heading, over) = track_hover(self.0, window, cx);
+            let t = animate_value(
+                "highlight",
+                f32::from(over),
+                0.18,
+                [0.25, 0.1, 0.25, 1.],
+                window,
+                cx,
+            );
+            heading
+                .bg(mix_color(THIRD, 0x52413a, t))
+                .text_color(mix_color(INK, LIGHT, t))
+        })
+    }
+}
+
+pub(super) fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Heading {
     let (title, asset) = [
         ("PRESETS", "layers"),
         ("EDIT", "sliders-horizontal"),
@@ -16,74 +42,76 @@ pub(super) fn bar(s: &Point, i: usize, cx: &Context<Point>) -> Div {
     } else {
         "chevron-down"
     };
-    row()
-        .gap_0()
-        .bg(rgb(THIRD))
-        .border_t_1()
-        .border_color(rgb(0x5a4739))
-        .h(px(40.))
-        .flex_none()
-        .w_full()
-        .child(
-            row()
-                .id(("panel", i))
-                .button_role(title)
-                .aria_expanded(!s.plan.folded[i])
-                .debug_selector(move || format!("panel-{i}"))
-                .px(px(12.))
-                .h_full()
-                .flex_1()
-                .gap(px(8.))
-                .min_w_0()
-                .cursor_pointer()
-                .hover(|e| e.bg(rgb(0x52413a)).text_color(rgb(LIGHT)))
-                .child(button_icon(direction, 15.))
-                .child(button_icon(asset, 15.))
-                .child(
-                    div()
-                        .font_family(PIXEL)
-                        .text_size(px(13.775))
-                        .line_height(px(17.))
-                        .whitespace_nowrap()
-                        .child(title),
-                )
-                .when(i == 3, |el| {
-                    el.child(div().flex_1()).child(
+    Heading(
+        row()
+            .id(("panel-heading", i))
+            .gap_0()
+            .border_t_1()
+            .border_color(rgb(0x5a4739))
+            .h(px(40.))
+            .flex_none()
+            .w_full()
+            .child(
+                row()
+                    .id(("panel", i))
+                    .button_role(title)
+                    .aria_expanded(!s.plan.folded[i])
+                    .debug_selector(move || format!("panel-{i}"))
+                    .px(px(12.))
+                    .h_full()
+                    .flex_1()
+                    .gap(px(8.))
+                    .min_w_0()
+                    .cursor_pointer()
+                    .child(button_icon(direction, 15.))
+                    .child(button_icon(asset, 15.))
+                    .child(
                         div()
                             .font_family(PIXEL)
-                            .text_size(px(12.47))
-                            .text_color(rgb(0x817f7f))
+                            .text_size(px(13.775))
+                            .line_height(px(17.))
                             .whitespace_nowrap()
-                            .child(format!(
-                                "{} of {}",
-                                s.export_keys.len(),
-                                s.export_book().map_or(0, |b| b.chapters.len())
-                            )),
+                            .child(title),
                     )
-                })
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.toggle_panel(i);
-                    cx.notify()
-                })),
-        )
-        .when(i == 2, |el| {
-            el.child(
-                button_base(cx, "add-series", false, |s, _| s.open_picker())
-                    .debug_selector(|| "add-series".into())
-                    .aria_label("Add another series to this export")
-                    .tooltip(tip("Add another series to this export"))
-                    .gap(px(8.))
-                    .h(px(34.))
-                    .px(px(16.))
-                    .mr(px(12.))
-                    .font_family(PIXEL)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(13.05))
-                    .text_color(rgb(0x817f7f))
-                    .child(icon("plus", 0x817f7f, 14.))
-                    .child("Add"),
+                    .when(i == 3, |el| {
+                        el.child(div().flex_1()).child(
+                            div()
+                                .font_family(PIXEL)
+                                .text_size(px(12.47))
+                                .text_color(rgb(0x817f7f))
+                                .whitespace_nowrap()
+                                .child(format!(
+                                    "{} of {}",
+                                    s.export_keys.len(),
+                                    s.export_book().map_or(0, |b| b.chapters.len())
+                                )),
+                        )
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.toggle_panel(i);
+                        cx.notify()
+                    })),
             )
-        })
+            .when(i == 2, |el| {
+                el.child(
+                    button_base(cx, "add-series", false, |s, _| s.open_picker())
+                        .debug_selector(|| "add-series".into())
+                        .aria_label("Add another series to this export")
+                        .tooltip(tip("Add another series to this export"))
+                        .gap(px(8.))
+                        .h(px(34.))
+                        .px(px(16.))
+                        .mr(px(12.))
+                        .font_family(PIXEL)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(13.05))
+                        .text_color(rgb(0x817f7f))
+                        .bg(rgba(0))
+                        .child(button_icon("plus", 14.))
+                        .child("Add"),
+                )
+            }),
+    )
 }
 
 impl Point {

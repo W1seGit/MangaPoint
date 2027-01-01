@@ -436,12 +436,14 @@ impl Point {
             .when(compare, |el| {
                 el.child(
                     caption()
+                        .mr(px(44.))
                         .debug_selector(|| "source-title".into())
                         .child(note),
                 )
             })
             .child(
                 caption()
+                    .when(compare, |e| e.ml(px(44.)))
                     .debug_selector(|| "reader-title".into())
                     .child(format!("Reader result · {w} × {h}")),
             )
@@ -453,7 +455,8 @@ impl Point {
             s.ui.editor.work = None;
         })
         .debug_selector(|| "preview-compare".into())
-        .aria_selected(on)
+        .effect(Effect::Compare(on))
+        .aria_toggled(on.into())
         .tooltip(tip("Show the downloaded artwork beside each reader page"))
         .w(px(84.))
         .px_0()
@@ -465,7 +468,6 @@ impl Point {
         .text_size(px(11.31))
         .border_1()
         .border_t_0()
-        .border_color(rgb(if on { INK } else { LINE }))
         .when(!on, |e| e.bg(rgb(SUB)).text_color(rgb(MUTED)));
         div()
             .absolute()
