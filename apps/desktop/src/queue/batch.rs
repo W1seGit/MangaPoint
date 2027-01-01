@@ -122,6 +122,16 @@ impl Batch {
         self.quality == other.quality && self.replace == other.replace
     }
 
+    /// Move the surviving pairs together without cloning page/source data.
+    /// An incomplete pair cannot become a download.
+    pub(super) fn retain_chapters(&mut self, keep: &[bool]) {
+        let count = self.requests.len().min(self.plan.len()).min(keep.len());
+        let mut flags = keep[..count].iter().copied();
+        self.requests.retain(|_| flags.next().unwrap_or(false));
+        let mut flags = keep[..count].iter().copied();
+        self.plan.retain(|_| flags.next().unwrap_or(false));
+    }
+
     pub fn chapter_count(&self) -> usize {
         self.plan.len()
     }

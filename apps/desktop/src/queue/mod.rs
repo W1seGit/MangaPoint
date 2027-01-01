@@ -17,6 +17,7 @@ pub use saved::SavedQueue;
 
 use crate::logic::JobProgress;
 use pipeline::CancelFlag;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn now_secs() -> u64 {
@@ -40,21 +41,19 @@ impl DownloadQueue {
     /// downloading are left out, and what is new joins the series' waiting
     /// batch if it has one.
     pub fn add(&mut self, mut batch: Batch) -> Added {
-        let taken: Vec<&str> = self
+        // A long selection can overlap both the waiting queue and itself.
+        // Borrow the keys until the decision is made, then compact the paired
+        // vectors in place. The first request for each key keeps its sources.
+        let mut taken: HashSet<&str> = self
             .batches
             .iter()
             .filter(|b| b.status.is_active() && b.series_id == batch.series_id)
             .flat_map(|b| b.plan.iter().map(String::as_str))
             .collect();
-        let mut fresh_requests = Vec::new();
-        let mut fresh_plan = Vec::new();
-        for (request, key) in batch.requests.drain(..).zip(batch.plan.drain(..)) {
-            if !taken.contains(&key.as_str()) && !fresh_plan.contains(&key) {
-                fresh_requests.push(request);
-                fresh_plan.push(key);
-            }
-        }
-        let chapters = fresh_plan.len();
+        taken.reserve(batch.plan.len());
+        let keep: Vec<bool> = batch.plan.iter().map(|k| taken.insert(k.as_str())).collect();
+        batch.retain_chapters(&keep);
+        let chapters = batch.plan.len();
         if chapters == 0 {
             return Added {
                 chapters: 0,
@@ -67,16 +66,14 @@ impl DownloadQueue {
                 && b.choice == batch.choice
                 && b.same_mode(&batch)
         }) {
-            existing.requests.extend(fresh_requests);
-            existing.plan.extend(fresh_plan);
+            existing.requests.extend(batch.requests);
+            existing.plan.extend(batch.plan);
             existing.source_names.extend(batch.source_names);
             return Added {
                 chapters,
                 joined_existing: true,
             };
         }
-        batch.requests = fresh_requests;
-        batch.plan = fresh_plan;
         self.next_id += 1;
         batch.id = self.next_id;
         self.batches.push(batch);
@@ -226,15 +223,12 @@ impl DownloadQueue {
 
     /// A running batch that was told to pause has stopped: what is saved
     /// stays, and the chapters still to do wait to be resumed.
-    pub fn park(&mut self, id: u64, saved: &std::collections::HashSet<String>) {
+    pub fn park(&mut self, id: u64, saved: &HashSet<String>) {
         let Some(b) = self.get_mut(id) else {
             return;
         };
-        let keep: Vec<usize> = (0..b.plan.len())
-            .filter(|&i| !saved.contains(&b.plan[i]))
-            .collect();
-        b.requests = keep.iter().map(|&i| b.requests[i].clone()).collect();
-        b.plan = keep.iter().map(|&i| b.plan[i].clone()).collect();
+        let keep: Vec<bool> = b.plan.iter().map(|key| !saved.contains(key)).collect();
+        b.retain_chapters(&keep);
         b.status = BatchStatus::Paused;
         b.pausing = false;
         b.progress = JobProgress::default();
@@ -279,10 +273,16 @@ impl DownloadQueue {
         if old.status.is_active() || old.failed.is_empty() {
             return 0;
         }
+        // A failed source may leave every chapter to retry. Index the
+        // original requests once, preserving the reported failure order.
+        let mut by_key = HashMap::with_capacity(old.plan.len());
+        for (key, request) in old.plan.iter().zip(&old.requests) {
+            by_key.entry(key).or_insert(request);
+        }
         let (mut requests, mut plan) = (Vec::new(), Vec::new());
         for key in &old.failed {
-            if let Some(at) = old.plan.iter().position(|k| k == key) {
-                requests.push(old.requests[at].clone());
+            if let Some(request) = by_key.get(key) {
+                requests.push((*request).clone());
                 plan.push(key.clone());
             }
         }
@@ -373,7 +373,7 @@ impl DownloadQueue {
                 }
             } else if !batch.failed.is_empty() {
                 view.retry_ids.push(batch.id);
-                let failed: std::collections::HashSet<_> = batch.failed.iter().collect();
+                let failed: HashSet<_> = batch.failed.iter().collect();
                 for key in batch.plan.iter().filter(|key| failed.contains(key)) {
                     view.states.entry(key.clone()).or_insert(QueuedChapter::Failed);
                 }

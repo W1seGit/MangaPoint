@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::HashMap;
 use pipeline::{ChapterRef, ChapterRequest, SourceChoice};
 
 fn request(n: u32) -> ChapterRequest {
@@ -513,4 +512,50 @@ fn offline_series_rows_prioritize_saved_files_and_keep_missing_work_in_number_or
     assert_eq!(local.failed_count, 1);
     assert_eq!(local.notes, ["3 failed"]);
     assert_eq!(local.queue.retry_ids, [id]);
+}
+
+#[test]
+fn large_additions_and_retries_preserve_the_first_request_and_the_failure_order() {
+    let mut q = DownloadQueue::default();
+    let mut many = batch("first", &(1..=12_000).collect::<Vec<_>>());
+    many.plan.push("c10".into());
+    many.requests.push(request(42));
+    let start = std::time::Instant::now();
+    assert_eq!(q.add(many).chapters, 12_000);
+    let elapsed = start.elapsed();
+    let id = q.next_to_start().unwrap();
+    q.start(id);
+    let failed = q.batches[0].plan.iter().rev().cloned().collect();
+    q.finish(id, BatchStatus::Done, "Unavailable".into(), vec![], failed);
+    q.add(batch("first", &[2200, 10_000, 2200]));
+    let start = std::time::Instant::now();
+    assert_eq!(q.retry(id, 10), 11_998);
+    eprintln!(
+        "12,000 chapters added in {elapsed:?}, retried in {:?}",
+        start.elapsed()
+    );
+    assert_eq!(q.batches.len(), 2);
+    let retry = &q.batches[1];
+    assert_eq!(retry.plan.len(), 12_000);
+    assert_eq!(&retry.plan[..4], ["c2200", "c10000", "c12000", "c11999"]);
+    assert_eq!(retry.plan.last().unwrap(), "c1");
+    for (key, request) in retry.plan.iter().zip(&retry.requests) {
+        assert_eq!(key, request.key.as_ref().unwrap());
+    }
+}
+
+#[test]
+fn adding_a_partial_plan_only_accepts_complete_pairs() {
+    for extra_request in [false, true] {
+        let mut q = DownloadQueue::default();
+        let mut incomplete = batch("a", &[1, 2, 2, 3]);
+        if extra_request {
+            incomplete.plan.pop();
+        } else {
+            incomplete.requests.pop();
+        }
+        assert_eq!(q.add(incomplete).chapters, 2);
+        assert_eq!(q.batches[0].plan, ["c1", "c2"]);
+        assert_eq!(q.batches[0].requests, [request(1), request(2)]);
+    }
 }
