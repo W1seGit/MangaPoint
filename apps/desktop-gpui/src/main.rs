@@ -59,6 +59,7 @@ mod tasks;
 mod transfers;
 #[cfg(all(test, debug_assertions))]
 mod ui_tests;
+mod updates;
 mod views;
 mod workspace;
 use async_channel::{Receiver, Sender};
@@ -92,6 +93,7 @@ fn quantity(n: usize, name: &str) -> String {
 }
 
 struct Point {
+    updates: updates::State,
     setup: setup::Setup,
     close_prompt: Option<lifecycle::ClosePrompt>,
     review: imports::Review,
@@ -252,6 +254,7 @@ impl Point {
             }
         })
         .detach();
+        Self::schedule_update_check(cx);
         cx.spawn(async move |this, cx| {
             while let Ok(e) = rx.recv().await {
                 if this
@@ -352,6 +355,7 @@ impl Point {
             .detach();
         }
         Self {
+            updates: Default::default(),
             setup: setup::Setup::new(settings.setup_step),
             review: Default::default(),
             page_focus: cx.focus_handle(),
@@ -425,6 +429,8 @@ impl Point {
     }
     fn handle(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
+            Event::Update(msg) => self.update_message(msg, cx),
+            Event::CatalogPort(port) => self.updates.port = Some(port),
             Event::Scanned(scan) => self.review.receive(scan),
             Event::ImportProgress(n) => self.review.done = n,
             Event::ImportReport(id, msg) => self.review.reports.push((id, msg)),
@@ -547,6 +553,9 @@ impl Point {
                 };
             }
             Event::Boot(phase) => {
+                if !matches!(phase, BootState::Ready) {
+                    self.updates.port = None;
+                }
                 self.boot = phase;
                 if self.boot == BootState::Ready {
                     self.installed = true;
@@ -802,6 +811,9 @@ impl Point {
     }
     fn save(&mut self) {
         self.reset_preview();
+        self.save_settings();
+    }
+    fn save_settings(&self) {
         let _ = self.tx.try_send((
             Command::Settings(Box::new(self.settings.clone())),
             CancelFlag::new(),

@@ -78,7 +78,10 @@ def private_display(runtime, output, size):
 
 
 def walkthrough(binary, runtime, output, env):
-    env.update(MANGAPOINT_HOME=str(runtime / "profile"),
+    profile = runtime / "profile"
+    profile.mkdir()
+    (profile / "settings.json").write_text(json.dumps({"update_check": False, "notifications": False}))
+    env.update(MANGAPOINT_HOME=str(profile),
                MANGAPOINT_NATIVE_SMOKE="1", MANGAPOINT_SMOKE_CAPTURE="1",
                MANGAPOINT_SMOKE_BOOK=str(ROOT / "docs/screenshots/library.jpg"))
     seen = []
@@ -585,7 +588,59 @@ def xtc_contents(name, target):
     return data[:created] + data[created + 4:]
 
 
-def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False, export=False, editor=False, original=False):
+def update_dialog(name, profile, click, capture, fixture):
+    """Exercise only a loopback release and a temporary file-manager stand-in."""
+    click(1389, 862)
+    time.sleep(1.2)
+    click(241, 388)
+    time.sleep(0.75)
+    capture("about")
+    click(926, 159)
+    time.sleep(0.95)
+    capture("offer")
+    click(513, 556)
+    time.sleep(0.25)
+    capture("skip")
+    click(728, 604)
+    time.sleep(0.65)
+    capture("later")
+    settings = json.loads((profile / "settings.json").read_text())
+    if settings.get("update_skipped") != fixture["VERSION"]:
+        raise RuntimeError(f"{name} did not remember the skipped version")
+    click(946, 163)
+    time.sleep(0.9)
+    capture("offered-again")
+    click(849, 604)
+    time.sleep(0.85)
+    capture("failed")
+    opened = profile / "opened"
+    directory = profile / "update"
+    if opened.exists() or directory.exists():
+        raise RuntimeError(f"{name} kept or opened a failed download")
+    click(889, 605)
+    for _ in range(50):
+        if opened.is_file() and opened.read_text() == str(directory):
+            break
+        time.sleep(0.1)
+    else:
+        capture("no-handoff")
+        raise RuntimeError(f"{name} did not hand off the verified file")
+    if (directory / fixture["ASSET"]).read_bytes() != fixture["CONTENT"]:
+        raise RuntimeError(f"{name} saved a different file")
+    time.sleep(0.65)
+    capture("received")
+    click(918, 636)
+    time.sleep(0.5)
+    capture("done")
+    click(1001, 238)
+    time.sleep(0.55)
+    settings = json.loads((profile / "settings.json").read_text())
+    if not settings.get("update_check", True):
+        raise RuntimeError(f"{name} could not turn startup checks on")
+    capture("startup-checks")
+
+
+def compare(binary, runtime, output, env, catalog=False, workflow=False, planner=False, imported=False, export=False, editor=False, original=False, updates=False):
     export = export or editor or original
     # Input goes through an already-connected socket, never a global input
     # device. The example cannot start an input session on the user's display.
@@ -600,7 +655,7 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
         profile = runtime / name
         profile.mkdir()
         (profile / "settings.json").write_text(json.dumps({
-            "setup_step": "Done" if imported or export else "Reader", "update_check": False, "notifications": False,
+            "setup_step": "Done" if imported or export or updates else "Reader", "update_check": False, "notifications": False,
             **({"library_dir": str(profile / "offline"), "ask_download_folder": planner,
                 "page_quality": "Save"} if workflow or planner or imported or export else {}),
             **({"export": {"output_dir": str(profile / "local-export")}} if export else {}),
@@ -618,9 +673,14 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                         XDG_DATA_HOME=str(profile / "data"))
         if name == "dioxus":
             isolated = reference_env(isolated)
-        with (output / f"{name}.log").open("w") as log, running(
-            [app], env=isolated, stdout=log, stderr=sp.STDOUT
-        ) as process:
+        with contextlib.ExitStack() as cleanup:
+            if updates:
+                from runpy import run_path
+                release = run_path(str(Path(__file__).parent / "tests/fixtures/updates.py"))
+                url = cleanup.enter_context(release["releases"]())
+                release["configure"](profile, isolated, url)
+            log = cleanup.enter_context((output / f"{name}.log").open("w"))
+            process = cleanup.enter_context(running([app], env=isolated, stdout=log, stderr=sp.STDOUT))
             time.sleep(2)
             fullscreen(runtime, isolated)
             time.sleep(1)
@@ -647,7 +707,9 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                        check=True, timeout=5)
                 print(f"Captured {name} {page}", flush=True)
 
-            if export:
+            if updates:
+                update_dialog(name, profile, click, capture, release)
+            elif export:
                 result, coverage = export_book(name, profile, click, type_keys, capture, isolated, editor, original)
                 if reference_export is not None and reference_export != result:
                     raise RuntimeError("Output bytes differ outside the creation timestamp")
@@ -666,7 +728,7 @@ def compare(binary, runtime, output, env, catalog=False, workflow=False, planner
                 displayed = pixels_in(isolated, 50, 250, 165, 180)
             else:
                 capture("setup")
-            for page, x, y, active in [] if imported or export else [
+            for page, x, y, active in [] if imported or export or updates else [
                 ("search", 1260, 854, 652), ("library", 720, 863, 720),
                 ("tasks", 1300, 863, 1317), ("settings", 1370, 863, 1385),
                 ("export", 788, 863, 788)
@@ -738,6 +800,8 @@ def main():
     parser.add_argument("--catalog", action="store_true",
                         help="Include offline catalog search and chapters in the comparison")
     paths = parser.add_mutually_exclusive_group()
+    paths.add_argument("--updates", action="store_true",
+                       help="Test skipped updates, failed verification and retry on loopback")
     paths.add_argument("--original", action="store_true",
                        help="Compare color previews and original-quality CBZ and PDF exports")
     paths.add_argument("--editor", action="store_true",
@@ -751,7 +815,7 @@ def main():
     paths.add_argument("--workflow", action="store_true",
                         help="Also download, read and upgrade a chapter in both temporary profiles")
     args = parser.parse_args()
-    if args.workflow or args.planner or args.imported or args.export or args.editor or args.original:
+    if args.workflow or args.planner or args.imported or args.export or args.editor or args.original or args.updates:
         args.catalog = True
     if args.catalog:
         args.compare = True
@@ -774,7 +838,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mp-display-") as runtime:
         with private_display(Path(runtime), output, args.size) as env:
             if args.compare:
-                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported, args.export, args.editor, args.original)
+                compare(binary, Path(runtime), output, env, args.catalog, args.workflow, args.planner, args.imported, args.export, args.editor, args.original, args.updates)
             else:
                 walkthrough(binary, Path(runtime), output, env)
 

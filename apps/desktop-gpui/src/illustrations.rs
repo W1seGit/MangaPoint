@@ -48,6 +48,23 @@ pub fn icon(name: &str, color: u32, side: f32) -> Svg {
 mod drawing {
     include!("../../../crates/ui/src/art/mascot_markup.rs");
 
+    pub fn parcel(nod: bool) -> String {
+        let art = updating();
+        let (body, _) = art.split_once(r#"<g class="m-drop">"#).unwrap();
+        if nod {
+            body.replace(r#"class="m-head""#, r#"transform="translate(0 1)""#)
+        } else {
+            body.to_owned()
+        }
+    }
+    pub fn parcel_arrow() -> String {
+        updating()
+            .split_once(r#"<g class="m-drop">"#)
+            .unwrap()
+            .1
+            .trim_end_matches("</g>")
+            .to_owned()
+    }
     pub fn landscape() -> String {
         hills()
     }
@@ -375,4 +392,42 @@ pub fn portrait() -> Img {
     static ART: OnceLock<Arc<Image>> = OnceLock::new();
     let art = ART.get_or_init(|| layer(22, 29, drawing::half_markup()));
     img(art.clone()).size_full()
+}
+
+/// Only the arrow moves continuously. The two head poses and the arrow
+/// reuse the same three cached images throughout the update.
+pub fn parcel(ms: u64) -> Div {
+    static BODY: [OnceLock<Arc<Image>>; 2] = [const { OnceLock::new() }; 2];
+    static DROP: OnceLock<Arc<Image>> = OnceLock::new();
+    let nod = ms / 3000 % 2 == 1;
+    let body = BODY[usize::from(nod)].get_or_init(|| layer(82, 68, drawing::parcel(nod)));
+    let arrow = DROP.get_or_init(|| layer(82, 68, drawing::parcel_arrow()));
+    let t = (ms % 4500) as f32 / 2250.;
+    let shift = -2. + 6. * scene::ease(t.min(2. - t), [0.42, 0., 0.58, 1.]);
+    let unit = 150. / 82.;
+    div()
+        .relative()
+        .w(px(150.))
+        .h(px(68. * unit))
+        .flex_none()
+        .child(img(body.clone()).size_full())
+        .child(
+            img(arrow.clone())
+                .absolute()
+                .left_0()
+                .top(px(shift * unit))
+                .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .w_full()
+                .h(relative(0.16))
+                .bg(linear_gradient(
+                    0.,
+                    linear_color_stop(rgb(scene::SUB), 0.),
+                    linear_color_stop(rgba(scene::SUB << 8), 1.),
+                )),
+        )
 }

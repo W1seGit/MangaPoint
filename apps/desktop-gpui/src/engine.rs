@@ -147,6 +147,7 @@ async fn supervise(
         let failure = match result {
             Ok(mut server) => {
                 connection.send_replace(Some((options.generation, Ok(server.client.clone()))));
+                let _ = events.try_send(Event::CatalogPort(server.port));
                 report(BootState::Ready);
                 loop {
                     tokio::select! {

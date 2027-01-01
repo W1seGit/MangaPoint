@@ -16,7 +16,7 @@ fn setting(name: &'static str, control: impl IntoElement) -> Div {
         .child(control)
 }
 impl Point {
-    pub fn settings_view(&self, cx: &Context<Self>) -> Div {
+    pub fn settings_view(&self, h: f32, cx: &Context<Self>) -> Div {
         let section = if self.page == Sources {
             1
         } else {
@@ -26,7 +26,12 @@ impl Point {
         let mut nav = if compact {
             row().flex_wrap().gap_2()
         } else {
-            col().w(px(170.)).flex_none().gap_5().items_start()
+            col()
+                .w(px(170.))
+                .flex_none()
+                .gap_5()
+                .items_start()
+                .pl(px(6.))
         };
         for (i, name) in SECTIONS.into_iter().enumerate() {
             nav = nav.child(
@@ -110,20 +115,17 @@ impl Point {
                         },
                     ),
                 )),
-            _ => col()
-                .child(preference("Version",div().child(format!("MangaPoint {} · GPUI",env!("CARGO_PKG_VERSION")))))
-                .child(preference("Catalog engine",div().child(format!("Suwayomi {}",catalog::release::VERSION_TAG))))
-                .child(preference("Your data",button(cx,"Open folder",false,|_,cx|cx.open_with_system(service::paths().root()))))
-                .child(div().text_sm().child(service::paths().root().display().to_string()))
-                .child(button(cx, "Project on GitHub", false, |_, cx| {
-                    cx.open_url("https://github.com/W1seGit/MangaPoint")
-                })),
+            _ => self.about_view(cx),
         };
         div()
             .flex()
             .w_full()
             .justify_center()
-            .pt(px(if compact { 4. } else { 78. }))
+            .pt(px(if compact {
+                4.
+            } else {
+                (h * 0.11).clamp(8., 120.)
+            }))
             .child(
                 div()
                     .flex()
@@ -655,4 +657,38 @@ pub struct DownloadPrompt {
     summary: String,
     original: bool,
     skip: bool,
+}
+
+pub(super) fn settings_row(
+    name: &'static str,
+    help: Option<&'static str>,
+    note: Option<String>,
+    control: impl IntoElement,
+) -> Div {
+    let heading = row()
+        .gap(px(6.))
+        .child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(name))
+        .when_some(help, |e, tip| e.child(field_help(name, tip)));
+    let caption = col()
+        .flex_1()
+        .min_w(px(104.))
+        .gap(px(3.))
+        .line_height(px(17.))
+        .child(heading)
+        .when_some(note, |e, text| {
+            e.child(
+                div()
+                    .text_size(px(12.47))
+                    .line_height(px(18.))
+                    .text_color(rgb(0x817f7f))
+                    .child(text),
+            )
+        });
+    row()
+        .min_h(px(66.))
+        .py(px(12.))
+        .gap(px(28.))
+        .flex_none()
+        .child(caption)
+        .child(row().w(px(440.)).min_w_0().justify_end().child(control))
 }

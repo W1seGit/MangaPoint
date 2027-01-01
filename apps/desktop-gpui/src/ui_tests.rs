@@ -4287,3 +4287,121 @@ fn original_preview_recovers_after_a_bad_page_and_evicts_distant_assets(cx: &mut
     assert!(cx.debug_bounds("original-page-291").is_none());
     assert!(cx.debug_bounds("thumb-291").is_none());
 }
+
+#[gpui::test]
+fn about_lists_version_engine_and_the_daily_check_above_the_profile(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    click(cx, "dock-Settings");
+    click(cx, "settings-5");
+    let check = cx
+        .debug_bounds("check-updates")
+        .expect("manual version check");
+    let daily = cx.debug_bounds("automatic-updates").unwrap();
+    let data = cx.debug_bounds("settings-data").unwrap();
+    assert!((f32::from(check.origin.y) - 141.).abs() < 2.);
+    assert!((f32::from(check.right()) - 1033.).abs() < 2.);
+    assert!(check.bottom() < daily.top() && daily.bottom() < data.top());
+    let enabled = cx.update(|_, cx| view.read(cx).settings.update_check);
+    click(cx, "automatic-updates");
+    cx.update(|_, cx| assert_ne!(view.read(cx).settings.update_check, enabled));
+}
+
+#[gpui::test]
+fn startup_update_waits_for_work_and_manual_checks_include_skipped_versions(
+    cx: &mut TestAppContext,
+) {
+    use super::{
+        Command, Event,
+        updates::{Job, Message},
+    };
+    use mangapoint_desktop_core::updates::{Apply, Update};
+    use std::time::Duration;
+    let (view, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let (tx, rx) = async_channel::unbounded();
+    let offer = Update {
+        version: "7.1.2".into(),
+        summary: vec!["Remember each page".into()],
+        asset: None,
+        sums: None,
+        page: String::new(),
+        apply: Apply::Reveal,
+    };
+    cx.update(|_, cx| {
+        view.update(cx, |s, _| {
+            s.tx = tx;
+            s.settings.update_check = true;
+            s.downloading = true;
+        })
+    });
+    let advance = |cx: &mut VisualTestContext, n| {
+        cx.executor().advance_clock(Duration::from_secs(n));
+        cx.run_until_parked();
+    };
+    advance(cx, 7);
+    assert!(rx.is_empty());
+    advance(cx, 1);
+    assert!(matches!(
+        rx.try_recv().unwrap().0,
+        Command::Update(Job::Check)
+    ));
+    let event = |cx: &mut VisualTestContext, message: Message| {
+        cx.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                s.handle(Event::Update(message), cx);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    event(cx, Message::Checked(Ok(Some(offer.clone()))));
+    assert!(
+        matches!(rx.try_recv().unwrap().0,Command::Settings(settings) if settings.update_last_check!=0)
+    );
+    assert!(cx.debug_bounds("update-offer").is_none());
+    advance(cx, 30);
+    assert!(cx.debug_bounds("update-offer").is_none());
+    cx.update(|_, cx| view.update(cx, |s, _| s.downloading = false));
+    advance(cx, 30);
+    click(cx, "update-skip");
+    click(cx, "update-later");
+    assert!(
+        matches!(rx.try_recv().unwrap().0,Command::Settings(settings) if settings.update_skipped=="7.1.2")
+    );
+    event(cx, Message::Checked(Ok(Some(offer.clone()))));
+    assert!(cx.debug_bounds("update-offer").is_none());
+    click(cx, "dock-Settings");
+    click(cx, "settings-5");
+    while rx.try_recv().is_ok() {}
+    click(cx, "check-updates");
+    click(cx, "check-updates");
+    assert!(matches!(
+        rx.try_recv().unwrap().0,
+        Command::Update(Job::Check)
+    ));
+    assert!(rx.is_empty(), "manual checks should not race");
+    event(cx, Message::Checked(Ok(Some(offer.clone()))));
+    click(cx, "update-start");
+    assert!(matches!(rx.try_recv().unwrap().0,Command::Update(Job::Download(u)) if u==offer));
+    event(cx, Message::Progress(0.62));
+    click(cx, "update-later");
+    assert!(cx.debug_bounds("update-offer").is_some());
+    event(cx, Message::Finished(Err("Corrupt download".into())));
+    assert!(cx.debug_bounds("update-failed").is_some());
+    click(cx, "update-retry");
+    assert!(matches!(
+        rx.try_recv().unwrap().0,
+        Command::Update(Job::Download(_))
+    ));
+    event(
+        cx,
+        Message::Finished(Ok(mangapoint_desktop_core::updates::Applied::Handed {
+            path: "update/reader".into(),
+            command: None,
+        })),
+    );
+    assert!(cx.debug_bounds("update-saved").is_some());
+    click(cx, "update-done");
+    assert!(cx.debug_bounds("update-offer").is_none());
+}

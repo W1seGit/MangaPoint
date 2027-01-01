@@ -295,6 +295,7 @@ impl Render for Point {
         if let Some(dialog) = self
             .close_dialog(cx)
             .or_else(|| self.drive_confirmation(cx))
+            .or_else(|| self.update_dialog(window, cx))
         {
             return div().relative().size_full().child(content).child(dialog);
         }
@@ -379,6 +380,14 @@ impl Point {
             .text_color(rgb(INK))
             .text_size(px(14.5))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                if s.update_open() && s.close_prompt.is_none() && s.delivery.changed.is_none() {
+                    if e.keystroke.key == "escape" {
+                        s.dismiss_update();
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if s.delivery.changed.is_some() && e.keystroke.key == "escape" {
                     s.delivery.changed = None;
                     cx.stop_propagation();
@@ -603,8 +612,8 @@ impl Point {
             let content = match self.page {
                 Library => self.library(self.library_width, cx),
 
-                Sources => self.settings_view(cx),
-                Settings => self.settings_view(cx),
+                Sources => self.settings_view(h, cx),
+                Settings => self.settings_view(h, cx),
 
                 _ => unreachable!(),
             };

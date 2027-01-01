@@ -76,6 +76,7 @@ impl ChapterEdit {
 }
 
 pub enum Command {
+    Update(super::updates::Job),
     EditDetails(String, Box<import::BookMeta>, Option<Vec<u8>>),
     EditChapter(String, String, ChapterEdit),
     SaveSeries(Vec<(String, Edits)>),
@@ -130,6 +131,8 @@ pub enum Command {
     Quit,
 }
 pub enum Event {
+    Update(super::updates::Message),
+    CatalogPort(u16),
     LoadingDetails(String, bool),
     Supplement(Box<library_refresh::Supplement>),
     DetailsSaved(String),
@@ -278,6 +281,7 @@ pub fn run(
     let lock = std::fs::File::create(paths.root.join("native.lock"))?;
     lock.try_lock()
         .context("This MangaPoint profile is already open")?;
+    mangapoint_desktop_core::updates::clear_leftovers(&paths);
     let mut service = Service {
         refresh: library_refresh::Refresh::new(),
         worker,
@@ -360,7 +364,8 @@ pub fn run(
                 let deleting = matches!(job, Command::Delete(..) | Command::DeleteChapters(..));
                 let quiet = matches!(
                     job,
-                    Command::Read(..)
+                    Command::Update(..)
+                        | Command::Read(..)
                         | Command::RemoveExport(..)
                         | Command::DeleteExportedFiles(..)
                         | Command::ForgetFile(..)
@@ -709,6 +714,10 @@ impl Service {
     async fn execute(&mut self, job: Command, flag: &CancelFlag) -> Result<String> {
         let files = files(&self.paths, &self.settings);
         match job {
+            Command::Update(job) => {
+                tokio::spawn(job.run(self.paths.clone(), self.events.clone()));
+                Ok(String::new())
+            }
             Command::SaveSeries(changes) => {
                 for (id, edits) in changes {
                     let book = self
